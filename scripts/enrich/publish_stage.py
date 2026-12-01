@@ -66,7 +66,7 @@ TOP_SEGMENTS = frozenset(("ja", "jp", "en", "ja-jp", "ja_jp", "en-us", "en_us", 
 LANG_QUERY = re.compile(r"(lang|locale|hl)=[a-z_-]{2,10}")
 SUFFIX_LABELS = frozenset(("jp", "co", "or", "ne", "go", "lg", "ac", "ed", "ad", "gr", "com", "net", "org"))
 # hosts whose own paths are other people's pages (the service apex itself; a user's own sub-domain is that user's site)
-SHARED_HOSTS = frozenset(hostnames.blocklist("platforms.txt")[""]) | frozenset(hostnames.blocklist("platform_pages.txt")["host"]) | {"sites.google.com"}
+SHARED_HOSTS = frozenset(hostnames.blocklist("platforms.txt")[""]) | frozenset(hostnames.blocklist("platform_pages.txt")["host"]) | {"sites.google.com", "ne.jp"}   # ne.jp = www.ne.jp, an ISP
 
 
 def top_key(url):
@@ -109,17 +109,44 @@ def held_by_another_page(tops, held_url):
     return bool(tops) and personal_page(held_url)
 
 
+def listed_below(site_id_, url):
+    """-> the host a listed row below that host's top stands for, or None. A top candidate of that host is the same site: x.jp/sonpo
+    listed means x.jp/ is not listed a second time. Not so for a personal page (another person's), nor for a row of the public-bodies
+    pipeline (pb-: moj.go.jp/isa/ is another agency than moj.go.jp; its pages that ARE the top are matched by top_key)."""
+    n = norm_url((url or "").split("#", 1)[0])
+    host = re.split(r"[/?]", n, maxsplit=1)[0]
+    if host == n or str(site_id_).startswith("pb-") or personal_page(url):
+        return None
+    return host
+
+
+def below_guard_sql(tops, params):
+    """The INSERT's twin of existing_site's same-host rule (a guard against a concurrent insert), or "" when there is nothing to guard."""
+    n, parts = norm_sql("url"), []
+    for t in tops:
+        if t in SHARED_HOSTS:   # every path of a shared service's host is someone's page
+            continue
+        parts.append(f"(substr({n},1,{len(t) + 1}) IN (?,?) AND instr({n},'/~')=0 AND id NOT LIKE 'pb-%')")
+        params += [t + "/", t + "?"]
+        own = [f"{t}/{label}" for label in dict.fromkeys(["www"] + t.split(".")) if label not in SUFFIX_LABELS]
+        parts.append(f"{n} IN ({','.join('?' * len(own))})")   # jma.go.jp/jma/ is the top, whoever listed it
+        params += own
+    return f" AND NOT EXISTS (SELECT 1 FROM sites WHERE {' OR '.join(parts)})" if parts else ""
+
+
 def dup_identity(row):
-    """-> (key, cands, tops) of a joined row. cands: the URLs that are this site. The bare "https://" + frontier_key is one of them only
-    when the row's own URL is a top page (online rows carry the HOST as frontier_key also for host/~user/, which is another site than
-    the host). key (the site id's source) then is the path-carrying identity_key. tops: the top_key of the top-page candidates."""
+    """-> (key, cands, tops) of a joined row. cands: the URLs that are this site. The bare "https://" + frontier_key is one of them
+    unless the row's own URL is a personal page (online rows carry the HOST as frontier_key also for host/~user/, which is another
+    site than the host); the key (the site id's source) of a personal page is the path-carrying identity_key. Any other path belongs
+    to its host. tops: the top_key of the top-page candidates."""
     url = (row.get("final_url") or row.get("url") or "").strip()
     original = (row.get("url") or "").strip() or url
     key = (row.get("frontier_key") or row.get("identity_key") or "").rstrip("/")
-    if "/" not in key and original and not is_top_url(original):
+    personal = bool(original) and personal_page(original)
+    if "/" not in key and personal:
         key = (row.get("identity_key") or key).rstrip("/")
     cands = [u for u in (url, original) if u]
-    if key and ("/" in key or not original or is_top_url(original)):
+    if key and ("/" in key or not personal):
         cands.append("https://" + key)
     cands = list(dict.fromkeys(cands))
     return key, cands, sorted({top_key(u) for u in cands if is_top_url(u)})
@@ -283,9 +310,10 @@ def publish_statements(p):
     bl = blocked_sql(p["cands"], params)
     ro = requested_off_sql(p["off_keys"], params)
     params += [p["id"], p["pkey"]]
+    below = below_guard_sql(p["tops"], params)
     out = [(f"INSERT INTO sites (id,url,name,description_ja,description_en,country_code,region_code,adult_content,last_crawled_at) "
             f"SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM sites WHERE {norm_sql('url')} IN ({kin})) AND NOT {bl} AND NOT {ro} "
-            f"AND NOT EXISTS (SELECT 1 FROM sites WHERE id=?) AND NOT EXISTS (SELECT 1 FROM sites WHERE progress_key=?) ON CONFLICT DO NOTHING", params)]
+            f"AND NOT EXISTS (SELECT 1 FROM sites WHERE id=?) AND NOT EXISTS (SELECT 1 FROM sites WHERE progress_key=?){below} ON CONFLICT DO NOTHING", params)]
     # no changes(): a site without categories exists only inside this transaction, so "exists and has none yet" is exact
     if p["tags"]:
         sel_t = " UNION ALL ".join("SELECT ?,?,?" for _ in p["tags"])
@@ -341,14 +369,14 @@ def existing_site(client, p):
     rows = client.query(f"SELECT id FROM sites WHERE progress_key=? OR {norm_sql('url')} IN ({kin}) LIMIT 1", [p["pkey"]] + p["keys"])
     if rows:
         return rows[0]["id"]
-    if p["tops"]:   # a listed top-equivalent spelling (x.jp/ja/, x.jp/index.html): one scan, narrowed to the hosts, compared in Python
+    if p["tops"]:   # a listed top-equivalent spelling (x.jp/ja/) or a listed page below the host: one scan of those hosts, compared in Python
         n = norm_sql("url")
         where, params = [], []
         for t in p["tops"]:
             where.append(f"{n}=? OR substr({n},1,{len(t) + 1}) IN (?,?)")
             params += [t, t + "/", t + "?"]
         for r in client.query(f"SELECT id,url FROM sites WHERE {' OR '.join(where)}", params):
-            if top_key(r["url"]) in p["tops"]:
+            if top_key(r["url"]) in p["tops"] or listed_below(r["id"], r["url"]) in p["tops"]:
                 return r["id"]
     held = client.query("SELECT id,url FROM sites WHERE id=?", [p["id"]])
     if held:

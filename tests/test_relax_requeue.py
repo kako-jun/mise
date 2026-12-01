@@ -182,6 +182,16 @@ class Relax(unittest.TestCase):
         self.assertEqual(state(self.d1, 'sonpo.example.jp')[0], 'rejected')     # the same site: a duplicate
         self.assertEqual(state(self.d1, 'isp2.example.jp')[0], 'discovered')    # the listed one is a personal page
 
+    def test_the_same_host_rule_is_the_same_as_the_publish_stage(self):
+        for sid, url in (('fr-x', 'https://below.example.jp/sonpo'), ('fr-y', 'https://person.example.jp/~old/'),
+                         ('pb-z', 'https://agency.example.go.jp/isa/')):
+            self.d1.db.execute("INSERT INTO sites(id,url,name,description_ja) VALUES(?,?,'n','説明')", (sid, url))
+        for key in ('below.example.jp', 'person.example.jp', 'agency.example.go.jp'):
+            add_candidate(self.d1, key, state='rejected', review_state=None, spam_verdict=None, reject_reason='thin_content')
+        self.assertEqual(self.run_tool('--apply'), 0)
+        for key, want in (('below.example.jp', 'rejected'), ('person.example.jp', 'discovered'), ('agency.example.go.jp', 'discovered')):
+            self.assertEqual(state(self.d1, key)[0], want, key)
+
     def test_duplicate_of_listed_site_is_not_refetched(self):
         add_candidate(self.d1, 'dup.example.jp', state='approved')
         ps.run(self.d1, limit=10, apply=True, log=lambda *_: None)

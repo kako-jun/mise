@@ -97,6 +97,7 @@ class Listed:
     """Normalized URLs / top keys / progress keys of every listed site: the same "same site" rules as the publish stage."""
     def __init__(self, client, page=2000):
         self.norm, self.tops, self.pkeys, self.urls = set(), set(), set(), {}   # urls: site id -> url
+        self.below = set()   # hosts with a listed page below their top that stands for them (publish_stage.listed_below)
         last = ""
         while True:
             rows = client.query("SELECT id, url, progress_key FROM sites WHERE id > ? ORDER BY id LIMIT ?", [last, page])
@@ -108,13 +109,14 @@ class Listed:
                 if r.get("url"):
                     self.norm.add(publish_stage.norm_url(r["url"]))
                     self.tops.add(publish_stage.top_key(r["url"]))
+                    self.below.add(publish_stage.listed_below(r["id"], r["url"]))
                 if r.get("progress_key"):
                     self.pkeys.add(r["progress_key"])
         self.count = len(self.pkeys)
 
     def has(self, row):
         key, cands, tops = publish_stage.dup_identity(row)
-        if self.tops.intersection(tops):
+        if self.tops.intersection(tops) or self.below.intersection(tops):
             return True
         held = self.urls.get(publish_stage.site_id(key))
         if held is not None and not publish_stage.held_by_another_page(tops, held):

@@ -204,6 +204,48 @@ class Publish(unittest.TestCase):
         self.assertEqual(ps.top_key('https://x.co.jp/co/'), 'x.co.jp/co')
         self.assertFalse(ps.personal_page('https://taro.blogspot.com/p/index.html'))   # inside the user's own sub-domain
 
+    def lower(self, key, path):
+        url = f'https://{key}/{path}'
+        add_candidate(self.d1, f'{key}/{path}', frontier_key=key, host=key, url=url, final_url=url)
+
+    def test_a_page_below_a_listed_top_is_not_listed_again(self):
+        add_candidate(self.d1, 'x.example.jp')
+        self.assertEqual(self.run_stage()['published'], 1)
+        self.lower('x.example.jp', 'sonpo')
+        res = self.run_stage()
+        self.assertEqual((res['already_listed'], res['published']), (1, 0), self.logs)
+
+    def test_the_top_is_not_listed_after_a_page_below_it_whatever_its_id(self):
+        self.listed('https://x.example.jp/sonpo', 'fr-path-carrying-id')
+        self.listed('https://www.q.example.jp/index.php?id=3', 'manual-q')
+        add_candidate(self.d1, 'x.example.jp')
+        add_candidate(self.d1, 'q.example.jp')
+        res = self.run_stage()
+        self.assertEqual((res['already_listed'], res['published']), (2, 0), self.logs)
+
+    def test_both_directions_within_one_run(self):
+        self.lower('a.example.jp', 'shop')
+        add_candidate(self.d1, 'a.example.jp')
+        res = self.run_stage()
+        self.assertEqual((res['published'], res['already_listed']), (1, 1), self.logs)
+
+    def test_a_persons_page_on_an_isp_host_does_not_hide_the_isp_top(self):
+        self.listed('https://www.ne.jp/asahi/someone/family/main.htm', 'collected-person')
+        add_candidate(self.d1, 'www.ne.jp', frontier_key='ne.jp')
+        self.assertEqual(self.run_stage()['published'], 1, self.logs)
+
+    def test_the_insert_guard_has_the_same_rule(self):
+        for key, url, sid, inserted in (('g1.example.jp', 'https://g1.example.jp/sonpo', 'fr-a', False),
+                                        ('g2.example.jp', 'https://g2.example.jp/~taro/', 'fr-b', True),
+                                        ('g3.go.jp', 'https://www.g3.go.jp/isa/', 'pb-c', True),
+                                        ('g4.go.jp', 'https://www.g4.go.jp/g4/', 'pb-d', False)):
+            add_candidate(self.d1, key)
+            self.listed(url, sid)
+            p = ps.plan(dict(self.d1.query("SELECT p.identity_key,c.* FROM url_progress p JOIN url_candidates c USING(identity_key) "
+                                           "WHERE p.identity_key=?", [key + '/'])[0]))
+            self.d1.batch(ps.publish_statements(p))   # as if the row had appeared after existing_site had looked
+            self.assertEqual(self.d1.one('SELECT 1 FROM sites WHERE id=?', (p['id'],)) is not None, inserted, key)
+
     def test_removal_request_for_the_host_still_covers_its_pages(self):
         self.d1.db.execute("INSERT INTO requests(type,status,url,host,normalized_key) VALUES('remove','approved','https://isp.example.jp/','isp.example.jp','isp.example.jp')")
         self.page()
