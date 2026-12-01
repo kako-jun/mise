@@ -7,7 +7,10 @@ the top URL (1), and at most one redirect follow (1); never parallel; 2 s betwee
 Judgement is deterministic from the observed headers (JS frame-busting etc. is out of scope).
 robots.txt: 200 read, 404/410 no rules, anything else -> not measured (robots-unknown). Only same-host redirects are followed.
 """
-import datetime, ipaddress, json, subprocess, sys, time, urllib.parse, urllib.robotparser
+import datetime, ipaddress, json, subprocess, sys, time, urllib.parse
+import os as _os
+sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'pipeline'))
+import robots  # noqa: E402  (robots.txt の照合。urllib.robotparser は Disallow: /? を全面拒否にする #304)
 
 UA = 'MiseResearchBot/0.1 (+https://github.com/kako-jun/mise)'
 MISE_ORIGIN = 'https://mise.llll-ll.com'
@@ -98,7 +101,7 @@ def judge(final_url, status, h):
 def check(sid, url):
     o = {'id': sid, 'url': url, 'requests': 0}
     p = urllib.parse.urlsplit(url)
-    rules = urllib.robotparser.RobotFileParser()
+    rules = robots.RobotsTxt()
     rr = fetch(f'{p.scheme}://{p.netloc}/robots.txt', True); o['requests'] += 1
     if 'error' in rr: o['robots'] = {'error': rr['error']}; allowed = None
     else:

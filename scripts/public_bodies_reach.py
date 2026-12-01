@@ -28,10 +28,11 @@ CYCLE = 0.75  # robots・本体それぞれの後の待機(秒)。合計で約1.
 _ROBOTS = {}
 def allowed(url):
     """robots.txt をホストごとに1回取得して確認。200 以外・HTML が返るものは規則なし扱い。取得自体が失敗したホストは本体も取得できない可能性が高いが、判定は本体の結果に任せる。"""
-    import urllib.robotparser
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / 'pipeline'))
+    import robots  # robots.txt の照合。urllib.robotparser は Disallow: /? を全面拒否にする(#304)
     sp = urllib.parse.urlsplit(url); host = f'{sp.scheme}://{sp.netloc}'
     if host not in _ROBOTS:
-        rp = urllib.robotparser.RobotFileParser()
+        rp = robots.RobotsTxt()
         r = subprocess.run(['curl', '--silent', '--connect-timeout', '15', '--max-time', '20', '--max-filesize', '500000', '--user-agent', F.UA,
                             '--write-out', '\n%{http_code}', host + '/robots.txt'], capture_output=True)
         blob = r.stdout

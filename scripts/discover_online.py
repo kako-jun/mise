@@ -595,7 +595,7 @@ class PoliteFetcher:
         p = urllib.parse.urlsplit(url)
         origin = f'{p.scheme}://{p.netloc}'
         try:
-            st, ok, delay = self.robots.check(origin, p.path or '/')
+            st, ok, delay = self.robots.check(origin, fetcher.path_with_query(p))
             if st == 'unavailable' or not ok:
                 return None, 'robots_disallowed' if st != 'unavailable' else 'robots_unavailable'
             for _ in range(fetcher.MAX_REDIRECTS + 1):

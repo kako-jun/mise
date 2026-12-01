@@ -276,14 +276,12 @@ class Requalify(unittest.TestCase):
         self.assertEqual({self.row(k)['st'] for k in ('alpha.example.jp', 'b.example.jp')}, {'approved'})
 
     def test_a_judge_hold_is_not_promoted_when_the_policy_says_a_human_looks(self):
-        # low confidence: the approval policy decides again after the fix and keeps the row with the humans / the cats, with ITS reason
+        # suspect of kind spam: the approval policy decides again after the fix and keeps the row with the humans / the cats, with ITS reason
         cand(self.d1, description_ja='作品を紹介している。', state='candidate', review_state='pending', review_reason='quality:description',
-             confidence='low', site_kind='business', freshness='active', exempt='none', spam_kind='none')
+             spam_verdict='suspect', spam_kind='spam', confidence='high', site_kind='business', freshness='active', exempt='none')
         s = self.rq()
         r = self.row('alpha.example.jp')
-        self.assertEqual((s['requalified'], r['st'], r['rs']), (1, 'candidate', 'pending'))
-        self.assertNotEqual(r['why'], 'requalified')
-        self.assertNotEqual(r['why'], 'quality:description')
+        self.assertEqual((s['requalified'], r['st'], r['rs'], r['why']), (1, 'candidate', 'pending', 'suspect_spam'))
 
     def test_name_that_cannot_be_repaired_gets_the_llm_name(self):
         cand(self.d1, 'name.example.jp', title='ホーム｜トップページ', text_head='あおぞら工房へようこそ。木の家具を作っています。')
@@ -355,15 +353,13 @@ class Requalify(unittest.TestCase):
         s = js.requalify(self.d1, limit=5, apply=False, log=self.logs.append, llm=self.llm)
         self.assertEqual((s['selected'], self.llm.calls, self.d1.writes), (1, [], w))
 
-    def test_original_reason_of_a_waiting_row_is_not_overwritten_by_the_judge(self):
+    def test_a_surviving_quality_violation_is_never_auto_approved(self):
         d1 = tj.FakeD1()
-        d1.add('thin.example')                 # 'thin' -> the fake LLM answers low confidence: the policy says pending
+        d1.add('thin.example')                 # low confidence is approved by the policy (#306), so the quality hold is what keeps it
         llm = ScriptedLLM({('describe', 'dj'): ('作品を紹介している。', None)})
         js.run(d1, limit=5, apply=True, log=print, llm=llm)
         c = d1.cand('thin.example')
-        self.assertEqual((d1.state('thin.example'), c['review_state']), ('candidate', 'pending'))
-        self.assertNotIn('quality', c['review_reason'] or '')           # its own reason (not_pass / low_confidence ...)
-        self.assertIn('[quality:description]', c['notes'])
+        self.assertEqual((d1.state('thin.example'), c['review_state'], c['review_reason']), ('candidate', 'pending', 'quality:description'))
 
     def test_clean_approved_rows_are_not_selected(self):
         cand(self.d1)

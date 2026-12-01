@@ -10,7 +10,9 @@
 既定は --dry-run(読むだけ。1 回だけ回し、各段の対象件数を出す)。--apply で書く。--rounds 0 は「残りが無くなるか停止条件まで」。
 終了コード: 0 正常(残り無し・予算切れ・--max-seconds・--rounds 到達・日次の掲載上限) / 1 検証不一致・整合チェック違反・異常ガード・
             前提チェック不合格・判定段が止まった・判定の費用ガード / 2 リースが取れない・引数不正 / 3 レート制限(429) /
-            4 実行中にリースを失った / 5 費用台帳を確定できない(人の対応が必要。スケジューラは再試行しない)。
+            4 実行中にリースを失った / 5 費用台帳を確定できない(人の対応が必要。スケジューラは再試行しない) /
+6 LLM が使えない(API の残高不足・利用上限、または月の予算上限)。LLM を使う段(判定・合議・再資格化)だけを止め、取得・掲載と
+LLM 無しの移動は最後まで実行した正常終了。次の実行がまた LLM を試すので、再開に人の操作は要らない(間隔を空けて再実行する)。
 """
 import argparse
 import re
@@ -32,6 +34,8 @@ LEASE_TTL = 1800
 HEARTBEAT_SECONDS = 120         # 段の内部(判定・取得・掲載)でリースを更新する間隔
 MAX_LIMIT = 200                 # 1 段・1 回あたりの件数の上限(これを超える指定は引数エラー。リース TTL に収める)
 LEDGER_EXIT = 5
+LLM_UNAVAILABLE_EXIT = 6
+LLM_RETRY_SECONDS = 1800        # 長い 1 回の実行の中でも、この間隔で LLM をもう一度試す(拒否された呼び出しは課金されない)
 REQUEST_INTERVAL = 0.3
 
 # --- 異常ガード(旧 nightly.py の「前日比の異常で本番反映を止める」の代わり。単純な定数) ---
@@ -214,7 +218,19 @@ def integrity_stop(p):
     return Stop(1, f'publish: 整合チェック違反 {"; ".join(parts)} / この回に掲載した id: {ids[:20]}(Time Travel の bookmark で復元を検討)')
 
 
-def run_round(client, n, active, limits, apply, out, *, budget_month, concurrency, max_publish_per_day, fetch, llm, lease, hb, state):
+def note_llm(stage, s, state, clock, out):
+    """LLM を使う段の結果を見る。-> True なら「LLM が使えない」ので止めた(実行は続ける)。LLM が実際に応答していれば解除する。"""
+    if judge_stage.llm_unavailable(s.get('stopped')):
+        state['llm_down'] = str(s['stopped'])
+        state['llm_retry_at'] = clock() + LLM_RETRY_SECONDS
+        out(f'LLM 利用不可: {stage} 段が停止({state["llm_down"]})。判定・合議・再資格化を止め、取得・掲載と LLM 無しの移動は続ける')
+        return True
+    if s.get('cost_usd'):
+        state['llm_down'] = None
+    return False
+
+
+def run_round(client, n, active, limits, apply, out, *, budget_month, concurrency, max_publish_per_day, fetch, llm, lease, hb, state, clock):
     """1 回分。-> (その回の各段の stats, 何か選ばれたか)。止める時は Stop。state['final'] は最後に返す終了コード(判定の費用ガード)。"""
     res, selected = {}, 0
 
@@ -230,48 +246,51 @@ def run_round(client, n, active, limits, apply, out, *, budget_month, concurrenc
         selected += res['fetch'].get('selected', 0)
         if res['fetch'].get('verify_failed'):
             raise Stop(1, f'fetch: 読み戻し検証が {res["fetch"]["verify_failed"]} 件不一致(ログの verify failed の行を確認)')
-    llm_on = True
+    guard_on = True
     if ({'judge', 'deliberate'} & active) and apply and judge_unapproved_window(client):
-        llm_on = False
+        guard_on = False
         if not state.get('guard_said'):
             state['guard_said'] = True
             out(f'停止(最後に exit 1): judge: 直近 {JUDGE_GUARD_HOURS} 時間の判定が {JUDGE_GUARD_WINDOW} 件以上あり approved が 0 件。'
                 'LLM を呼ばない(費用を使い続けないため。LLM を使わない移動・取得・掲載は続ける)。判定の内容を確認')
         state['final'] = 1
+    def llm_blocked():   # 拒否されてから LLM_RETRY_SECONDS の間は呼ばない。過ぎたら自動でもう一度試す
+        return bool(state['llm_down']) and clock() < state['llm_retry_at']
+
     if 'judge' in active:
         guard_lease()
+        llm_on = guard_on and not llm_blocked()
         s = judge_stage.run(client, limit=limits['judge'], apply=apply, log=out, llm=llm, budget_month=budget_month, concurrency=concurrency,
                             heartbeat=beat, llm_enabled=llm_on, priority=state['sel']['judge'])
         res['judge'] = s
-        selected += s.get('selected', 0) if llm_on else s.get('moved_without_llm', 0)
-        if s.get('budget_stopped'):
-            active.discard('judge')
-            out(f'judge: 予算上限に達したため判定段を止める({s.get("stopped")})。他の段は続ける')
-        elif s.get('stopped'):
+        down = note_llm('judge', s, state, clock, out)
+        if s.get('stopped') and not down:
             raise Stop(3 if is_rate_limit(RuntimeError(str(s['stopped']))) else 1, f'judge が止まった: {s["stopped"]}')
-    if 'deliberate' in active:
+        if llm_on and not down:
+            selected += s.get('selected', 0)
+        else:   # LLM 無しで実際に動いた行だけを数える(未判定の滞留は「対象」にしない)
+            selected += s.get('judged', 0) + s.get('moved_without_llm', 0) + s.get('empty_rejected', 0)
+    if 'deliberate' in active and not llm_blocked():
         guard_lease()
         d = deliberate_stage.run(client, limit=limits['deliberate'], apply=apply, log=out, llm=llm, budget_month=budget_month, concurrency=concurrency,
-                                 heartbeat=beat, llm_enabled=llm_on)
+                                 heartbeat=beat, llm_enabled=guard_on)
         res['deliberate'] = d
-        selected += d.get('selected', 0) if llm_on else 0
+        down = note_llm('deliberate', d, state, clock, out)
+        selected += (d.get('deliberated', 0) if down else d.get('selected', 0)) if guard_on else 0
         state['delib_progress'] = bool(d.get('deliberated'))   # 会議中だけの回は url_progress が動かない。それは進捗として数える
-        if d.get('budget_stopped'):
-            active.discard('deliberate')
-            out(f'deliberate: 予算上限に達したため合議段を止める({d.get("stopped")})。他の段は続ける')
-        elif d.get('stopped'):
+        if d.get('stopped') and not down:
             raise Stop(3 if is_rate_limit(RuntimeError(str(d['stopped']))) else 1, f'deliberate が止まった: {d["stopped"]}')
-        if apply and d.get('selected', 0) >= DELIB_GUARD_MIN_ROWS and d.get('cat_failed', 0) / d['selected'] > DELIB_GUARD_FAIL_RATIO:
+        if apply and not down and d.get('selected', 0) >= DELIB_GUARD_MIN_ROWS and d.get('cat_failed', 0) / d['selected'] > DELIB_GUARD_FAIL_RATIO:
             raise Stop(1, f'deliberate: 猫の失敗が異常({d.get("cat_failed")}/{d["selected"]})。ログの理由を確認')
-    if 'requalify' in active:
+    else:
+        state['delib_progress'] = False
+    if 'requalify' in active and not llm_blocked():
         guard_lease()
-        rq = judge_stage.requalify(client, limit=limits['requalify'], apply=apply, log=out, llm=llm, budget_month=budget_month, heartbeat=beat, llm_enabled=llm_on)
+        rq = judge_stage.requalify(client, limit=limits['requalify'], apply=apply, log=out, llm=llm, budget_month=budget_month, heartbeat=beat, llm_enabled=guard_on)
         res['requalify'] = rq
-        selected += rq.get('selected', 0) if llm_on else 0
-        if rq.get('budget_stopped'):
-            active.discard('requalify')
-            out(f'requalify: 予算上限に達したため再資格化を止める({rq.get("stopped")})。他の段は続ける')
-        elif rq.get('stopped'):
+        down = note_llm('requalify', rq, state, clock, out)
+        selected += (rq.get('requalified', 0) + rq.get('still_held', 0) if down else rq.get('selected', 0)) if guard_on else 0
+        if rq.get('stopped') and not down:
             raise Stop(3 if is_rate_limit(RuntimeError(str(rq['stopped']))) else 1, f'requalify が止まった: {rq["stopped"]}')
     if 'publish' in active:
         guard_lease()
@@ -333,7 +352,7 @@ def run_pipeline(client, *, stages=STAGES, limits=None, rounds=0, max_seconds=No
         out('lease: 別の実行が動いている。何もせず終了')
         return 2, None, None
     started, start, end, code = clock(), None, None, 0
-    state = {'final': 0, 'daily_cap': False, 'delib_progress': False, 'sel': {s: prio.Selector(priority) for s in ('fetch', 'judge')}}
+    state = {'final': 0, 'daily_cap': False, 'delib_progress': False, 'llm_down': None, 'llm_retry_at': 0, 'sel': {s: prio.Selector(priority) for s in ('fetch', 'judge')}}
     hb = Heartbeat(lease, clock)
     try:
         start = preflight(client, apply, bookmark_fn, out, judge_active='judge' in active, llm_active=bool({'judge', 'deliberate', 'requalify'} & active))
@@ -341,7 +360,7 @@ def run_pipeline(client, *, stages=STAGES, limits=None, rounds=0, max_seconds=No
         while True:
             n += 1
             res, selected = run_round(client, n, active, limits, apply, out, budget_month=budget_month, concurrency=concurrency,
-                                      max_publish_per_day=max_publish_per_day, fetch=fetch, llm=llm, lease=lease, hb=hb, state=state)
+                                      max_publish_per_day=max_publish_per_day, fetch=fetch, llm=llm, lease=lease, hb=hb, state=state, clock=clock)
             cur = progress_counts(client)
             if apply and cur == prev and selected and not state.get('delib_progress'):
                 out('WARNING 停止: この回で url_progress が 1 件も動かなかった(対象はあるが進まない。ログを確認)。終了コードは 0')
@@ -365,6 +384,11 @@ def run_pipeline(client, *, stages=STAGES, limits=None, rounds=0, max_seconds=No
                 out('残りなし: 動かせる段が無い')
                 break
         code = state['final']
+        if state['llm_down']:
+            waiting = progress_counts(client)
+            out(f'LLM 利用不可のまま終了: {state["llm_down"]} / LLM 待ち: 未判定(fetched)={waiting["fetched"]}、判定済みの保留(candidate)={waiting["candidate"]}。'
+                f'取得・掲載は実行した。次の実行が自動で LLM を再試行する(終了コード {code or LLM_UNAVAILABLE_EXIT})')
+            code = code or LLM_UNAVAILABLE_EXIT
     except do.LeaseLost as e:
         out(f'lease lost: {e}')
         code = do.LEASE_LOST_EXIT

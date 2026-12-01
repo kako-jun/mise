@@ -11,10 +11,10 @@ import subprocess
 import sys
 import time
 import urllib.parse
-import urllib.robotparser
 
 import freshness
 import netaddr
+import robots   # urllib.robotparser は Disallow: /? を全面拒否にする(#304)
 
 USER_AGENT = 'MiseResearchBot/0.1 (+https://github.com/kako-jun/mise)'
 ROBOT_TOKEN = 'MiseResearchBot'
@@ -51,12 +51,40 @@ def check_public_host(host):
     return ips
 
 
+_NETLOC = re.compile(r'(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]*)?')
+IDNA_DEVIATIONS = ('ß', 'ς', '‌', '‍')   # IDNA2003 と UTS46 で別のドメインになる文字
+
+
+def ascii_url(url):
+    """ホストを ASCII にそろえた URL。検査(getaddrinfo)と接続(curl)が同じ文字列を解釈するようにする。非 ASCII のホストは punycode に
+    変換し、解釈が分かれる形(userinfo・%・バックスラッシュ・IDNA の版で変わる文字・変換できないもの)は bad_url で拒否する。"""
+    parts = urllib.parse.urlsplit(url)
+    netloc = parts.netloc
+    if not netloc.isascii():
+        try:
+            host, port = parts.hostname or '', parts.port
+            if '@' in netloc or any(c in host for c in IDNA_DEVIATIONS):
+                raise ValueError('ambiguous host')
+            netloc = host.encode('idna').decode('ascii') + (f':{port}' if port is not None else '')
+        except (ValueError, UnicodeError):
+            raise FetchError('bad_url', url)
+    if not _NETLOC.fullmatch(netloc):
+        raise FetchError('bad_url', url)
+    return url if netloc == parts.netloc else urllib.parse.urlunsplit(parts._replace(netloc=netloc))
+
+
+def path_with_query(parts):
+    """robots.txt の照合に渡す形(パス + クエリ)。"""
+    return (parts.path or '/') + (f'?{parts.query}' if parts.query else '')
+
+
 def _uses_proxy(scheme):
     return bool(os.environ.get(f'{scheme}_proxy') or os.environ.get(f'{scheme.upper()}_PROXY'))
 
 
 def http_get(url, max_body=MAX_BODY, extra_headers=None):
     """1リクエスト。リダイレクトは追わない。extra_headers は条件付き GET 用の追加ヘッダ(dict)。戻り: (status, headers(dict, 小文字キー), body bytes)。"""
+    url = ascii_url(url)
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ('http', 'https') or not parts.hostname:
         raise FetchError('bad_url', url)
@@ -133,9 +161,10 @@ def same_site(a, b):
 
 
 class RobotsCache:
-    """origin ごとの robots.txt。取得は同一サイト内のリダイレクトのみ追従。"""
-    def __init__(self, sleep):
-        self.rules = {}; self.sleep = sleep
+    """origin ごとの robots.txt。取得は同一サイト内のリダイレクトのみ追従(follow_offsite=True なら別ドメインへの転送も追う。
+    RFC 9309 は robots.txt の転送を別の authority へも 5 回まで追ってよいとする。各ホップは http_get が公開 IP を検査する)。"""
+    def __init__(self, sleep, follow_offsite=False):
+        self.rules = {}; self.sleep = sleep; self.follow_offsite = follow_offsite
         self.detail = {}   # origin -> 'unavailable' の理由(診断用。例: 'http_503'・'redirect_offsite')
 
     def _fetch(self, origin):
@@ -145,15 +174,15 @@ class RobotsCache:
             self.sleep(host)
             status, headers, body = http_get(url, MAX_ROBOTS)
             if 300 <= status < 400 and headers.get('location'):
-                nxt = urllib.parse.urljoin(url, headers['location'])
+                nxt = ascii_url(urllib.parse.urljoin(url, headers['location']))
                 nh = urllib.parse.urlsplit(nxt).hostname or ''
-                if not same_site(nh, host):
+                if not same_site(nh, host) and not self.follow_offsite:
                     self.detail[origin] = 'redirect_offsite'
                     return 'unavailable', None
                 url = nxt; host = nh; continue
             break
         if status == 200:
-            p = urllib.robotparser.RobotFileParser(); p.parse(decode_body(body, headers).splitlines())
+            p = robots.parse(decode_body(body, headers).splitlines())
             return 'allowed', p
         if status in (404, 410):
             return 'allowed_no_robots', None
@@ -173,14 +202,16 @@ class RobotsCache:
         return st, st == 'allowed_no_robots', 0
 
 
-def fetch_site(host, scheme_order=('https', 'http'), path='/'):
+def fetch_site(host, scheme_order=('https', 'http'), path='/', follow_offsite=False):
     """ホストのトップページを robots 確認の上で取得する（1ホスト: robots 1〜2 + ページ 1〜4 リクエスト）。
 
+    follow_offsite=True は別ドメインへの転送も追い、転送先を正とする(#306。転送先の robots.txt も確認し、各ホップで公開 IP を検査する)。
+    その場合 final_url が転送先になり、offsite_from に元の URL が入る。既定(False)は従来どおり redirect_offsite で止める。
     戻り dict: robots_status, status, headers, body, final_url, error(None|FetchError.code)
     """
     def sleep(h):
         time.sleep(HOST_WAIT)
-    robots = RobotsCache(sleep)
+    robots = RobotsCache(sleep, follow_offsite=follow_offsite)
     hosts = [host, host[4:] if host.startswith('www.') else 'www.' + host]
     out = {'robots_status': None, 'status': None, 'headers': {}, 'body': b'', 'final_url': None, 'error': None}
     for h in hosts:
@@ -198,7 +229,7 @@ def fetch_site(host, scheme_order=('https', 'http'), path='/'):
                 out['error'] = 'robots_unavailable'; return out
             if not ok:
                 out['error'] = 'robots_disallowed'; return out
-            res = _follow(out, origin + path, robots, delay)
+            res = _follow(out, origin + path, robots, delay, follow_offsite=follow_offsite)
             if not res['error'] and res['status'] == 200 and 'html' in res['headers'].get('content-type', 'html').lower():
                 try:
                     res['freshness'] = collect_freshness(res, robots)
@@ -253,8 +284,9 @@ def collect_freshness(out, robots, today=None):
     return found
 
 
-def _follow(out, url, robots, delay):
+def _follow(out, url, robots, delay, follow_offsite=False):
     first_host = urllib.parse.urlsplit(url).hostname
+    start = url
     for _ in range(MAX_REDIRECTS + 1):
         host = urllib.parse.urlsplit(url).hostname
         time.sleep(max(HOST_WAIT, delay))
@@ -266,11 +298,21 @@ def _follow(out, url, robots, delay):
         if 300 <= status < 400 and headers.get('location'):
             nxt = urllib.parse.urljoin(url, headers['location'])
             parts = urllib.parse.urlsplit(nxt)
-            if parts.scheme not in ('http', 'https') or not same_site(parts.hostname or '', first_host):
+            if parts.scheme not in ('http', 'https'):
                 out['error'] = 'redirect_offsite'; out['redirect_to'] = nxt; return out
+            try:
+                nxt = ascii_url(nxt)   # 以後の検査・判定・final_url は ASCII のホストで扱う
+            except FetchError as e:
+                out['error'] = e.code; out['error_detail'] = e.detail; return out
+            parts = urllib.parse.urlsplit(nxt)
+            if not same_site(parts.hostname or '', first_host):
+                if not follow_offsite:
+                    out['error'] = 'redirect_offsite'; out['redirect_to'] = nxt; return out
+                out['offsite_from'] = start   # 転送先を正とする(#306): 以後のホップはこのホストで判定する
+                first_host = parts.hostname
             origin = f'{parts.scheme}://{parts.netloc}'
             try:
-                st, ok, delay = robots.check(origin, parts.path or '/')
+                st, ok, delay = robots.check(origin, path_with_query(parts))
             except FetchError as e:
                 out['error'] = e.code; return out
             if not ok:

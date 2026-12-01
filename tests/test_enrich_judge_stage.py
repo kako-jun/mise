@@ -77,7 +77,8 @@ class FakeD1:
 
 
 class FakeLLM:
-    """Answers triage / describe requests. 'spam' -> reject, 'thin' -> low confidence, 'bad' -> garbage, 'refuse' -> LLMRefused."""
+    """Answers triage / describe requests. 'spam' -> reject, 'thin' -> suspect insufficient_input (low), 'park' -> suspect parking,
+    'bad' -> garbage, 'refuse' -> LLMRefused."""
 
     def __init__(self, tokens=(1000, 200)):
         self.calls = []
@@ -97,7 +98,8 @@ class FakeLLM:
             if 'bad' in u:
                 return {'content': [{'type': 'text', 'text': 'not json'}], 'usage': {'input_tokens': 10, 'output_tokens': 5}}
             if stage == 'triage':
-                v, kd, cf = ('r', 'spam', 'h') if 'spam' in u else ('p', '-', 'l' if 'thin' in u else 'h')
+                v, kd, cf = (('r', 'spam', 'h') if 'spam' in u else ('s', 'park', 'm') if 'park' in u else ('s', 'thin', 'l') if 'thin' in u
+                             else ('p', '-', 'h'))
                 items.append({'i': n, 'v': v, 'kd': kd, 'sk': 'b', 'ad': 'n', 'aq': None, 'sc': 's', 'fr': 'a', 'ex': '-',
                               'cf': cf, 'cat': [CAT], 'r': 'because' if v != 'p' else ''})
             else:
@@ -105,6 +107,48 @@ class FakeLLM:
                               'tg': ['工芸|craft'], 'cc': None, 'rc': None, 'q': None})
         return {'content': [{'type': 'text', 'text': json.dumps({'r': items})}], 'stop_reason': 'end_turn',
                 'usage': {'input_tokens': self.tokens[0], 'output_tokens': self.tokens[1]}}
+
+
+class UserPage(unittest.TestCase):
+    """#306: the online prompts / schemas never offer 'deferred', so a user_page answer must pass the real validation."""
+
+    def test_a_user_page_answer_built_from_the_new_prompts_and_schemas_is_accepted(self):
+        d1 = FakeD1()
+        ctx = js.Ctx(None, None, lambda *_: None, js.judge.load_categories())
+        row = {'identity_key': 'u.example/', 'url': 'https://u.example/', 'title': '山田の工房', 'text_head': '木の家具を作っています。' * 3}
+        cand = js.candidate_from_row(dict({c: None for c in js.SELECT_COLUMNS}, **row))
+        for stage in ('triage', 'describe'):
+            self.assertNotIn('deferred', ctx.systems[stage])
+        props = ctx.schemas['triage']['properties']['r']['items']['properties']
+        self.assertEqual(props['v']['enum'], ['p', 's', 'r'])
+        self.assertIn('u', props['sc']['enum'])
+        triage = {'i': 1, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 'u', 'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': [CAT], 'r': ''}
+        self.assertEqual(set(triage), set(props))
+        full, problem, _ = js.llm_pipeline.check_item_ex('triage', triage, 1, ctx.valid_ids, js.judge.render_candidate(cand), leaf_ids=ctx.leaf_ids)
+        self.assertIsNone(problem)
+        describe = {'i': 1, 'dj': '木の家具を作る工房のサイトです。', 'de': 'A workshop that makes wooden furniture.', 'lj': None, 'le': None, 'ev': [],
+                    'tg': ['木工|woodwork'], 'cc': None, 'rc': None, 'q': None, 'sn': None}
+        self.assertEqual(set(describe), set(ctx.schemas['describe']['properties']['r']['items']['properties']))
+        out, problem, _ = js.llm_pipeline.check_item_ex('describe', describe, 1, ctx.valid_ids, js.judge.render_candidate(cand), full, leaf_ids=ctx.leaf_ids)
+        self.assertIsNone(problem)
+        self.assertEqual((out['site_scope'], out['spam']['verdict']), ('user_page', 'pass'))
+        # a stored user_page + pass row (describe-after-approve / requalify rebuild the base from the columns)
+        base = js.describe_base({'spam_verdict': 'pass', 'spam_kind': 'none', 'site_scope': 'user_page'}, [CAT], ctx)
+        _, problem, _ = js.llm_pipeline.check_item_ex('describe', describe, 1, ctx.valid_ids, js.judge.render_candidate(cand), base, leaf_ids=ctx.leaf_ids)
+        self.assertIsNone(problem)
+
+
+class Headroom(unittest.TestCase):
+    def test_near_the_cap_a_triage_is_not_paid_when_the_describe_would_not_fit(self):
+        d1, llm = FakeD1(), FakeLLM()
+        d1.add('good.example')
+        ctx = js.Ctx(llm, js.Ledger(d1, 'r'), lambda *_: None, js.judge.load_categories())
+        cands = [js.candidate_from_row(dict({c: None for c in js.SELECT_COLUMNS}, identity_key='good.example/', url='https://good.example/'))]
+        triage = js.judge.worst_case(*js.stage_worst(ctx, 'triage', js.TRIAGE_MODEL, cands))[0]
+        s = js.run(d1, limit=5, apply=True, log=lambda *_: None, llm=llm, budget_month=triage * 2)
+        self.assertEqual((len(llm.calls), s['judged'], s['budget_stopped']), (0, 0, True))
+        self.assertEqual(d1.state('good.example'), 'fetched')
+        self.assertEqual(len(d1.query('SELECT id FROM llm_ledger')), 0)
 
 
 class JudgeStageTest(unittest.TestCase):
@@ -119,7 +163,7 @@ class JudgeStageTest(unittest.TestCase):
         return js.run(self.d1, log=self.out.append, llm=self.llm, **kw)
 
     def test_transitions(self):
-        for k in ('good.example', 'spam.example', 'thin.example', 'bad.example'):
+        for k in ('good.example', 'spam.example', 'thin.example', 'park.example', 'bad.example'):
             self.d1.add(k)
         self.d1.add('done.example', state='approved')
         self.d1.add('human.example', review_state='approved', description_ja='x')
@@ -130,13 +174,16 @@ class JudgeStageTest(unittest.TestCase):
         self.assertEqual(self.d1.cand('good.example')['description_en'], 'A small workshop site.')
         self.assertEqual(self.d1.state('spam.example'), 'rejected')
         self.assertTrue(self.d1.cand('spam.example')['review_reason'].startswith('spam:'))
-        self.assertEqual(self.d1.state('thin.example'), 'candidate')          # low confidence -> a human looks
-        self.assertEqual(self.d1.cand('thin.example')['review_state'], 'pending')
+        self.assertEqual(self.d1.state('thin.example'), 'approved')           # #306: a thin page is described and approved (low confidence too)
+        self.assertEqual(self.d1.cand('thin.example')['description_ja'], '小さな工房のサイト。')
+        self.assertEqual(self.d1.state('park.example'), 'candidate')          # a suspect of parking: the cats look (not described)
+        self.assertEqual((self.d1.cand('park.example')['review_state'], self.d1.cand('park.example')['review_reason']), ('pending', 'suspect_parking'))
+        self.assertIsNone(self.d1.cand('park.example')['description_ja'])
         self.assertEqual(self.d1.state('bad.example'), 'fetched')              # hard failure: retried later
         self.assertIn('judge_attempts=1', self.d1.cand('bad.example')['notes'])
         self.assertEqual(self.d1.state('human.example'), 'approved')           # moved without the LLM
         self.assertEqual(self.d1.state('done.example'), 'approved')
-        self.assertEqual((s['approved'], s['rejected'], s['candidate'], s['retry_later']), (1, 1, 1, 1))
+        self.assertEqual((s['approved'], s['rejected'], s['candidate'], s['retry_later']), (2, 1, 1, 1))
         self.assertEqual(s['moved_without_llm'], 1)
 
     def test_failure_cap_then_failed(self):

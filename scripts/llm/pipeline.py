@@ -25,7 +25,7 @@ from judge import (AmbiguousRequest, BudgetExceeded, Cache, Ledger, PRICING, MOD
 
 NS = {"type": "string"}
 NULLABLE = {"anyOf": [{"type": "string"}, {"type": "null"}]}
-V = {"p": "pass", "s": "suspect", "r": "reject", "d": "deferred"}
+V = {"p": "pass", "s": "suspect", "r": "reject", "d": "deferred"}   # "d" is only read from old cached outputs; no request offers it
 KD = {"-": "none", "ads": "advertising", "aff": "affiliate", "mass": "mass_produced", "park": "parking",
       "spam": "spam", "thin": "insufficient_input", "oth": "other"}
 SK = {"i": "individual", "b": "business", "o": "organization", "c": "company", "u": "unknown"}
@@ -78,8 +78,8 @@ def triage_system(cats, quality=False):
     R = split_rules(judge.build_system(cats))
     return (HEAD + GROUP_NOTE + "\n\nSTAGE 1 (triage). Output keys per item, all required, use exactly these codes:\n"
             "i = candidate index\n"
-            "v = verdict: p pass, s suspect, r reject, d deferred\n"
-            "kd = reason kind: - (none, when v is p), ads, aff, mass, park, spam, thin (too little text), oth\n"
+            "v = verdict: p pass, s suspect, r reject\n"
+            + "kd = reason kind: - (none, when v is p), ads, aff, mass, park, spam, thin (nothing says what the site is), oth\n"
             "sk = site kind: i individual, b business, o organization, c company, u unknown\n"
             "ad = adult-oriented: y, n, u (unknown)\n"
             "aq = verbatim quote proving ad=y, otherwise null\n"
@@ -98,7 +98,7 @@ def triage_system(cats, quality=False):
 def describe_system(cats, quality=False):
     """quality=True: style rule for dj, Japanese|English tags (tg strings 'ja|en'), see scripts/enrich/quality.py."""
     R = split_rules(judge.build_system(cats))
-    return (HEAD + GROUP_NOTE + "\n\nSTAGE 2 (describe). The candidates already passed triage; a line \"pre-judged\" shows "
+    return (HEAD + GROUP_NOTE + "\n\nSTAGE 2 (describe). The candidates already went through triage; a line \"pre-judged\" shows "
             "adult=y/n/u. Output keys per item, all required:\n"
             "i = candidate index\n"
             "dj / de = short description, ONE sentence, max 60 Japanese characters / max 25 English words, same facts; null if the text supports none\n"
@@ -123,7 +123,7 @@ def full_system(cats):
 def item_schema(stage, cats, quality=False):
     ids = judge.category_ids(cats)
     if stage == "triage":
-        props = {"i": {"type": "integer"}, "v": {"type": "string", "enum": list(V)},
+        props = {"i": {"type": "integer"}, "v": {"type": "string", "enum": [k for k in V if V[k] in judge.OUTPUT_VERDICTS]},
                  "kd": {"type": "string", "enum": list(KD)}, "sk": {"type": "string", "enum": list(SK)},
                  "ad": {"type": "string", "enum": list(AD)}, "aq": NULLABLE,
                  "sc": {"type": "string", "enum": list(SC)}, "fr": {"type": "string", "enum": list(FR)},

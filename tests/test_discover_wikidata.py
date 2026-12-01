@@ -153,7 +153,7 @@ class Flow(unittest.TestCase):
         self.responses = [(200, {}, result(('Q1', 'https://shrine.example.com/', None), ('Q2', 'https://city.kanazawa.lg.jp/', None)))]
         dw.discover_wikidata(self.db, [ROW], self.client(), page_size=100)
         n = run.triage(self.db)
-        self.assertEqual(n['queued'], 1); self.assertEqual(n['government'], 1)   # 官公庁は既存の取得前フィルタが落とす
+        self.assertEqual(n['queued'], 2)   # 官公庁も取得前に止めない(#306)
         self.db.execute("UPDATE frontier SET state='candidate', title='t' WHERE key='shrine.example.com'"); self.db.commit()
         db_path = Path(self.tmp.name) / 'f.sqlite'
         c = export_candidates.export(db_path)

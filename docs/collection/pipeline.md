@@ -6,7 +6,7 @@ Issue #39（#2 の層2）の実装。個人・小さな事業者・企業・協�
 
 何を載せ何を拒否するかの基準は [listing-criteria.md](../concept/listing-criteria.md) が正本。このパイプラインでは次の規則で実装している。
 
-属性（拒否に使わない。台帳に記録する）: `site_kind`（個人|事業|団体|企業|不明。決定論で分かる範囲のみ、基本は後段の LLM 工程で埋める）、`adult`（yes|no|unknown。決定論は、meta の rating/RTA、強い手がかり〔年齢確認・18歳未満・18禁・R-18・成人向け〕1 つ、または弱い語〔アダルト・風俗・出会い系 等とホスト名の手がかり〕2 種類以上で yes、他は unknown。弱い語の単独一致では決めない）。共有サービス（ブログ・ショップ・ISP 等）は**本体のトップは載せ**、配下の個別ユーザー領域は拒否でなく**保留(`deferred`)**にして基準の決定を #50 に委ねる。公立学校など自治体の配下のサイトは、層1の自治体トップとは別の独立サイトとして扱う（重複は URL/ホストの正規化で判定する）。
+属性（拒否に使わない。台帳に記録する）: `site_kind`（個人|事業|団体|企業|不明。決定論で分かる範囲のみ、基本は後段の LLM 工程で埋める）、`adult`（yes|no|unknown。決定論は、meta の rating/RTA、強い手がかり〔年齢確認・18歳未満・18禁・R-18・成人向け〕1 つ、または弱い語〔アダルト・風俗・出会い系 等とホスト名の手がかり〕2 種類以上で yes、他は unknown。弱い語の単独一致では決めない）。共有サービス（ブログ・ショップ・ISP 等）は本体のトップも配下の個人ページも同じように取得する（#306。`platform_page` だけを除外する）。公立学校など自治体の配下のサイトは、層1の自治体トップとは別の独立サイトとして扱う（重複は URL/ホストの正規化で判定する）。
 
 ## 構成
 
@@ -33,7 +33,7 @@ Issue #39（#2 の層2）の実装。個人・小さな事業者・企業・協�
 
 単位は**ホスト**（キーは先頭の `www.` を除いた小文字ホスト名）。ただし申請の推薦（`source='request'`）でパスを持つもの（パス型のユーザー領域）は、キーにパスを含める（`ameblo.jp/bar`）。主な列: `source`（`commoncrawl-webgraph` / `links` / `request`）、`source_detail`、`discovered_at`、`depth`、`state`、`next_fetch_at`、`priority`、`fetch_attempts`、`last_http_status`、`reject_reason`、`robots_status`、取得後の `title` / `description` / `lang` / `kana_count` / `text_len` / `ad_hits` / `flags` / `site_kind` / `adult` / `personal_score`（手作り感の語の出現数。並べ替えの目安のみで判定に使わない）。`source_cursor` 表に発見元ごとの「どこまで探したか」を残す。
 
-`state`: `discovered` → `queued`（取得前を通過）/ `rejected` / `deferred`（共有サービス配下の個人領域）→ 取得後 `fetched`（特徴を抽出済み）/ `failed` / `blocked_by_robots` / `rejected` → `judge` で `candidate` または `rejected`。`judge` は台帳の特徴だけを見るので、閾値や語を変えたら再取得せず再判定できる（`triage --redo` は未取得の取得前除外と保留を引き直す）。
+`state`: `discovered` → `queued`（取得前を通過）/ `rejected` / `deferred`（旧い行に残る値。#306 から `government` と `shared_service_user` は止めない）→ 取得後 `fetched`（特徴を抽出済み）/ `failed` / `blocked_by_robots` / `rejected` → `judge` で `candidate` または `rejected`。`judge` は台帳の特徴だけを見るので、閾値や語を変えたら再取得せず再判定できる（`triage --redo` は未取得の取得前除外と保留を引き直す）。
 
 **再取得**: `failed`（DNS・接続・robots 到達不能・5xx・429）は `next_fetch_at` が来たら `fetch` の対象になる。待ちは 1 回目の失敗後 1 日、2 回目の失敗後 2 日（`BACKOFF_DAYS` × 2^(試行-1)）で、3 回目の失敗（通算 `MAX_ATTEMPTS`=3）で打ち止めにして `failed` のまま残す。再取得で成功/確定したら `last_error` は消える。
 
@@ -48,7 +48,7 @@ Issue #39（#2 の層2）の実装。個人・小さな事業者・企業・協�
 - **`discover-links` の起点ページ（#181）**: `data/discover-seeds.csv`（`url,kind,area,note`）の URL を、既掲載サイトに加えて起点にする。商店街・商工会・観光協会の会員一覧（`town-shop`）、個人サイトのリンク集（`personal-text`）、同人イベント・サークルの一覧（`doujin`）。起点はパス付きで取得する（robots はそのパスで確認）。`kind` は取得元の記録であり、判定（LLM）には渡さない。`platform_page`（食べログ等）を起点にしないことはテストが検査する。内訳は [listing-priority.md](../ideas/listing-priority.md#実装済みの取得元2026-11-20)。
 - **`discover-wikidata`（実装済み、#128）**: Wikidata の公式ウェブサイト(P856)を、項目の種類(P31、人物は職業 P106)ごとに SPARQL で取り、新しい木の**葉**に対応づける発見元。他の発見元が会社・団体に偏るのに対し、**足りない葉（神社・博物館・天文台・大学・図書館・鉄道会社・出版社・漫画家 等）を狙って集める**ためにある。
   - **対応表 `data/wikidata-leaf-map.csv` が正本**（1 つ）。列は `leaf_id`（`data/categories.csv` の assign=llm の葉）、`qid`（Wikidata のクラス。Wikidata のページで英語ラベルを確認したものだけ）、`rel`（`P31` か `P106`）、`country_prop`（日本との関係を見る property。組織は `P17|P495`、人物は `P27`。値は Japan = Q17）、`subclass`（1 なら `wdt:P31/wdt:P279*` で子クラスも含める。WDQS のタイムアウトを見て行ごとに選ぶ）、`label_en`（確認用）、`note`、`max_rows`（その行から取る SPARQL 行数の上限）。形式・葉の実在・assign=llm の葉であることはテストが検査する。日本語の主題で Wikidata に項目が少ないもの、合う葉が無いもの（学会・研究所など）は対応づけない。
-  - 台帳には `source='wikidata'`、`hint_leaf`（対応表の葉 id）で入れる。ホスト単位（パスは捨てる）。既掲載（`data/collection-*.json`・`var/nightly/shipped.txt`）のホストは入れず、台帳に既にあるキーは触らない。**`.jp` 以外も通す**（日本の項目の公式サイトなので。日本語かどうかは取得後に判定）。官公庁（`.go.jp`/`.lg.jp`）・共有サービス配下は既存の取得前フィルタ（triage）が落とす。
+  - 台帳には `source='wikidata'`、`hint_leaf`（対応表の葉 id）で入れる。ホスト単位（パスは捨てる）。既掲載（`data/collection-*.json`・`var/nightly/shipped.txt`）のホストは入れず、台帳に既にあるキーは触らない。**`.jp` 以外も通す**（日本の項目の公式サイトなので。日本語かどうかは取得後に判定）。官公庁（`.go.jp`/`.lg.jp`）・共有サービス配下も取得前フィルタで止めない（#306）。
   - **`hint_leaf` は LLM に見せない**: 台帳の `hint_leaf` と `export_candidates` の出力（features の `leaf_hint`、無ければキーごと無い）には残すが、`judge.py` の `render_candidate` が features から `leaf_hint` を除いてから LLM に渡す。指示文も変えていない。判定は本文だけで行い、発見元の葉で誘導しない。
   - **WDQS の利用ルール**: UA は `MiseResearchBot/0.1 (+https://github.com/kako-jun/mise)`、クエリは 1 つずつ直列で、ネットワークに出る呼び出しの間は 5 秒以上あける、`SELECT DISTINCT ?item ?url` を `ORDER BY ?item ?url LIMIT 200 OFFSET n` でページング（ラベルは台帳で使わないので取らない。P856 が複数ある項目も 1 行 1 URL の全順序になり、境目で抜け・重複が出ない）、クライアント側のタイムアウト 60 秒、**429/503 は Retry-After（秒数も HTTP 日付も読む）を記録して全体を中断**し、`run.py discover-wikidata` は終了コード 3 で終わる（他の失敗＝タイムアウトや 5xx はその行だけ諦めて次へ）。結果は `var/wikidata-cache/`（`.gitignore` の `var/` 配下）に 30 日キャッシュし、同じクエリを連打しない（保持期間の 2 倍より古いファイルは実行時に消す。キャッシュ鍵はクエリ全文の sha256 なので、クエリの形を変えた版では既存のキャッシュは使われず取り直しになる）。行ごとの「次の OFFSET」を `source_cursor` に持ち、夜をまたいで続きから取る（取り終えた行は `done`。`--ignore-cursor` で取り直し）。1 回の上限は `--limit-leaves`（葉の数、既定 3）と `--max-rows`（その 1 回の実行で取る SPARQL 行数の合計、既定 1000。夜をまたいだ累計の上限ではない）。対応表の `max_rows` も同じく、その行について 1 回の実行で取る上限。`discover_wikidata()` 自体も対応表を検証し、不正なら例外にする。
   - **出典・ライセンス**: Wikidata のデータは CC0。台帳の `source_detail` に項目の QID を残す。画面には出さない（#111 と整合）。
@@ -56,14 +56,14 @@ Issue #39（#2 の層2）の実装。個人・小さな事業者・企業・協�
 
 ## フィルタ
 
-**取得前（`hostnames.prefilter` と `run.triage`）**: `government`（`.go.jp`・`.lg.jp`・地域ドメインの市町村。層1の担当）、`spam_like_name`（量産ドメインの形）、`not_jp`、`invalid_host`。`platform_page`（ポータル/SNS 内の店舗・ユーザーのページ。恒久の拒否理由で、`triage --redo` でも再評価され同じ結果になる〔ルール変更で外れれば通る〕。`blocklist/platform_pages.txt` の `[host]` のホストで、URL がパスを持ち `[top_path]` の言語パスでないもの。サービス本体のトップは通す。`triage` は台帳の URL に、`discover-wikidata` はパスを捨てる前に適用。#181）。共有サービス配下は `deferred`（`shared_service_user`）: `blocklist/platforms.txt` の登録ドメイン配下のホスト、または、台帳に apex も `www.` も無い（本体がリンクされていない）登録ドメインの配下のホストが 3 件以上（`SHARED_SUBDOMAIN_THRESHOLD`）あるもの（`sakura.ne.jp` 型の共有サービスの利用者領域とみなす推定）。apex か `www.` が台帳にある登録ドメイン（`source='request'` の行は根拠にしない。提出者は外部で、パス付きの推薦は共有サービスの証拠でもあるため）、および `links`（既掲載サイトからのリンク）由来のホストを含む登録ドメインは、独立サイトの機能サブドメイン群として推定の対象外。同一ドメインの機能サブドメイン（`blog.example.jp` 等）は拒否せず、優先度だけ下げる。
+**取得前（`hostnames.prefilter` と `run.triage`）**: 止めるのは `not_jp`（旧ローカル経路のみ）、`invalid_host`、`platform_page`。`government`・`shared_service_user`・`spam_like_name`（ドメイン名の形）は `prefilter` が理由を返しても止めない（#306。`run.NOT_A_REASON`。スパムかどうかは本文を見る判定が決める）。オンラインの取得段（`enrich/fetch_stage.pre_reject`）が取得前に止めるのは `invalid_host` と `platform_page` だけ。`platform_page` は、ポータル/SNS 内の店舗・ユーザーのページ。恒久の拒否理由で、`triage --redo` でも再評価され同じ結果になる（ルール変更で外れれば通る）。`blocklist/platform_pages.txt` の `[host]` のホストで、URL がパスを持ち `[top_path]` の言語パスでないもの。サービス本体のトップは通す。`triage` は台帳の URL に、`discover-wikidata` はパスを捨てる前に適用する（#181）。
 
-**取得後（`features.judge`）**: 取得できない/HTTP状態（`http_404` 等。5xx・429 は `failed`）、`noindex`（X-Robots-Tag と meta robots）、`parking_or_default_page`（売却・パーキング・サーバ初期ページ。`Under construction` / `coming soon` などの弱い語は **title に出た時だけ**有効。本文だけに出る場合は無視し、本文が薄ければ `thin_content` が拾う）、`thin_content`（可視テキスト 200 字未満）、`not_japanese`（かな 20 字未満）、`no_title`、`ad_heavy`（広告・アフィリエイト参照が 3 以上かつ「本文 300 字あたり 1 つ以上」＝広告が本文より多い、または 15 以上の量産テンプレ級。広告を載せた個人ブログは通す）。通過したものが `candidate`。語による拒否（会社・法人・成人向け・大手など）は使わない。
+**取得後（`features.judge`）**: 取得できない/HTTP状態（`http_404` 等。5xx・429 は `failed`）、`noindex`（X-Robots-Tag と meta robots）、`parking_or_default_page`（売却・パーキング・サーバ初期ページ。`Under construction` / `coming soon` などの弱い語は **title に出た時だけ**有効）。この 2 つ以外は拒否しない。本文の長さ・かなの数・title の有無・広告の数は特徴として記録するだけ（#306。旧い `thin_content` / `not_japanese` / `no_title` / `ad_heavy` は廃止）。広告中心・量産は LLM の判定が決める。語による拒否（会社・法人・成人向け・大手など）は使わない。
 
 ## 取得作法
 
 - UA は `MiseResearchBot/0.1 (+https://github.com/kako-jun/mise)`。1ホストあたり robots.txt 1〜2 回 + トップページ 1〜4 回（https→http、`www.` 有無の切替、同一サイト内リダイレクト最大3）。
-- robots.txt 遵守（`MiseResearchBot` トークン。Crawl-delay は最大10秒まで尊重）。404/410 は規則なし、401/403 は拒否扱い、5xx 等は `failed`（再試行）。リダイレクトはホップごとに robots を再判定し、**同一サイト（`www.` 有無のみ許容）以外へは追従せず** `redirect_offsite` で除外する。
+- robots.txt 遵守（`MiseResearchBot` トークン。Crawl-delay は最大10秒まで尊重）。解釈は `scripts/pipeline/robots.py`（RFC 9309 の照合: 最長一致・同じ長さは Allow・`*` と `$`・クエリも照合対象。`*` は後戻りしない線形の照合。BOM を除き、`User-agent` の並びの間に他の行があっても同じグループ（拒否側）。非予約文字の `%xx` は文字と同じ。`urllib.robotparser` は `Disallow: /?` を全面拒否にするので使わない。#304。他の取得スクリプトも同じ実装を使う）。404/410 は規則なし、401/403 は拒否扱い、5xx 等は `failed`（再試行）。リダイレクトはホップごとに robots を再判定する。この旧ローカル経路と再巡回は**同一サイト（`www.` 有無のみ許容）以外へは追従せず** `redirect_offsite` で止める。オンラインの取得段は別ドメインへの転送も追う（`fetch_site(follow_offsite=True)`。[enrich.md](../operations/enrich.md#取得段)）。
 - ホスト別に 1.5 秒待機。ホストごとに1ジョブなので同一ホストへの同時アクセスはなく、全体の並列は 1〜4（`--workers`、既定3）。
 - 本文は先頭 512KB まで、応答待ちは 20 秒まで、リダイレクトは3ホップまで。ポートは 80/443 のみ。
 - ホスト名を解決して全アドレスが公開アドレス（`ipaddress.is_global`）であることを確認し、拒否すれば `ssrf_blocked`。プロキシを使わない環境では検査したIP（IPv4 優先）に `--resolve` で固定して接続する。**プロキシ経由の環境ではプロキシ側が名前解決するため固定はできず、検査は事前のみ**（運用機でプロキシなしにするか、egress を制限する）。

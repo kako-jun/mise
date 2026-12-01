@@ -26,13 +26,14 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-for _p in ("scripts/requests", "scripts/llm"):
+for _p in ("scripts/requests", "scripts/llm", "scripts/pipeline"):
     sys.path.insert(0, os.path.join(ROOT, _p))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from progress_identity import progress_identity_key  # noqa: E402
 import import_requests  # noqa: E402  (key_of / match_path / block_candidates: the same keys as the intake)
 import judge  # noqa: E402  (category tree, old->new ids, canonical form)
 sys.path.insert(0, HERE)
+import hostnames  # noqa: E402  (shared-service lists)
 import quality  # noqa: E402  (name / description / tags / categories rules; the same functions the judge uses)
 
 MAX_PARAMS = 100
@@ -58,6 +59,99 @@ def norm_sql(col):
     return f"rtrim(replace(CASE WHEN ({s}) LIKE 'www.%' THEN substr(({s}),5) ELSE ({s}) END,'%7e','~'),'/')"
 
 
+# ---- "the same site" (#306): besides the exact normalized URL, a page that stands for the top of a site is the site itself
+TOP_SEGMENTS = frozenset(("ja", "jp", "en", "ja-jp", "ja_jp", "en-us", "en_us", "en-gb", "zh", "zh-cn", "zh-tw", "ko",
+                          "index.html", "index.htm", "index.shtml", "index.php", "index.cgi", "index.asp", "index.aspx",
+                          "default.htm", "default.html", "default.asp", "default.aspx", "home", "home.html", "top", "top.html"))
+LANG_QUERY = re.compile(r"(lang|locale|hl)=[a-z_-]{2,10}")
+SUFFIX_LABELS = frozenset(("jp", "co", "or", "ne", "go", "lg", "ac", "ed", "ad", "gr", "com", "net", "org"))
+# hosts whose own paths are other people's pages (the service apex itself; a user's own sub-domain is that user's site)
+SHARED_HOSTS = frozenset(hostnames.blocklist("platforms.txt")[""]) | frozenset(hostnames.blocklist("platform_pages.txt")["host"]) | {"sites.google.com", "ne.jp"}   # ne.jp = www.ne.jp, an ISP
+
+
+def top_key(url):
+    """norm_url without a language-only query and without up to 2 trailing top-equivalent segments: x.jp/ja/, x.jp/index.html and
+    x.jp/?locale=ja are x.jp. So is a single segment that repeats the host's own name or is "www" (jma.go.jp/jma/ is jma.go.jp, while
+    moj.go.jp/isa/ stays another page). Any other query or path is kept (host/~user/ is never the host)."""
+    n, _, query = norm_url(url.split("#", 1)[0]).partition("?")
+    n = n.rstrip("/")
+    if query and not LANG_QUERY.fullmatch(query):
+        return n + "?" + query
+    for _i in range(2):
+        head, sep, last = n.rpartition("/")
+        if not sep or last not in TOP_SEGMENTS:
+            break
+        n = head.rstrip("/")
+    host, sep, rest = n.partition("/")
+    if sep and rest not in SUFFIX_LABELS and host not in SHARED_HOSTS and (rest == "www" or rest in host.split(".")):
+        return host
+    return n
+
+
+def is_top_url(url):
+    return not re.search(r"[/?]", top_key(url))
+
+
+def personal_page(url):
+    """The shape of one person's page on a host that is not theirs: /~user/, or a path on a shared service's own host."""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    host = host[4:] if host.startswith("www.") else host
+    segments = [s for s in urllib.parse.urlsplit(url).path.lower().replace("%7e", "~").split("/") if s]
+    return any(s.startswith("~") for s in segments) or (host in SHARED_HOSTS and bool(segments) and not is_top_url(url))
+
+
+def held_by_another_page(tops, held_url):
+    """A listed row holds this site id. It is the same site (as before) unless the candidate is a top page and the listed URL is a
+    personal page: such a page was listed under the host-only id, and it is not the host."""
+    return bool(tops) and personal_page(held_url)
+
+
+def listed_below(site_id_, url):
+    """-> the host a listed row below that host's top stands for, or None. A top candidate of that host is the same site: x.jp/sonpo
+    listed means x.jp/ is not listed a second time. Not so for a personal page (another person's), nor for a row of the public-bodies
+    pipeline (pb-: moj.go.jp/isa/ is another agency than moj.go.jp; its pages that ARE the top are matched by top_key)."""
+    n = norm_url((url or "").split("#", 1)[0])
+    host = re.split(r"[/?]", n, maxsplit=1)[0]
+    if host == n or str(site_id_).startswith("pb-") or personal_page(url):
+        return None
+    return host
+
+
+def below_guard_sql(tops, params):
+    """The INSERT's twin of existing_site's same-host rule (a guard against a concurrent insert), or "" when there is nothing to guard."""
+    n, parts = norm_sql("url"), []
+    for t in tops:
+        if t in SHARED_HOSTS:   # every path of a shared service's host is someone's page
+            continue
+        parts.append(f"(substr({n},1,{len(t) + 1}) IN (?,?) AND instr({n},'/~')=0 AND id NOT LIKE 'pb-%')")
+        params += [t + "/", t + "?"]
+        own = [f"{t}/{label}" for label in dict.fromkeys(["www"] + t.split(".")) if label not in SUFFIX_LABELS]
+        parts.append(f"{n} IN ({','.join('?' * len(own))})")   # jma.go.jp/jma/ is the top, whoever listed it
+        params += own
+    return f" AND NOT EXISTS (SELECT 1 FROM sites WHERE {' OR '.join(parts)})" if parts else ""
+
+
+def dup_identity(row):
+    """-> (key, cands, tops) of a joined row. cands: the URLs that are this site. The bare "https://" + frontier_key is one of them
+    unless the row's own URL is a personal page (online rows carry the HOST as frontier_key also for host/~user/, which is another
+    site than the host); the key (the site id's source) of a personal page is the path-carrying identity_key. Any other path belongs
+    to its host. tops: the top_key of the top-page candidates."""
+    url = (row.get("final_url") or row.get("url") or "").strip()
+    original = (row.get("url") or "").strip() or url
+    key = (row.get("frontier_key") or row.get("identity_key") or "").rstrip("/")
+    personal = bool(original) and personal_page(original)
+    if "/" not in key and personal:
+        key = (row.get("identity_key") or key).rstrip("/")
+    cands = [u for u in (url, original) if u]
+    if key and ("/" in key or not personal):
+        cands.append("https://" + key)
+    cands = list(dict.fromkeys(cands))
+    return key, cands, sorted({top_key(u) for u in cands if is_top_url(u)})
+
+
 def site_id(key):
     safe = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")[:40]
     return f"fr-{safe}-{hashlib.sha1(key.encode('utf-8')).hexdigest()[:8]}"
@@ -67,16 +161,19 @@ def site_name(row, host):
     """-> (name, repaired). The name as it appears in the <title> (quality.derive_name: boilerplate segments and repeats dropped, the rest kept
     in order up to quality.NAME_SOFT_MAX characters at segment boundaries; no choosing between segments; repaired=True when that differs from
     the title); a title with nothing usable falls back to the name the LLM supplied (url_candidates.site_name, only if it passes
-    check_name); else None (the caller holds the row: gate:quality_name). Adult / no title: the host. name_ja / name_en are set by
+    check_name); else None (the caller holds the row: gate:quality_name). No title: the LLM's name, else the host. Adult: the host. name_ja / name_en are set by
     scripts/cleanup_quality.py names, not here."""
     title = re.sub(r"\s+", " ", row.get("title") or "").strip()
-    if row.get("adult") == "yes" or not title:
+    if row.get("adult") == "yes":
         return host, False
+    llm = re.sub(r"\s+", " ", row.get("site_name") or "").strip()
+    llm_ok = bool(llm) and not quality.check_name(llm)
+    if not title:   # no <title> (#306: not a reason to hold): the name the LLM copied from the text, else the host
+        return (llm, False) if llm_ok else (host, False)
     fixed = quality.suggest_name(title, host)
     if fixed:
         return fixed, fixed != title
-    llm = re.sub(r"\s+", " ", row.get("site_name") or "").strip()
-    return (llm, False) if llm and not quality.check_name(llm) else (None, False)
+    return (llm, False) if llm_ok else (None, False)
 
 
 def adult_value(row):
@@ -135,7 +232,6 @@ def gate_reason(row):
 
 def plan(row):
     """Validate one joined row and build everything the batch needs. Raises Gate(reason)."""
-    key = row.get("frontier_key") or row["identity_key"]
     url = (row.get("final_url") or row.get("url") or "").strip()
     if not re.match(r"https?://", url, re.I) or re.search(r"[\x00-\x20\x7f]", url):
         raise Gate("gate:no_url")
@@ -178,8 +274,10 @@ def plan(row):
     cc, rc = row.get("country_code"), row.get("region_code")
     cc = cc if cc and COUNTRY.fullmatch(cc) else None
     rc = rc if cc and rc and REGION.fullmatch(rc) and rc.startswith(cc + "-") else None
-    cands = list(dict.fromkeys([url, (row.get("url") or "").strip() or url, "https://" + key]))
-    return {"identity_key": row["identity_key"], "id": site_id(key), "url": url, "name": name, "dja": dja, "den": den, "cc": cc, "rc": rc,
+    key, cands, tops = dup_identity(row)
+    # removal / rejected-add requests keep covering the whole frontier key (a request for the host also stops its pages)
+    off = url_keys(cands + (["https://" + row["frontier_key"]] if row.get("frontier_key") else []))
+    return {"identity_key": row["identity_key"], "id": site_id(key), "tops": tops, "off_keys": off, "url": url, "name": name, "dja": dja, "den": den, "cc": cc, "rc": rc,
             "adult": adult_value(row), "crawled": crawled_at(row), "cats": cats, "tags": clean_tags(raw_tags), "cands": cands,
             "keys": url_keys(cands), "pkey": pkey, "repaired": {"name": name_repaired, "description": desc_repaired}}
 
@@ -210,11 +308,12 @@ def publish_statements(p):
     kin = ",".join("?" * len(p["keys"]))
     params = [p["id"], p["url"], p["name"], p["dja"], p["den"], p["cc"], p["rc"], p["adult"], p["crawled"]] + p["keys"]
     bl = blocked_sql(p["cands"], params)
-    ro = requested_off_sql(p["keys"], params)
+    ro = requested_off_sql(p["off_keys"], params)
     params += [p["id"], p["pkey"]]
+    below = below_guard_sql(p["tops"], params)
     out = [(f"INSERT INTO sites (id,url,name,description_ja,description_en,country_code,region_code,adult_content,last_crawled_at) "
             f"SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM sites WHERE {norm_sql('url')} IN ({kin})) AND NOT {bl} AND NOT {ro} "
-            f"AND NOT EXISTS (SELECT 1 FROM sites WHERE id=?) AND NOT EXISTS (SELECT 1 FROM sites WHERE progress_key=?) ON CONFLICT DO NOTHING", params)]
+            f"AND NOT EXISTS (SELECT 1 FROM sites WHERE id=?) AND NOT EXISTS (SELECT 1 FROM sites WHERE progress_key=?){below} ON CONFLICT DO NOTHING", params)]
     # no changes(): a site without categories exists only inside this transaction, so "exists and has none yet" is exact
     if p["tags"]:
         sel_t = " UNION ALL ".join("SELECT ?,?,?" for _ in p["tags"])
@@ -231,7 +330,8 @@ def publish_statements(p):
     return out + media_and_state(p)
 
 
-def media_and_state(p, new_site=True):
+def media_and_state(p, new_site=True, found=None):
+    """found: the id existing_site returned (a site that is already listed, possibly found by its top_key)."""
     out = []
     if new_site:
         # the sites triggers (0033/0035) already create these; this OR IGNORE copy is a safety net with the same rules
@@ -242,8 +342,11 @@ def media_and_state(p, new_site=True):
                     "SELECT progress_key,id,'thumbnail',CASE WHEN adult_content=1 THEN 'excluded' ELSE 'pending' END,NULL,CASE WHEN adult_content=1 THEN 0 ELSE 1 END "
                     "FROM sites WHERE id=? AND progress_key IS NOT NULL AND thumb_path IS NULL", [p["id"]]))
     kin = ",".join("?" * len(p["keys"]))
-    match = f"(id=? OR progress_key=? OR {norm_sql('url')} IN ({kin}))"
-    mparams = [p["id"], p["pkey"]] + p["keys"]
+    if found:
+        match, mparams = "id=?", [found]
+    else:
+        match = f"(id=? OR progress_key=? OR {norm_sql('url')} IN ({kin}))"
+        mparams = [p["id"], p["pkey"]] + p["keys"]
     if not new_site and p["adult"] is not None:
         # same as the old export: classify a listed site only while its flag is unknown (NULL); a set value is never overwritten.
         # The sites_media_adult_au trigger (0035) keeps the thumbnail job (eligible / excluded) in step.
@@ -261,9 +364,27 @@ def hold_statements(identity_key, reason):
 
 
 def existing_site(client, p):
+    """-> id of the listed site this row is, or None. May move p["id"] away from an id that another page of the host holds."""
     kin = ",".join("?" * len(p["keys"]))
-    rows = client.query(f"SELECT id FROM sites WHERE id=? OR progress_key=? OR {norm_sql('url')} IN ({kin}) LIMIT 1", [p["id"], p["pkey"]] + p["keys"])
-    return rows[0]["id"] if rows else None
+    rows = client.query(f"SELECT id FROM sites WHERE progress_key=? OR {norm_sql('url')} IN ({kin}) LIMIT 1", [p["pkey"]] + p["keys"])
+    if rows:
+        return rows[0]["id"]
+    if p["tops"]:   # a listed top-equivalent spelling (x.jp/ja/) or a listed page below the host: one scan of those hosts, compared in Python
+        n = norm_sql("url")
+        where, params = [], []
+        for t in p["tops"]:
+            where.append(f"{n}=? OR substr({n},1,{len(t) + 1}) IN (?,?)")
+            params += [t, t + "/", t + "?"]
+        for r in client.query(f"SELECT id,url FROM sites WHERE {' OR '.join(where)}", params):
+            if top_key(r["url"]) in p["tops"] or listed_below(r["id"], r["url"]) in p["tops"]:
+                return r["id"]
+    held = client.query("SELECT id,url FROM sites WHERE id=?", [p["id"]])
+    if held:
+        if held_by_another_page(p["tops"], held[0]["url"]):
+            p["id"] = site_id(p["identity_key"] + " " + p["pkey"])   # a host/~user/ page listed under the host-only id: not this site
+            return existing_site(client, dict(p, tops=[]))
+        return held[0]["id"]
+    return None
 
 
 def verify(client, p):
@@ -338,7 +459,7 @@ def guards_pass(client, p):
     """The blocked-host / rejected-request guards of the INSERT, as a read (dry-run uses it so would_publish matches the real run)."""
     params = []
     bl = blocked_sql(p["cands"], params)
-    ro = requested_off_sql(p["keys"], params)
+    ro = requested_off_sql(p["off_keys"], params)
     return bool(client.query(f"SELECT 1 WHERE NOT {bl} AND NOT {ro}", params))
 
 
@@ -386,11 +507,13 @@ def run(client, *, limit, apply, log=print, heartbeat=None):
                 stmts = publish_statements(p)
                 if max(len(s[1]) for s in stmts) > MAX_PARAMS:
                     raise Gate("gate:too_many_params")
-                if existing_site(client, p):
+                found = existing_site(client, p)
+                if found:
                     res["already_listed"] += 1
                     if apply:
-                        client.batch(media_and_state(p, new_site=False))   # the existing sites row is never altered (adult_content only NULL -> 0/1)
+                        client.batch(media_and_state(p, new_site=False, found=found))   # the existing sites row is never altered (adult_content only NULL -> 0/1)
                     continue
+                stmts = publish_statements(p)   # existing_site may have moved the id
                 if not apply:
                     if guards_pass(client, p):
                         res["would_publish"] += 1

@@ -20,7 +20,8 @@ import subprocess
 import sys
 import time
 import urllib.parse
-import urllib.robotparser
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'pipeline'))
+import robots  # noqa: E402  (robots.txt の照合。urllib.robotparser は Disallow: /? を全面拒否にする #304)
 
 UA = "MiseResearchBot/0.1 (+https://github.com/kako-jun/mise)"
 MAXBODY = 1024 * 1024
@@ -202,7 +203,7 @@ def about_links(base_url, links, limit=2):
 def enrich(c):
     p = urllib.parse.urlsplit(c["url"])
     base = f"{p.scheme}://{p.netloc}"
-    rules = urllib.robotparser.RobotFileParser()
+    rules = robots.RobotsTxt()
     log = []
     try:
         s, _, b = fetch(base + "/robots.txt")

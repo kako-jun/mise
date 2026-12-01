@@ -87,10 +87,11 @@ def get_bytes(name, body, lm, url, manifest, dest=None):
 _ROBOTS = {}
 def allowed(url):
     """出典サイトの robots.txt を host ごとに1回だけ取得して確認する。取得できない(400/404等)ときは規則なし扱い。"""
-    import urllib.robotparser
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / 'pipeline'))
+    import robots  # robots.txt の照合。urllib.robotparser は Disallow: /? を全面拒否にする(#304)
     sp = urllib.parse.urlsplit(url); host = f'{sp.scheme}://{sp.netloc}'
     if host not in _ROBOTS:
-        rp = urllib.robotparser.RobotFileParser()
+        rp = robots.RobotsTxt()
         try:
             code, body, _ = curl(host + '/robots.txt')
         except subprocess.CalledProcessError:

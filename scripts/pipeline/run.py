@@ -25,6 +25,7 @@ from hostnames import DEFERRED_REASONS, platform_page, prefilter, registrable, s
 SHARED_SUBDOMAIN_THRESHOLD = 3        # 同じ登録ドメイン配下のサブドメインホストがこれ以上台帳にあれば共有サービスとみなして保留
 
 MAX_ATTEMPTS = 3                      # failed の再試行上限（取得試行の通算）
+NOT_A_REASON = {'government', 'shared_service_user', 'spam_like_name'}   # 取得前の判定で止めない理由(#306。旧ローカル経路。オンラインは enrich/fetch_stage.pre_reject)
 BACKOFF_DAYS = 1                      # 再試行までの待ち: 1日 × 2^(試行-1)。1回目の失敗後 1 日、2回目の失敗後 2 日、3回目の失敗で打ち止め
 
 
@@ -49,6 +50,8 @@ def triage(db, redo=False):
             reason = platform_page(r['url'])   # ポータル/SNS 内の店舗・ユーザーのページ(本体のトップは通す)。URL にパスを持つ行(申請など)が対象
         if not reason and subdomain_of_registrable(r['host']) and fans[registrable(r['host'])] >= SHARED_SUBDOMAIN_THRESHOLD:
             reason = 'shared_service_user'   # 台帳内で同じドメイン配下のホストが多い = 共有サービスの利用者領域の可能性
+        if reason in NOT_A_REASON:
+            reason = None   # 公的機関・共有サービス上の自作サイトは止めずに取得する(#306)
         if reason in DEFERRED_REASONS:
             db.execute("UPDATE frontier SET state='deferred', reject_reason=? WHERE key=?", (reason, r['key']))
         elif reason:

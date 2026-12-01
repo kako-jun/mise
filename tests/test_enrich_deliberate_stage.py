@@ -152,25 +152,14 @@ class Deliberate(unittest.TestCase):
         self.go(FakeCats({'p4.example': ('reject', 'reject', 'hold')}))
         self.assertEqual(prog(self.d1, 'p4.example.jp'), 'rejected')
 
-    def test_public_looking_rows_get_public_body_without_llm_and_do_not_fill_the_window(self):
-        for i in range(3):
-            add(self.d1, f'a{i}.city.example.lg.jp', review_reason='low_confidence', title='市役所')
-        add(self.d1, 'z.example.jp')
-        llm = FakeCats()
-        r = self.go(llm, limit=2)
-        self.assertEqual(r['public_body_moved'], 3)
-        for i in range(3):
-            self.assertEqual(cand(self.d1, f'a{i}.city.example.lg.jp')['review_reason'], 'public_body')
-            self.assertIsNone(delib(self.d1, f'a{i}.city.example.lg.jp'))
-        self.assertEqual(prog(self.d1, 'z.example.jp'), 'approved')
-        self.assertEqual(len(llm.calls), 3)
-
-    def test_public_looking_dry_run_writes_nothing(self):
+    def test_public_looking_rows_are_voted_like_any_site(self):
+        # #306: public bodies are listed like any other site, so the cats vote on them (no public_body diversion)
         add(self.d1, 'a.city.example.lg.jp', review_reason='low_confidence', title='市役所')
-        self.d1.writes = 0
-        r = self.go(FakeCats(), apply=False)
-        self.assertEqual((r['selected'], self.d1.writes), (0, 0))
-        self.assertEqual(cand(self.d1, 'a.city.example.lg.jp')['review_reason'], 'low_confidence')
+        llm = FakeCats()
+        r = self.go(llm)
+        self.assertEqual(r['selected'], 1)
+        self.assertEqual(prog(self.d1, 'a.city.example.lg.jp'), 'approved')
+        self.assertEqual(len(llm.calls), 3)
 
     def test_no_description_never_approved_and_no_gate_hold(self):
         add(self.d1, 'nd.example.jp', review_reason='not_pass', description_ja='', description_en='')
@@ -297,9 +286,9 @@ class Deliberate(unittest.TestCase):
         add(self.d1, 'fine.example.jp', review_reason='not_pass')
         llm = FakeCats()
         r = self.go(llm)
-        self.assertEqual(r['selected'], 1)
-        self.assertEqual(len(llm.calls), 3)
-        for k in ('pub.example.jp', 'gate.example.jp'):
+        self.assertEqual(r['selected'], 2)                                # public_body is voted since #306
+        self.assertEqual(len(llm.calls), 6)
+        for k in ('gate.example.jp',):
             self.assertIsNone(delib(self.d1, k))
             self.assertEqual(prog(self.d1, k), 'candidate')
 
@@ -336,6 +325,19 @@ class Deliberate(unittest.TestCase):
         self.assertEqual(self.d1.db.execute('SELECT COUNT(*) FROM llm_ledger').fetchone()[0], 0)
         r = self.go(FakeCats())
         self.assertEqual(r['approved'], 2)
+
+    def test_llm_unavailable_during_describe_gives_the_claim_back(self):
+        add(self.d1, 'a.example.jp', description_ja=None, description_en=None)
+
+        class NoDescribe(FakeCats):
+            def __call__(self, params):
+                if 'STAGE' in params['system'][0]['text']:
+                    raise js.LLMRefused('API error 400: Your credit balance is too low to access the Anthropic API.')
+                return super().__call__(params)
+        r = self.go(NoDescribe())
+        self.assertIn('API refused', r['stopped'])
+        self.assertIsNone(delib(self.d1, 'a.example.jp'))          # not left as a finished 'meeting' that is never voted again
+        self.assertEqual(prog(self.d1, 'a.example.jp'), 'candidate')
 
     def test_budget_ledger_shared_with_judge(self):
         add(self.d1, 'a.example.jp')
@@ -465,15 +467,6 @@ class Deliberate(unittest.TestCase):
         add(self.d1, 'rj.example.jp', review_reason='not_pass', spam_verdict=None, adult='no')
         self.go(FakeCats({'rj.example': ('reject', 'reject', 'hold')}))
         self.assertEqual(prog(self.d1, 'rj.example.jp'), 'rejected')
-
-    def test_public_rows_beyond_many_passes_do_not_hide_normal_rows(self):
-        for i in range(60):
-            add(self.d1, f'p{i:02d}.city.example.lg.jp', review_reason='low_confidence', title='市役所')
-        add(self.d1, 'zz.example.jp')
-        r = self.go(FakeCats(), limit=1)
-        self.assertEqual(r['selected'], 1)
-        self.assertEqual(prog(self.d1, 'zz.example.jp'), 'approved')
-
 
 class Runner(unittest.TestCase):
     def test_runner_stage_registered_and_decides_before_publish(self):

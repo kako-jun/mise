@@ -67,9 +67,9 @@ uv run python3 scripts/llm/approve_policy.py --db var/frontier.sqlite --dry-run 
 uv run python3 scripts/llm/approve_policy.py --db var/frontier.sqlite --apply     # pending の行だけ review_state を更新
 ```
 
-- **approve**: `spam_verdict=pass` かつ `confidence` が high または medium（定数 `APPROVE_CONFIDENCES`。low は保留）かつ日英の紹介文あり かつ有効なカテゴリあり かつ公的機関らしくない（名前の語彙: 市立・県立・広域連合・消防・役場・市役所・自治体・教育委員会 等と、`.lg.jp` / `.go.jp` 等のホスト。定数は `PUBLIC_WORDS` / `PUBLIC_HOST_SUFFIXES`）かつ（`site_kind` が business / organization / company と確定している、または `freshness=active` で決定論の日付と矛盾しない）。`individual` と `unknown`（NULL 含む）は個人の可能性があるので freshness が active でなければ承認しない。`review_reason=auto_approved`。
-- **reject_stale**: `site_kind=individual` かつ `freshness=stale` かつ `exempt=none` かつ pass + high かつ、決定論の日付（`freshness_signal_at`）が存在し 3 年以上前で、出所が © 年だけ（`footer_copyright`）ではないときだけ。`unknown` や日付なしは更新停止の証拠ではないので hold。`review_state=rejected`、`review_reason=stale_individual`。`review_state.py pending HOST` で戻せる。
-- **hold**（人が見る）: suspect・medium・low、個人（または不明）で stale/unknown かつ exempt が rare_genre / notable、stale/unknown だが決定論の日付が無い・© 年だけのもの、#129 より前の判定（個人で freshness が NULL）、LLM の `freshness` と決定論の `freshness_signal_at` が食い違うもの、公的機関らしいもの。
+- **approve**: `spam_verdict` が `pass`、または種別が `spam` / `parking` でない `suspect`、かつ日英の紹介文あり かつ有効なカテゴリあり。`confidence`・公的機関らしさ・更新の状況は見ない（#306）。`review_reason=auto_approved`。
+- **reject_stale**: `site_kind=individual` かつ `freshness=stale` かつ `exempt=none` かつ confidence high かつ、決定論の日付（`freshness_signal_at`）が存在し 3 年以上前で、出所が © 年だけ（`footer_copyright`）ではないときだけ。`unknown`・日付なし・medium は更新停止の証拠ではないので、approve の条件へ進む。`review_state=rejected`、`review_reason=stale_individual`。`review_state.py pending HOST` で戻せる。
+- **hold**（合議か人が見る）: `pass` / `suspect` 以外の判定（旧い `deferred` は判定し直す）、種別が `spam` / `parking` の `suspect`（`suspect_spam` / `suspect_parking`）、紹介文なし（`no_description`）、有効なカテゴリなし（`no_valid_category`）。
 - 「3 年」は `approve_policy.STALE_YEARS` の 1 箇所。ちょうど 3 年前の日付は stale（以上）。人が approved / rejected にした行と、`pending` 以外の行には触らない。`review_state.py` で人が状態を変えると `review_reason` は消える。
 
 ## 入力
@@ -80,12 +80,12 @@ JSONL の1行が1候補: `id`, `url`, `title`, `meta_description`, `lang`, `body
 
 `pipeline.py` は**2段階**で動く。
 
-1. **第1段（triage、小型モデル）**: 全候補に対し、決まったコードの短い判定を返す。`v` 判定（p pass / s suspect / r reject / d deferred）、`kd` 理由の種別、`sk` サイト種別、`ad` 成人向け（y/n/u）、`sc` 範囲（s standalone / t service_top / u user_page）、`cf` 信頼度、`cat` カテゴリid（最大3）、`r` 理由（pass で信頼度が中以上なら空、そうでなければ短い一文）。
-2. **第2段（describe）**: 第1段で `pass` になった候補だけ。`dj`/`de` 短い紹介文、`lj`/`le` 長い紹介文（200〜400字目安）と `ev`（原文からの逐語引用2〜6件）、`tg` タグ、所在（`cc`/`rc`/`q`）。第2段だけ上位モデルにもできる（`--describe-model sonnet`）。
+1. **第1段（triage、小型モデル）**: 全候補に対し、決まったコードの短い判定を返す。`v` 判定（p pass / s suspect / r reject。`deferred` は要求しない）、`kd` 理由の種別、`sk` サイト種別、`ad` 成人向け（y/n/u）、`sc` 範囲（s standalone / t service_top / u user_page）、`cf` 信頼度、`cat` カテゴリid（最大3）、`r` 理由（pass で信頼度が中以上なら空、そうでなければ短い一文）。
+2. **第2段（describe）**: 第1段で `pass` になった候補と、種別が `spam` / `parking` でない `suspect`（オンラインの判定段。#306）。`dj`/`de` 短い紹介文、`lj`/`le` 長い紹介文（200〜400字目安）と `ev`（原文からの逐語引用2〜6件）、`tg` タグ、所在（`cc`/`rc`/`q`）。第2段だけ上位モデルにもできる（`--describe-model sonnet`）。本文が短いときは title と meta description が述べることだけで短い 1 文を書き、何も支えなければ null（内容を推測で作らない）。
 
-出力は構造化出力（`output_config.format = json_schema`）で固定し、**件ごとに**検証する（キー、列挙、カテゴリidが木にあること、`deferred` と `user_page` の整合、`verdict` と `kind` の対応（pass/deferred は none、reject は広告・量産・パーキング・スパムの種別、suspect は none 以外）、英語の長文の長さ上限、第1段で `ad` が y でないのに `aq` がある場合の拒否 など）。引用は、入力のうち値の部分（`url:` `title:` などのラベル・`(none)`・`<candidate>` タグ・ページ区切りを除く）に空白を1つへ正規化して照合し、語をつなげて一致させることはしない。不正な件だけを1件ずつ再試行する（打ち切りなら `max_tokens` を増やす）。`judge.py --escalate-model` の上位モデル再判定が失敗しても、最初の有効な結果は残し、失敗は `escalation_failed` に記録する。第1段・第2段の結果は `judge.py` の全項目形に正規化して保存する。`--stages full` は全項目を1回で返させる基準形。
+出力は構造化出力（`output_config.format = json_schema`）で固定し、**件ごとに**検証する（キー、列挙、カテゴリidが木にあること、旧い記録の `deferred` は `user_page` のときだけ受け付ける〔`user_page` は pass / suspect / reject のどれでもよい。#306〕、`verdict` と `kind` の対応（pass/deferred は none、reject は広告・量産・パーキング・スパムの種別、suspect は none 以外）、英語の長文の長さ上限、第1段で `ad` が y でないのに `aq` がある場合の拒否 など）。引用は、入力のうち値の部分（`url:` `title:` などのラベル・`(none)`・`<candidate>` タグ・ページ区切りを除く）に空白を1つへ正規化して照合し、語をつなげて一致させることはしない。不正な件だけを1件ずつ再試行する（打ち切りなら `max_tokens` を増やす）。`judge.py --escalate-model` の上位モデル再判定が失敗しても、最初の有効な結果は残し、失敗は `escalation_failed` に記録する。第1段・第2段の結果は `judge.py` の全項目形に正規化して保存する。`--stages full` は全項目を1回で返させる基準形。
 
-判定基準（指示文に入っている。正本は [listing-criteria.md](../concept/listing-criteria.md)）: `reject` は広告中心・量産（アフィリエイト目的等）・パーキング/売却・スパムだけ。個人/事業者/企業/大手/団体/学校/SNS本体/成人向けは理由にしない。`site_kind`（individual / business / organization / company / unknown）、`adult`、`site_scope` は属性として記録するだけ。共有サービス配下の個別ユーザーのページ（`user_page`）は `deferred`（保留）。既知のポータル/SNS の店舗・ユーザーのページ（`platform_page`）は LLM に渡す前に決定論で除外される（[listing-criteria.md](../concept/listing-criteria.md#優先して充実させる181)。サービス自身のパスも落ちる既知の穴あり。#181 の調査では、`site_kind` と `site_scope` で足りるため、指示文・出力項目は変えていない。`user_page` の保留のうち自作サイトの扱いは未見直し）。成人向けの紹介文は中立・婉曲で、本文を再現しない。所在（国・区画）は本文に明記され、逐語引用がある場合だけ。不確かなら `null`。
+判定基準（指示文に入っている。正本は [listing-criteria.md](../concept/listing-criteria.md)）: `reject` は広告中心・量産（アフィリエイト目的等）・パーキング/売却・スパムだけ。個人/事業者/企業/大手/団体/学校/SNS本体/成人向けは理由にしない。`site_kind`（individual / business / organization / company / unknown）、`adult`、`site_scope` は属性として記録するだけ。`suspect` は `reject` の種別の具体的な兆候があるときだけで、本文が薄い・テンプレート・広告がある・日本語でない・公的機関・共有サービス上のページ・更新が古いことは理由にしない（#306）。共有サービス配下の個別ユーザーのページ（`user_page`）も他と同じように判定し、`deferred` は使わない（オンラインの出力の選択肢から外してある）。既知のポータル/SNS の店舗・ユーザーのページ（`platform_page`）は LLM に渡す前に決定論で除外される（[listing-criteria.md](../concept/listing-criteria.md#優先して充実させる181)。サービス自身のパスも落ちる既知の穴あり。#181 の調査では、`site_kind` と `site_scope` で足りるため、指示文・出力項目は変えていない。）。成人向けの紹介文は中立・婉曲で、本文を再現しない。所在（国・区画）は本文に明記され、逐語引用がある場合だけ。不確かなら `null`。
 
 ## カテゴリの木と指示文
 

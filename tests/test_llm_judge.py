@@ -141,13 +141,19 @@ class ValidateTests(unittest.TestCase):
     def test_descriptions_pair(self):
         self.assertTrue(self.check(lambda o: o.update(description_en=None)))
 
-    def test_deferred_only_for_user_page(self):
+    def test_user_page_is_judged_like_any_site_and_deferred_is_an_old_record_only(self):
+        for v, k in (("pass", "none"), ("suspect", "other"), ("reject", "spam")):
+            def page(o, v=v, k=k):
+                o["site_scope"] = "user_page"
+                o["spam"].update(verdict=v, kind=k)
+            self.assertEqual(self.check(page), [], v)
         self.assertTrue(self.check(lambda o: o["spam"].update(verdict="deferred")))
-        def user_page(o):
+        def old_record(o):
             o["site_scope"] = "user_page"
             o["spam"]["verdict"] = "deferred"
-        self.assertEqual(self.check(user_page), [])
-        self.assertTrue(self.check(lambda o: o.update(site_scope="user_page")))
+        self.assertEqual(self.check(old_record), [])
+        self.assertNotIn("deferred", json.dumps(judge.build_schema(CATS)))
+        self.assertNotIn("deferred", judge.build_system(CATS))
 
     def test_adult_yes_needs_quote(self):
         self.assertTrue(self.check(lambda o: o.update(adult={"value": "yes", "evidence_quote": None})))
@@ -360,7 +366,7 @@ class PipelineTests(unittest.TestCase):
                 self.assertNotIn(bad, blob)
             self.assertIs(self.p.schemas[stage]["additionalProperties"], False)
         item = self.p.schemas["triage"]["properties"]["r"]["items"]
-        self.assertEqual(set(item["properties"]["v"]["enum"]), set("psrd"))
+        self.assertEqual(set(item["properties"]["v"]["enum"]), set("psr"))
         self.assertEqual(set(item["properties"]["cat"]["items"]["enum"]), IDS)
 
     def test_triage_item_roundtrip_to_full_shape(self):
