@@ -10,7 +10,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import urllib.robotparser
+import os as _os
+sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'pipeline'))
+import robots  # noqa: E402  (robots.txt の照合。urllib.robotparser は Disallow: /? を全面拒否にする #304)
 
 USER_AGENT = 'MiseResearchBot/0.1 (+https://github.com/kako-jun/mise)'
 SEEDS = ['https://www.hyuki.com/', 'https://www.kmonos.net/']
@@ -52,7 +54,7 @@ def collect(url):
     except urllib.error.HTTPError as e:
         if e.code not in (404, 410): raise
         status = e.code; rules = []
-    parser = urllib.robotparser.RobotFileParser(); parser.parse(rules)
+    parser = robots.parse(rules)
     if rules and not parser.can_fetch(USER_AGENT, url): raise ValueError('Disallowed by robots.txt')
     time.sleep(1)
     code, content_type, headers, body = fetch(url)

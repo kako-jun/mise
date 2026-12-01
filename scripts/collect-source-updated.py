@@ -9,7 +9,10 @@ sitemap lastmod takes the maximum, so a site with a frequently regenerated listi
 curl --max-filesize relies on Content-Length (chunked bodies are cut at 1 MiB after reading, bounded by --max-time).
 Usage: uv run python3 scripts/collect-source-updated.py > data/source-updated.json
 """
-import datetime, email.parser, email.utils, html.parser, ipaddress, json, re, subprocess, sys, time, urllib.parse, urllib.robotparser
+import datetime, email.parser, email.utils, html.parser, ipaddress, json, re, subprocess, sys, time, urllib.parse
+import os as _os
+sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'pipeline'))
+import robots  # noqa: E402  (robots.txt の照合。urllib.robotparser は Disallow: /? を全面拒否にする #304)
 
 UA = 'MiseResearchBot/0.1 (+https://github.com/kako-jun/mise)'
 SITES = {  # id: url, same as the D1 rows
@@ -84,7 +87,7 @@ def xml_dates(body, tag_re):
 
 def extract(sid, url):
     p = urllib.parse.urlsplit(url); base = f'{p.scheme}://{p.netloc}'
-    rules = urllib.robotparser.RobotFileParser()
+    rules = robots.RobotsTxt()
     try:
         s, _, b = fetch(base + '/robots.txt')
         rules.parse(b.decode('utf-8', errors='replace').splitlines() if s == 200 else [])

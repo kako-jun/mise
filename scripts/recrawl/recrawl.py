@@ -17,13 +17,12 @@ import sys
 import time
 import unicodedata
 import urllib.parse
-import urllib.robotparser
 from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).parents[2]
 sys.path.insert(0, str(ROOT / 'scripts' / 'pipeline'))
-import fetcher, hostnames  # noqa: E402
+import fetcher, hostnames, robots  # noqa: E402
 
 DEFAULT_DB = ROOT / 'var' / 'recrawl.sqlite'
 HOST_WAIT = 5.0              # 同一ホストへのリクエスト間隔(秒)。発見パイプラインより長め
@@ -183,7 +182,7 @@ class Robots(fetcher.RobotsCache):
         except fetcher.FetchError as e:
             return 'error', (classify_error(e), None, e.detail[:200])
         if status == 200:
-            p = urllib.robotparser.RobotFileParser(); p.parse(fetcher.decode_body(body, headers).splitlines())
+            p = robots.parse(fetcher.decode_body(body, headers).splitlines())
             return 'allowed', p
         if status in (401, 403):
             return 'disallowed', None
