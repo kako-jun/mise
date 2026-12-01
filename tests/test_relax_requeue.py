@@ -154,15 +154,15 @@ class Relax(unittest.TestCase):
             self.assertEqual(state(self.d1, key)[0], want, key)
         self.assertIn('keep      excluded', '\n'.join(self.out))
 
-    def test_spam_like_names_and_refused_rows_are_not_requeued(self):
-        add_candidate(self.d1, 'shop-123456789.jp', state='rejected', review_state=None, spam_verdict=None, reject_reason='thin_content')
-        add_candidate(self.d1, 'a-b-c-d-e.jp', state='candidate', review_state='pending', review_reason='public_body')
+    def test_old_name_shape_rejections_are_refetched_and_refused_rows_are_not_requeued(self):
+        add_candidate(self.d1, '0762231234.jp', state='rejected', review_state=None, spam_verdict=None, reject_reason='spam_like_name')
+        add_candidate(self.d1, 'a-b-c-d-e.jp', state='candidate', review_state='pending', review_reason='public_body', site_kind='organization')
         add_candidate(self.d1, 'refused.example.jp', state='candidate', review_state='pending', review_reason='judge_refused',
                       spam_verdict=None, description_ja=None, description_en=None)
         self.assertEqual(self.run_tool('--apply'), 0)
-        for key, want in (('shop-123456789.jp', 'rejected'), ('a-b-c-d-e.jp', 'candidate'), ('refused.example.jp', 'candidate')):
+        for key, want in (('0762231234.jp', 'discovered'), ('a-b-c-d-e.jp', 'approved'), ('refused.example.jp', 'candidate')):
             self.assertEqual(state(self.d1, key)[0], want, key)
-        self.assertIn('keep      spam_like_name', '\n'.join(self.out))
+        self.assertIn('refetch   spam_like_name', '\n'.join(self.out))
         self.assertIn('keep      judge_refused', '\n'.join(self.out))
 
     def test_a_user_page_under_a_listed_host_is_not_settled_as_listed(self):

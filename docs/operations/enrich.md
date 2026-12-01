@@ -7,7 +7,7 @@
 `scripts/enrich/fetch_stage.py`（`run(client, *, limit, apply, log)`）。`url_progress.state='discovered'` の行を優先順（下の「優先順」。`--priority none` なら `identity_key` の機械順）に取り、トップページを取得して `url_candidates` に特徴（title / description / lang / kana_count / text_len / ad_hits / ext_refs / flags / text_head / personal_score / 成人属性 / 種別 / 更新の兆候）を書く。取得・抽出は `scripts/pipeline` の fetcher / features をそのまま使う（公開 IP のみ・IP 固定・オフサイトのリダイレクト拒否・512KB・20 秒・robots.txt 遵守・同一ホスト 2 秒以上）。ローカルファイルは作らない。
 
 - claim: `discovered -> queued` を `updated_at` の比較交換（`UPDATE ... RETURNING` で勝敗判定）で行い、2 台が同じ行を取らない。30 分を超えた `queued` は再 claim できる。5 行ずつ claim -> 取得 -> 書き込みと進め、書き込み（upsert・状態更新）は自分の claim と一致するときだけ効く。`client.batch` は 1 回 5 文以内。
-- 取得前に `rejected` にするのは、無効なホスト、量産ドメインの形（`spam_like_name`: 登録ドメインの名前が 30 字超・数字 6 桁以上の連続・ハイフン 4 つ以上。#306 で掲載しない側）、サービスのトップ・サービス内ページ（`platform_page`）だけ。転送先にも同じ検査をかける。公的機関・共有サービス上の自作サイト・ISP の `/~user/` は、他と同じように取得する（#306）。
+- 取得前に `rejected` にするのは、無効なホストと、サービスのトップ・サービス内ページ（`platform_page`）だけ。転送先にも同じ検査をかける。公的機関・共有サービス上の自作サイト・ISP の `/~user/`・**ドメイン名の形**（`spam_like_name`: 長い名前・数字の連続・多いハイフン。電話番号のドメインなど）は、それだけでは止めず、他と同じように取得する（#306。スパムかどうかは本文を見る判定段が決める）。
 - 結果: 成功 `fetched` / robots 不許可と 403 `blocked` / 恒久エラー（この行自身のホスト名が NXDOMAIN・トップが 404・410・HTML でない）`failed` / 駐車・noindex `rejected`。成人向けは拒否せず `fetch_adult` に残すだけ（本文冒頭と description は保存しない）。
 - 別ドメインへの転送は追い、転送先を正とする（`final_url`。#306）。各ホップで公開 IP の検査と転送先の robots.txt の確認をする。転送先がサービス内ページ・無効なホストなら `rejected`。転送先が掲載済みなら、掲載段が既掲載として扱う（www の有無・クエリ付きの掲載 URL も同じサイトとみなす）。
 - robots.txt の解釈は `scripts/pipeline/robots.py`（#304。`Disallow: /?` はクエリ付き URL だけの拒否）。転送の各ホップはパスとクエリを照合する。非 ASCII の転送先ホストは punycode にしてから検査・接続し、userinfo・`%`・IDNA の版で解釈が変わる文字を含むホストは `bad_url` にする（`fetcher.ascii_url`）。
@@ -324,13 +324,13 @@ uv run python3 scripts/relax_requeue.py [--apply] --exclude host.example.jp,othe
 | `progress` | `review_state='approved'` なのに `url_progress` が `candidate`/`discovered`/`fetched`（#304）。未掲載でゲートを通る | `approved` | 不要 |
 | `listed` | 掲載済みの URL の別表記（上の食い違い、または `approve`/`rejudge`/`requalify` になるはずの保留） | `url_progress='published'`（`sites` は変えない） | 不要 |
 | `progress_gate` | 食い違いのうち未掲載で品質ゲートに落ちる | `approved`（requalify 段が直す） | 必要 |
-| `refetch` | 取得段の却下のうち理由にしなくなったもの（`thin_content` `not_japanese` `no_title` `ad_heavy` `government` `public_body_other_pipeline` `redirect_offsite`）と robots 拒否（#304） | `discovered`（取得し直し） | 取得は不要、その後の判定で必要 |
+| `refetch` | 取得段の却下のうち理由にしなくなったもの（`thin_content` `not_japanese` `no_title` `ad_heavy` `government` `public_body_other_pipeline` `redirect_offsite` `spam_like_name`）と robots 拒否（#304） | `discovered`（取得し直し） | 取得は不要、その後の判定で必要 |
 | `rejudge` | 説明・カテゴリが無い保留、旧い `deferred` 判定 | `fetched`（判定し直し） | 必要 |
 | `requalify` | ポリシーは通るが品質ゲートに落ちる | `review_reason='gate:quality_*'` | 必要 |
 
 - **`refetch` / `rejudge` / `requalify` は 1 行につき 1 回**（取得の枠と LLM 費用を使うため）。動かした行は同じバッチで `discovery_cursors`（`source='relax'`, `cursor_key=identity_key`）に印を残し、値に動かす前の `review_reason`・`reject_reason`・`notes` を保存する。取得や判定を挟んで同じ形に戻った行（説明が作れない、正当な robots 拒否、http でない転送先）は `already_requeued` として数えるだけで、`--limit` の枠も使わない。もう一度戻すときは、人が印の行を消す。`rejudge` は `notes` を消さない（判定が通れば判定の内容で置き換わる）。
 - `--exclude`（ホスト名か `identity_key`。`www.` と末尾の `/` は無視。繰り返し・カンマ区切り可）の行は `excluded`。このツールが動かさないだけで、`candidate`/`pending` の行は合議段の対象のままなので、載せないと決めた行は「会議中の行を人が決める」の手順で `human:reject` にする。
-- 戻さない: 量産ドメインの形（`spam_like_name`。掲載済みの状態合わせは行う）、LLM が答えなかった行（`judge_refused`）、人の決定、合議で白猫が承認しなかった・却下票のある行（指示文 v2 で投票し直す）、合議の実行中、`gate:*` / `quality:*` の保留、`suspect` の `spam` / `parking`、スパムの reject、取り下げ申請・blocklist、掲載済みの URL の別表記を取得し直すこと、title・meta・本文がどれも無い行（`no_material`）。`noindex`・駐車・`empty_content`・`failed`・`ssrf_blocked`・`platform_page` は選ばない。
+- 戻さない: LLM が答えなかった行（`judge_refused`）、人の決定、合議で白猫が承認しなかった・却下票のある行（指示文 v2 で投票し直す）、合議の実行中、`gate:*` / `quality:*` の保留、`suspect` の `spam` / `parking`、スパムの reject、取り下げ申請・blocklist、掲載済みの URL の別表記を取得し直すこと、title・meta・本文がどれも無い行（`no_material`）。`noindex`・駐車・`empty_content`・`failed`・`ssrf_blocked`・`platform_page` は選ばない。
 - `--apply` は取得・判定と同じリース（`enrich`）を取り、Time Travel の bookmark を表示し（取れなければ停止。`--allow-no-bookmark`）、10 行ずつの batch で、読んだ状態を条件にして書き、全行を読み戻す。片方の表だけ動いた行があれば exit 1。`--limit` は既定 500・最大 2000。束縛は 1 文 100 個以下。終了コードは 0 / 1（読み戻し不一致・bookmark なし）/ 2（リースが取れない。ランナーが動いている間は書かない）。
 - 掲載の日次上限と LLM の月額上限は変えない。戻した `discovered` の行は、通常の取得の順番に入る。
 - テスト: `tests/test_relax_requeue.py`。

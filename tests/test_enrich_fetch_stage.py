@@ -234,13 +234,14 @@ class FetchStage(unittest.TestCase):
         go(d, {u: ok(title='新題')})
         c = d.cand(k); self.assertEqual((c['spam_verdict'], c['categories'], c['title'], c['fetch_attempts']), ('ok', 'x', '新題', 2))
 
-    def test_spam_like_names_are_not_fetched_nor_followed_to(self):
-        for h in ('shop-123456789.jp', 'a-b-c-d-e.com'):
-            self.assertEqual(fs.pre_reject(h, f'https://{h}/'), 'spam_like_name', h)
+    def test_the_shape_of_a_domain_name_alone_rejects_nothing(self):
+        for h in ('shop-123456789.jp', 'a-b-c-d-e.com'):   # neither before the fetch nor as a redirect target
+            self.assertIsNone(fs.pre_reject(h, f'https://{h}/'), h)
 
     def test_shared_service_and_isp_sites_are_fetched(self):
         d = FakeD1()
-        urls = ['https://user.hatenablog.com/', 'https://someone.github.io/', 'https://isp-example.ne.jp/~user/']
+        urls = ['https://user.hatenablog.com/', 'https://someone.github.io/', 'https://isp-example.ne.jp/~user/', 'https://0762231234.jp/',
+                'https://abcdefghijklmnopqrstuvwxyz-0123456789.jp/']
         keys = [d.add(u) for u in urls]
         s = go(d, {u: ok() for u in urls})
         self.assertEqual(s['fetched'], len(urls))

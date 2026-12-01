@@ -7,12 +7,12 @@
 ローカルに状態を持たない(ファイルを作らない)。対象は毎回 D1 から導き直す。LLM 費用や取得の枠を使う戻し(refetch / rejudge / requalify)は
 1 行につき 1 回だけ: 動かした行は discovery_cursors(source='relax')に印(動かす前の review_reason / reject_reason / notes)を同じバッチで
 残し、取得や判定を挟んで同じ形に戻ってきても選ばない(already_requeued。何度実行しても再課金せず、--limit の枠も使わない)。
-LLM が答えられなかった行(judge_refused)と、量産ドメインの形(spam_like_name。#306 で掲載しない側)も戻さない。
+LLM が答えられなかった行(judge_refused)も戻さない。ドメイン名の形だけ(spam_like_name)は止める理由にせず、旧い却下は取得し直す。
 `--exclude ホスト名か identity_key`(繰り返し・カンマ区切り可)で指定した行は、どの種類でも動かさない。
 行の移し先(url_progress と url_candidates の両方を 1 つのバッチ = 1 トランザクションでそろえる):
 
   refetch   取得段の却下のうち #306 で理由にしなくなったもの(thin_content / not_japanese / no_title / ad_heavy / government /
-            public_body_other_pipeline / redirect_offsite)と、robots 拒否(#304 の判定器の修正後に引き直す)
+            public_body_other_pipeline / redirect_offsite / spam_like_name)と、robots 拒否(#304 の判定器の修正後に引き直す)
             -> url_progress 'discovered'、url_candidates は state='discovered'・reject_reason/next_fetch_at/fetch_attempts を空に。
             取得段が取り直し、判定段が新しい基準で判定する(取得はネットワークのみ。LLM 費用は判定段で発生する)
   approve   判定済みの保留(candidate / pending)で、新しい承認ポリシーが承認し、掲載段のゲートも通る行
@@ -58,7 +58,8 @@ import import_requests  # noqa: E402
 from progress_identity import progress_identity_key  # noqa: E402
 from enrich import publish_stage  # noqa: E402
 
-REFETCH_REASONS = ("thin_content", "not_japanese", "no_title", "ad_heavy", "government", "public_body_other_pipeline", "redirect_offsite")
+REFETCH_REASONS = ("thin_content", "not_japanese", "no_title", "ad_heavy", "government", "public_body_other_pipeline", "redirect_offsite",
+                   "spam_like_name")
 ROBOTS_REASONS = ("robots", "robots_disallowed")
 REJUDGE_HOLDS = ("not_pass", "no_description", "no_valid_category")   # policy holds that a new judgement can resolve (not suspect_spam/parking)
 REJUDGE_GATES = ("gate:no_description", "gate:no_valid_category", "gate:bad_categories_json", "gate:bad_tags_json")
@@ -133,10 +134,6 @@ def hosts_of(row):
         if h:
             out.add(h)
     return out
-
-
-def spam_like(row):
-    return any(hostnames.prefilter(h, jp_only=False) == "spam_like_name" for h in hosts_of(row))
 
 
 def excluded(row, exclude):
@@ -235,8 +232,6 @@ def classify(row, listed, guards, marks=frozenset(), exclude=()):
     if excluded(row, exclude):
         return None, "excluded"
     action, reason = classify_row(row, listed, guards)
-    if action and action != "listed" and spam_like(row):
-        return None, "spam_like_name"
     if action in ONCE_KINDS and row["identity_key"] in marks:
         return None, "already_requeued"
     return action, reason

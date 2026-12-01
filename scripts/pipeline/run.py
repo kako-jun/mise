@@ -25,7 +25,7 @@ from hostnames import DEFERRED_REASONS, platform_page, prefilter, registrable, s
 SHARED_SUBDOMAIN_THRESHOLD = 3        # 同じ登録ドメイン配下のサブドメインホストがこれ以上台帳にあれば共有サービスとみなして保留
 
 MAX_ATTEMPTS = 3                      # failed の再試行上限（取得試行の通算）
-NOT_A_REASON = {'government', 'shared_service_user'}   # 取得前の判定で止めない理由(#306。旧ローカル経路。オンラインは enrich/fetch_stage.pre_reject)
+NOT_A_REASON = {'government', 'shared_service_user', 'spam_like_name'}   # 取得前の判定で止めない理由(#306。旧ローカル経路。オンラインは enrich/fetch_stage.pre_reject)
 BACKOFF_DAYS = 1                      # 再試行までの待ち: 1日 × 2^(試行-1)。1回目の失敗後 1 日、2回目の失敗後 2 日、3回目の失敗で打ち止め
 
 

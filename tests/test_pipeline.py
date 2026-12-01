@@ -233,6 +233,12 @@ class Ledger(unittest.TestCase):
         self.assertFalse(frontier.add(self.db, hostnames.host_key('a.jp'), 'a.jp', 'https://a.jp/', 's'))
         self.assertEqual(self.db.execute('SELECT count(*) FROM frontier').fetchone()[0], 1)
 
+    def test_triage_does_not_reject_on_the_shape_of_a_name(self):
+        frontier.add(self.db, '0762231234.jp', '0762231234.jp', 'https://0762231234.jp/', 'commoncrawl-webgraph')
+        pipeline_run = __import__('run')
+        pipeline_run.triage(self.db)
+        self.assertEqual(self.db.execute("SELECT state FROM frontier WHERE key='0762231234.jp'").fetchone()[0], 'queued')
+
     def test_triage_defers_shared_service_users(self):
         for h in ('a.jugem.jp', 'jugem.jp', 'w.example.jp', 'a.sharedhost.jp', 'b.sharedhost.jp', 'c.sharedhost.jp', 'solo.jp'):
             frontier.add(self.db, hostnames.host_key(h), h, f'https://{h}/', 's')

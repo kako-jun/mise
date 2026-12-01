@@ -122,11 +122,12 @@ def classify(out, host):
 
 
 def pre_reject(host, url):
-    """取得前に rejected にするのは、無効なホスト・量産ドメインの形(spam_like_name。#306 で掲載しない側)・サービス内ページ(platform_page)。
-    公的機関(government)・共有サービス上の自作サイト(shared_service_user)では落とさず、他のサイトと同じように取得する(#306。公的機関も
-    載せる対象で、別パイプライン public-bodies で既に載っているものは掲載段が既掲載として扱う)。"""
+    """取得前に rejected にしてよいのは、無効なホストとサービス内ページ(platform_page)だけ。
+    公的機関(government)・共有サービス上の自作サイト(shared_service_user)・名前の形(spam_like_name)では落とさず、他のサイトと同じように
+    取得する(#306。スパムかどうかは本文を見る判定段が決める。公的機関も載せる対象で、別パイプライン public-bodies で既に載っているものは
+    掲載段が既掲載として扱う)。"""
     reason = prefilter(host, jp_only=False)
-    if reason in ('invalid_host', 'spam_like_name'):
+    if reason == 'invalid_host':
         return reason
     return platform_page(url)
 

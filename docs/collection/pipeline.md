@@ -56,7 +56,7 @@ Issue #39（#2 の層2）の実装。個人・小さな事業者・企業・協�
 
 ## フィルタ
 
-**取得前（`hostnames.prefilter` と `run.triage`）**: 止めるのは `spam_like_name`（量産ドメインの形）、`not_jp`（旧ローカル経路のみ）、`invalid_host`、`platform_page`。`government` と `shared_service_user` は `prefilter` が理由を返しても止めない（#306。`run.NOT_A_REASON`）。オンラインの取得段（`enrich/fetch_stage.pre_reject`）が取得前に止めるのは `invalid_host`・`spam_like_name`・`platform_page` だけ。`platform_page` は、ポータル/SNS 内の店舗・ユーザーのページ。恒久の拒否理由で、`triage --redo` でも再評価され同じ結果になる（ルール変更で外れれば通る）。`blocklist/platform_pages.txt` の `[host]` のホストで、URL がパスを持ち `[top_path]` の言語パスでないもの。サービス本体のトップは通す。`triage` は台帳の URL に、`discover-wikidata` はパスを捨てる前に適用する（#181）。
+**取得前（`hostnames.prefilter` と `run.triage`）**: 止めるのは `not_jp`（旧ローカル経路のみ）、`invalid_host`、`platform_page`。`government`・`shared_service_user`・`spam_like_name`（ドメイン名の形）は `prefilter` が理由を返しても止めない（#306。`run.NOT_A_REASON`。スパムかどうかは本文を見る判定が決める）。オンラインの取得段（`enrich/fetch_stage.pre_reject`）が取得前に止めるのは `invalid_host` と `platform_page` だけ。`platform_page` は、ポータル/SNS 内の店舗・ユーザーのページ。恒久の拒否理由で、`triage --redo` でも再評価され同じ結果になる（ルール変更で外れれば通る）。`blocklist/platform_pages.txt` の `[host]` のホストで、URL がパスを持ち `[top_path]` の言語パスでないもの。サービス本体のトップは通す。`triage` は台帳の URL に、`discover-wikidata` はパスを捨てる前に適用する（#181）。
 
 **取得後（`features.judge`）**: 取得できない/HTTP状態（`http_404` 等。5xx・429 は `failed`）、`noindex`（X-Robots-Tag と meta robots）、`parking_or_default_page`（売却・パーキング・サーバ初期ページ。`Under construction` / `coming soon` などの弱い語は **title に出た時だけ**有効）。この 2 つ以外は拒否しない。本文の長さ・かなの数・title の有無・広告の数は特徴として記録するだけ（#306。旧い `thin_content` / `not_japanese` / `no_title` / `ad_heavy` は廃止）。広告中心・量産は LLM の判定が決める。語による拒否（会社・法人・成人向け・大手など）は使わない。
 
