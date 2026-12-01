@@ -7,13 +7,8 @@ import urllib.parse
 import freshness
 from hostnames import adult_host_hint, blocklist, suffix_match
 
-# 判定の閾値（誤判定の傾向を見て調整する。docs/collection/pipeline.md 参照）
-MIN_TEXT_LEN = 200          # 可視テキストの最小文字数
-MIN_KANA = 20               # 日本語らしさ: かな文字数
-# 広告中心: 広告つき個人ブログは通す。広告が本文より多い(本文 AD_CHARS 字あたり広告1つ以上)か、広告・アフィリエイトの数が量産テンプレ級の時だけ落とす
-AD_MIN_HITS = 3             # これ未満の広告数では落とさない
-AD_CHARS = 300              # 広告数 × AD_CHARS > 本文文字数 なら「広告が本文より多い」
-AD_TEMPLATE_HITS = 15       # この数以上の広告/アフィリエイト参照は量産テンプレとみなす
+# 本文の長さ・かなの数・広告の数は特徴として記録するだけで、拒否には使わない(#306。薄い・日本語でない・タイトルなし・広告が多いは
+# 却下・保留の理由にしない)。広告中心・量産かどうかは LLM の判定(spam verdict)が決める。docs/collection/pipeline.md 参照
 PERSONAL_WORDS = ['個人', '趣味', '日記', '管理人', '自作', 'ブログ', '雑記', '備忘', '作品', '研究', 'ホームページ', '私の', '僕の', '自己紹介', 'リンク集', 'welcome']
 KANA = re.compile(r'[぀-ヿ]')
 
@@ -127,7 +122,7 @@ def judge_http(status):
 
 
 def judge(row):
-    """特徴列から (state, reason)。candidate なら reason は None。"""
+    """特徴列から (state, reason)。candidate なら reason は None。拒否するのは noindex と駐車・初期ページだけ(#306)。"""
     f = json.loads(row['flags'] or '{}')
     if f.get('noindex'): return ('rejected', 'noindex')
     m = f.get('parking')
@@ -135,11 +130,5 @@ def judge(row):
         # 弱いマーカー（Under construction 等）は個人サイトの本文にも普通に出るので、title に出た時だけ有効
         weak = m in blocklist('parking_markers.txt')['weak']
         if not weak or m in (row['title'] or '').lower():
-            return ('rejected', 'parking_or_default_page')   # 弱い語が本文だけなら無視(本文が薄ければ thin_content が拾う)
-    if (row['text_len'] or 0) < MIN_TEXT_LEN: return ('rejected', 'thin_content')
-    if (row['kana_count'] or 0) < MIN_KANA: return ('rejected', 'not_japanese')
-    if not row['title']: return ('rejected', 'no_title')
-    hits = row['ad_hits'] or 0
-    if hits >= AD_TEMPLATE_HITS or (hits >= AD_MIN_HITS and hits * AD_CHARS > (row['text_len'] or 0)):
-        return ('rejected', 'ad_heavy')
+            return ('rejected', 'parking_or_default_page')   # 弱い語が本文だけなら無視
     return ('candidate', None)

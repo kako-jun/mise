@@ -54,19 +54,14 @@ class Judge(unittest.TestCase):
     def test_parking(self):
         self.assertEqual(self.judged(self.PAGE.replace('こんにちは', 'このドメインは売り物です')), ('rejected', 'parking_or_default_page'))
 
-    def test_thin(self):
-        self.assertEqual(self.judged('<html><title>あいうえお</title>こんにちは</html>'), ('rejected', 'thin_content'))
-
-    def test_ad_blog_passes_but_ad_dominated_page_rejected(self):
-        ads = lambda n: '<script src="https://pagead2.googlesyndication.com/x.js"></script>' * n
-        blog = self.PAGE.replace('こんにちは、ここは管理人の雑記帳です。', 'こんにちは、ここは管理人の雑記帳です。' * 12)   # 本文が長い個人ブログ
-        self.assertEqual(self.judged(blog.replace('</body>', ads(7) + '</body>')), ('candidate', None))
-        self.assertEqual(self.judged(self.PAGE.replace('</body>', ads(4) + '</body>')), ('rejected', 'ad_heavy'))   # 本文より広告が多い
-        self.assertEqual(self.judged(blog.replace('</body>', ads(15) + '</body>')), ('rejected', 'ad_heavy'))        # テンプレ級
-
-    def test_ads(self):
-        ads = '<script src="https://pagead2.googlesyndication.com/x.js"></script>' * 5
-        self.assertEqual(self.judged(self.PAGE.replace('</body>', ads + '</body>')), ('rejected', 'ad_heavy'))
+    def test_thin_foreign_untitled_and_ads_are_not_rejected(self):
+        # #306: 薄い・日本語でない・タイトルなし・広告が多いは却下の理由にしない(広告中心・量産かは LLM の判定)
+        self.assertEqual(self.judged('<html><title>あいうえお</title>こんにちは</html>'), ('candidate', None))
+        self.assertEqual(self.judged('<html lang="en"><title>My page</title>' + 'Hello, this is my page. ' * 30 + '</html>'), ('candidate', None))
+        self.assertEqual(self.judged(self.PAGE.replace('<title>わたしの趣味のページ</title>', '')), ('candidate', None))
+        ads = '<script src="https://pagead2.googlesyndication.com/x.js"></script>' * 15
+        f = features.extract('example.jp', self.PAGE.replace('</body>', ads + '</body>'), {})
+        self.assertEqual((features.judge(f), f['ad_hits']), (('candidate', None), 15))   # 特徴としては記録する
 
 
 class Kind(unittest.TestCase):
@@ -222,12 +217,11 @@ class Ledger(unittest.TestCase):
             frontier.add(self.db, hostnames.host_key(h), h, f'https://{h}/', 's')
         run.triage(self.db)
         st = dict(self.db.execute('SELECT key, state FROM frontier').fetchall())
-        self.assertEqual(st['a.jugem.jp'], 'deferred')            # 登録済みの共有サービス配下
+        self.assertEqual(st['a.jugem.jp'], 'queued')              # 共有サービス上の自作サイトも止めずに取得する(#306)
         self.assertEqual(st['jugem.jp'], 'queued')                # サービス本体は載せてよい
         self.assertEqual(st['w.example.jp'], 'queued')            # 機能サブドメインは拒否しない
-        self.assertEqual(st['a.sharedhost.jp'], 'deferred')       # 同一ドメイン配下が多い=共有サービスとみなす
+        self.assertEqual(st['a.sharedhost.jp'], 'queued')         # 同一ドメイン配下が多くても止めない
         self.assertEqual(st['solo.jp'], 'queued')
-        self.assertEqual(self.db.execute("SELECT reject_reason FROM frontier WHERE key='a.jugem.jp'").fetchone()[0], 'shared_service_user')
 
     def test_heuristic_exempts_domains_with_apex_or_links(self):
         for h in ('a.hyuki.jp', 'b.hyuki.jp', 'c.hyuki.jp', 'hyuki.jp'):          # apex がある → 独立サイトの機能サブドメイン群
@@ -240,7 +234,7 @@ class Ledger(unittest.TestCase):
         st = dict(self.db.execute('SELECT key, state FROM frontier').fetchall())
         self.assertEqual({st[k] for k in ('a.hyuki.jp', 'b.hyuki.jp', 'c.hyuki.jp', 'hyuki.jp')}, {'queued'})
         self.assertEqual({st[k] for k in ('a.linked.jp', 'b.linked.jp', 'c.linked.jp')}, {'queued'})
-        self.assertEqual({st[k] for k in ('x.sakura-like.jp', 'y.sakura-like.jp', 'z.sakura-like.jp')}, {'deferred'})
+        self.assertEqual({st[k] for k in ('x.sakura-like.jp', 'y.sakura-like.jp', 'z.sakura-like.jp')}, {'queued'})   # #306: 保留にしない
 
     def test_last_error_cleared_on_success(self):
         frontier.add(self.db, 'a.jp', 'a.jp', 'https://a.jp/', 's', state='queued')
@@ -333,7 +327,7 @@ class Parking(unittest.TestCase):
         f = features.extract('x.jp', '<html lang=ja><title>Under Construction</title>' + self.BODY + '</html>', {})
         self.assertEqual(features.judge(f), ('rejected', 'parking_or_default_page'))
         f = features.extract('x.jp', '<html lang=ja><title>ぼくのページ</title>coming soon この文章は短い。' + 'あ' * 30 + '</html>', {})
-        self.assertEqual(features.judge(f), ('rejected', 'thin_content'))   # 本文だけの弱い語は parking にしない
+        self.assertEqual(features.judge(f), ('candidate', None))   # 本文だけの弱い語は parking にしない(薄さも理由にしない #306)
 
     def test_strong_marker_always_rejected(self):
         f = features.extract('x.jp', f'<html lang=ja><title>x</title>{self.BODY} このドメインは売り物です</html>', {})

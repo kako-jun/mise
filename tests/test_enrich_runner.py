@@ -40,6 +40,12 @@ class AdultLLM(FakeLLM):
         return out
 
 
+NO_CREDIT = ('API error 400 on POST messages: {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low '
+             'to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}')
+SPEND_LIMIT = ('API error 400 on POST messages: {"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified '
+               'API usage limits. You will regain access on 2026-12-01."}}')
+
+
 def fake_fetch(url):
     return {**ok(), 'final_url': url}
 
@@ -151,7 +157,7 @@ class Runner(unittest.TestCase):
         self.d1.db.execute("INSERT INTO llm_ledger (id,ts,kind,cost_usd) VALUES ('big', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'call', 99.9999)")
         llm = AdultLLM()
         code, start, end = self.go(llm=llm)
-        self.assertEqual(code, 0, self.text())
+        self.assertEqual(code, eo.LLM_UNAVAILABLE_EXIT, self.text())   # #308: our own month cap = the LLM is unavailable
         self.assertEqual(llm.calls, [])
         self.assertEqual(end['fetched'], 3)
         self.assertEqual(end['published'] - start['published'], 0)
@@ -396,6 +402,71 @@ class Guards(Runner):
             self.assertEqual(self.go()[0], 3)
         finally:
             eo.judge_stage.run = orig
+
+    # ---- #308: the LLM is unusable -> only the stages that need it stop
+    def test_no_credit_keeps_fetch_and_publish_exit_6_and_resumes(self):
+        self.seed()
+        add_candidate(self.d1, 'ready.example.jp')
+        calls = []
+
+        def broke(params):
+            calls.append(1)
+            raise js.LLMRefused(NO_CREDIT)
+        code, start, end = self.go(llm=broke, limits={'fetch': 1, 'judge': 1})
+        self.assertEqual(code, 6, self.text())
+        self.assertEqual(len(calls), 1)                              # refused once, not asked again every round
+        self.assertEqual((end['fetched'], end['discovered']), (3, 0))   # fetch went through every round, the backlog just waits
+        self.assertIsNotNone(self.d1.one('SELECT 1 FROM sites WHERE id=?', (ps.site_id('ready.example.jp'),)))
+        self.assertIn('LLM 利用不可のまま終了', self.text())
+        self.assertIn('fetched)=3', self.text())
+        self.assertEqual(self.d1.one("SELECT COUNT(*) FROM llm_ledger WHERE kind='reserve'")[0], 0)
+        self.assertEqual(self.d1.one("SELECT COUNT(*) FROM url_candidates WHERE notes LIKE 'judge_attempts%'")[0], 0)
+        self.assertEqual(self.lease_rows(), [])
+        code, start, end = self.go(llm=AdultLLM())                   # the next run resumes by itself
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(end['published'] - start['published'], 3)
+
+    def test_llm_is_tried_again_within_a_long_run(self):
+        self.seed()
+        t, good, calls = [0.0], AdultLLM(), []
+
+        def clock():
+            t[0] += 1
+            return t[0]
+
+        def flaky(params):
+            calls.append(1)
+            if len(calls) == 1:
+                raise js.LLMRefused(SPEND_LIMIT)
+            return good(params)
+        orig = eo.LLM_RETRY_SECONDS
+        eo.LLM_RETRY_SECONDS = 0
+        try:
+            code, start, end = self.go(llm=flaky, clock=clock, limits={'fetch': 1})
+        finally:
+            eo.LLM_RETRY_SECONDS = orig
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(end['published'] - start['published'], 3)
+
+    def test_other_refusals_still_stop_the_run(self):
+        self.seed()
+
+        def refused(params):
+            raise js.LLMRefused('API error 401 on POST messages: authentication_error')
+        self.assertEqual(self.go(llm=refused)[0], 1)
+
+    def test_llm_unavailable_matching(self):
+        for s in ('API refused the request: ' + NO_CREDIT, 'API refused the request: ' + SPEND_LIMIT, 'monthly cap 100.00 USD would be exceeded'):
+            self.assertTrue(js.llm_unavailable(s[:200]), s)
+        for s in (None, 'ledger error', 'API refused the request: overloaded', 'API refused the request: HTTP 429 rate limit'):
+            self.assertFalse(js.llm_unavailable(s), s)
+
+    def test_backlog_does_not_hide_llm_free_rows(self):
+        for i in range(5):
+            add_candidate(self.d1, f'a{i}.example.jp', state='fetched', review_state='')
+        add_candidate(self.d1, 'z.example.jp', state='fetched', review_state='approved')
+        s = js.run(self.d1, limit=2, apply=True, log=lambda *_: None, llm_enabled=False)
+        self.assertEqual(s['moved_without_llm'], 1)
 
     def test_limit_zero_is_an_error(self):
         for a in (['--limit', '0'], ['--judge-limit', '0']):

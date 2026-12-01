@@ -164,9 +164,9 @@ class CollectFreshness(unittest.TestCase):
 
         class RB:
             def check(self, origin, path): return 'allowed', True, 0
-        with mock.patch.object(fetcher, 'RobotsCache', lambda sleep: RB()), \
+        with mock.patch.object(fetcher, 'RobotsCache', lambda sleep, **kw: RB()), \
              mock.patch.object(fetcher, 'collect_freshness', side_effect=ValueError('boom')), \
-             mock.patch.object(fetcher, '_follow', lambda out, url, robots, delay: dict(out, **top)), \
+             mock.patch.object(fetcher, '_follow', lambda out, url, robots, delay, **kw: dict(out, **top)), \
              mock.patch.object(fetcher, 'check_public_host', lambda h: None), \
              mock.patch.object(fetcher.time, 'sleep', lambda s: None):
             res = fetcher.fetch_site('a.example')

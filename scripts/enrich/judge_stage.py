@@ -62,6 +62,17 @@ class LLMRefused(Exception):
     the reservation is released and the run stops without touching any row's attempt counter."""
 
 
+# Errors that make the LLM unusable as a whole until a human / the calendar changes something (#308): the API's credit balance is used up,
+# the account's / workspace's monthly spend limit is reached, or our own month cap (Ledger.reserve). Matched on the stage's stop reason.
+LLM_UNAVAILABLE_RE = re.compile(r"credit balance is too low|billing_error|API error 402\b|reached your specified (?:workspace )?API usage limits", re.I)
+
+
+def llm_unavailable(stopped):
+    """True when a stage stopped only because no LLM call can be made now (the stages that do not use the LLM must go on)."""
+    s = str(stopped or "")
+    return s.startswith("monthly cap") or (s.startswith("API refused") and bool(LLM_UNAVAILABLE_RE.search(s)))
+
+
 STOP = "__stop__"                # problem marker: the row was not judged because the run stopped (not an attempt)
 CLAIM_MINUTES = 30               # a 'reviewing' row without a judgement older than this may be claimed again
 
@@ -329,6 +340,15 @@ def run_stage(ctx, stage, model, work, note=None):
     return out
 
 
+HOLD_KINDS = ("spam", "parking")   # a suspect of these kinds is not described: it goes to the cats (#306); every other suspect is described
+
+
+def describable(t):
+    """pass, or suspect for a reason that is not a reason to stop (#306: advertising / affiliate / mass_produced / other / insufficient_input)."""
+    v, k = t["spam"]["verdict"], t["spam"]["kind"]
+    return v == "pass" or (v == "suspect" and k not in HOLD_KINDS)
+
+
 def judge_chunk(ctx, cands):
     """-> [(full output|None, model, problem)] for the chunk (triage, then describe for the passes)."""
     tri = run_stage(ctx, "triage", TRIAGE_MODEL, [(c, None, None) for c in cands])
@@ -337,7 +357,7 @@ def judge_chunk(ctx, cands):
     for n, (t, _p) in enumerate(tri):
         if t is None:
             continue
-        if t["spam"]["verdict"] == "pass" and not t.get("quality_hold"):
+        if describable(t) and not t.get("quality_hold"):
             work.append((cands[n], f"pre-judged: adult={t['adult']['value'][0]}", t))
             idx.append(n)
         else:
@@ -492,7 +512,7 @@ def is_empty_content(row):
     """True only when EVERY condition holds (the safest shape: text_len counts visible body text only, so SPA shells, framesets, image
     galleries, image-text shops, link-only tops, ENTER pages and Flash pages must go to the LLM as before):
       text_len known and < EMPTY_TEXT_LEN; no fetched meta description (`description`); no description of our own (description_ja);
-      title empty or a placeholder; no external references (ext_refs 0 / NULL); not public-body looking (the public_body path).
+      title empty or a placeholder; no external references (ext_refs 0 / NULL). A public body is treated like any other site (#306).
     An unknown text_len is never 'empty'."""
     try:
         n = int(row.get("text_len"))
@@ -505,9 +525,7 @@ def is_empty_content(row):
             return False
     except (TypeError, ValueError):
         return False
-    if not placeholder_title(row.get("title")):
-        return False
-    return not approve_policy.public_looking({"key": row["identity_key"], "title": row.get("title"), "description_ja": row.get("description_ja")})
+    return placeholder_title(row.get("title"))
 
 
 def empty_fetched_statements(row, stamp):
@@ -529,7 +547,7 @@ def empty_pending_statements(row, stamp):
 def backfill_empty_content(client, apply, log=print, page=100):
     """One-time-safe backfill: rows already judged ('candidate'/'pending') that are empty pages -> rejected 'empty_content'.
     Idempotent (a rejected row is no longer selected). Dry-run (apply=False) writes nothing and only counts. -> stats dict."""
-    stats = {"examined": 0, "empty": 0, "skipped_public_body": 0, "rejected": 0, "lost": 0, "dry_run": not apply}
+    stats = {"examined": 0, "empty": 0, "skipped_not_empty": 0, "rejected": 0, "lost": 0, "dry_run": not apply}
     last = ""
     while True:
         rows = client.query(
@@ -548,7 +566,7 @@ def backfill_empty_content(client, apply, log=print, page=100):
         last = rows[-1]["identity_key"]
         stats["examined"] += len(rows)
         hit = [r for r in rows if is_empty_content(r)]
-        stats["skipped_public_body"] += len(rows) - len(hit)
+        stats["skipped_not_empty"] += len(rows) - len(hit)
         stats["empty"] += len(hit)
         if apply and hit:
             stamp = now_iso()
@@ -835,10 +853,14 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
     order, extra = "p.identity_key", ""
     if priority is not None:
         order, extra = priority.order(client, "p.identity_key")
+    movable = ""
+    if apply and not llm_enabled:   # only rows that can move without the LLM, so a backlog of unjudged rows never hides them (#308)
+        movable = (" AND (COALESCE(c.review_state,'')<>'' OR (c.text_len < " + str(EMPTY_TEXT_LEN) + " AND TRIM(COALESCE(c.description,''))='' "
+                   "AND TRIM(COALESCE(c.description_ja,''))='' AND COALESCE(c.ext_refs,0)=0))")
     rows = client.query(
         f"SELECT {cols}{extra} FROM url_progress p JOIN url_candidates c ON c.identity_key=p.identity_key "
-        f"WHERE p.state='fetched' OR (p.state='reviewing' AND p.updated_at < datetime('now','-{CLAIM_MINUTES} minutes') "
-        "AND (c.review_state IS NULL OR c.review_state='')) ORDER BY " + order + " LIMIT ?", [int(limit)])
+        f"WHERE (p.state='fetched' OR (p.state='reviewing' AND p.updated_at < datetime('now','-{CLAIM_MINUTES} minutes') "
+        "AND (c.review_state IS NULL OR c.review_state='')))" + movable + " ORDER BY " + order + " LIMIT ?", [int(limit)])
     if priority is not None:
         priority.report(rows, log, "judge")
     stats["selected"] = len(rows)

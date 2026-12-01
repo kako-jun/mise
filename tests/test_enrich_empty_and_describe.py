@@ -106,11 +106,11 @@ class EmptyContent(unittest.TestCase):
         self.fetched('empty.example.jp', text_len=12, title='無題')
         self.fetched('adult-empty.example.jp', text_len=0, fetch_adult='yes', title=None)
         self.fetched('full.example.jp', text_len=900)
-        self.fetched('www.city.example.lg.jp', text_len=10)        # public-body looking: not touched by this rule
+        self.fetched('www.city.example.lg.jp', text_len=10)        # #306: a public body is treated like any other site (empty too)
         self.fetched('unknown-len.example.jp', text_len=None)
         s = self.judge()
-        self.assertEqual(s['empty_rejected'], 2)
-        for k in ('empty.example.jp', 'adult-empty.example.jp'):
+        self.assertEqual(s['empty_rejected'], 3)
+        for k in ('empty.example.jp', 'adult-empty.example.jp', 'www.city.example.lg.jp'):
             r = row(self.d1, k)
             self.assertEqual((r['state'], r['review_state'], r['review_reason']), ('rejected', 'rejected', 'empty_content'))
             self.assertTrue(r['reviewed_at'])
@@ -119,9 +119,8 @@ class EmptyContent(unittest.TestCase):
         urls = {u for c in self.llm.calls for u in c['urls']}
         self.assertFalse({'https://empty.example.jp/', 'https://adult-empty.example.jp/'} & urls)
         self.assertIn('https://full.example.jp/', urls)
-        self.assertIn('https://www.city.example.lg.jp/', urls)
+        self.assertNotIn('https://www.city.example.lg.jp/', urls)
         self.assertIn('https://unknown-len.example.jp/', urls)
-        self.assertNotEqual(row(self.d1, 'www.city.example.lg.jp')['review_reason'], 'empty_content')
 
     def test_empty_rejected_even_when_llm_disabled_and_dry_run_writes_nothing(self):
         self.fetched('empty.example.jp', text_len=5)
@@ -147,21 +146,21 @@ class EmptyContent(unittest.TestCase):
         self.pending('e1.example.jp', text_len=3)
         self.pending('e2.example.jp', text_len=79, fetch_adult='yes')
         self.pending('e3.example.jp', text_len=0)
-        self.pending('www.town.example.jp', text_len=1)                      # public body looking
+        self.pending('www.town.example.jp', text_len=1)                      # public body looking: empty like any other site (#306)
         self.pending('desc.example.jp', text_len=10, description_ja='説明あり')
         self.pending('boundary.example.jp', text_len=80)
         self.pending('nolen.example.jp', text_len=None)
         add(self.d1, 'done.example.jp', state='rejected', review_state='rejected', text_len=1, **NODESC)
         w = self.d1.writes
         s = js.backfill_empty_content(self.d1, False, log=self.logs.append)
-        self.assertEqual((s['empty'], s['rejected'], s['skipped_public_body'], self.d1.writes), (3, 0, 1, w))
+        self.assertEqual((s['empty'], s['rejected'], s['skipped_not_empty'], self.d1.writes), (4, 0, 0, w))
         s = js.backfill_empty_content(self.d1, True, log=self.logs.append, page=2)      # paging
-        self.assertEqual((s['empty'], s['rejected'], s['lost']), (3, 3, 0))
-        for k in ('e1.example.jp', 'e2.example.jp', 'e3.example.jp'):
+        self.assertEqual((s['empty'], s['rejected'], s['lost']), (4, 4, 0))
+        for k in ('e1.example.jp', 'e2.example.jp', 'e3.example.jp', 'www.town.example.jp'):
             r = row(self.d1, k)
             self.assertEqual((r['state'], r['review_state'], r['review_reason']), ('rejected', 'rejected', 'empty_content'))
             self.assertTrue(r['next_fetch_at'])
-        for k in ('www.town.example.jp', 'desc.example.jp', 'boundary.example.jp', 'nolen.example.jp'):
+        for k in ('desc.example.jp', 'boundary.example.jp', 'nolen.example.jp'):
             self.assertEqual((row(self.d1, k)['state'], row(self.d1, k)['review_state']), ('candidate', 'pending'))
         s = js.backfill_empty_content(self.d1, True, log=self.logs.append)
         self.assertEqual((s['empty'], s['rejected']), (0, 0))
@@ -341,12 +340,14 @@ class DescribeAfterApprove(unittest.TestCase):
             self.d1.db.execute("UPDATE url_candidates SET review_state='pending', review_reason='no_description'")
             llm = FakeLLM()
             s = self.go(llm=llm, budget_month=cap_try)
-            if s['describe_failed'] and 'describe' not in llm.kinds() and llm.kinds().count('shiro') == 1:
+            if s['budget_stopped'] and 'describe' not in llm.kinds() and all(llm.kinds().count(c) == 1 for c in ('shiro', 'kuro', 'yomogi')):
                 cap = cap_try
                 break
         self.assertIsNotNone(cap, 'no cap value lets the cats in but not the describe')
         self.assertEqual(row(self.d1, 'nodesc.example.jp')['state'], 'candidate')
-        self.assertTrue(s['budget_stopped'])
+        # #308: the LLM being unavailable is not the row's result: the claim is given back and the row is voted again later
+        self.assertEqual(self.d1.db.execute('SELECT COUNT(*) FROM deliberations').fetchone()[0], 0)
+        self.assertEqual(row(self.d1, 'nodesc.example.jp')['review_reason'], 'no_description')
 
     def test_verdict_gate_and_non_approve_rows_stay_in_meeting_without_describe(self):
         add(self.d1, 'deferred.example.jp', review_reason='not_pass', spam_verdict='deferred', text_len=500, **NODESC)

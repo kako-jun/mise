@@ -4,9 +4,11 @@
 fetcher / features / hostnames をそのまま使う(SSRF 対策・robots 遵守・512KB 上限・20 秒・オフサイトのリダイレクト拒否)。
 
 状態遷移(url_progress.state):
-  discovered -> queued(claim) -> fetched | blocked(robots) | rejected(入口/駐車/noindex 等) | failed(恒久エラー・5 回失敗)
+  discovered -> queued(claim) -> fetched | blocked(robots) | rejected(駐車/noindex 等) | failed(恒久エラー・5 回失敗)
                               -> discovered(一時エラー: fetch_attempts+1 と next_fetch_at のバックオフ)
 成人向けは拒否せず fetch_adult 属性として残すだけ。人気・規模での選別や並べ替えはしない(identity_key の機械順)。
+公的機関(government)は取得前に拒否しない(#306)。別ドメインへの転送は転送先を正として取得し(final_url)、転送先がサービス内ページ・
+無効なホストなら rejected にする。重複(既掲載の転送先)は掲載段が既掲載として扱う。
 """
 import collections
 import concurrent.futures
@@ -31,7 +33,6 @@ WORKERS = 4
 BATCH_STATEMENTS = 5      # client.batch 1 回の文の数(discover_online と同じ)
 CLAIM_ROWS = 5            # 1 回に claim・取得・書き込みする行数(長い run でも claim が古びない)
 WRITE_ROWS = 2            # 1 行 = 2 文(upsert + 状態更新)
-PUBLIC_BODY_REASON = 'public_body_other_pipeline'   # 公的機関は別パイプライン(public-bodies)で扱う
 TEXT_HEAD_MAX = 300       # features.extract の text_head 上限
 
 PERMANENT_ERRORS = {'not_html'}                       # failed(恒久)
@@ -58,13 +59,16 @@ def fetch_one(url):
     """1 URL の取得と特徴抽出(ネットワークのみ・DB には触れない)。scripts/pipeline/run.py の process と同じ処理。"""
     host = host_of(url)
     path = urllib.parse.urlsplit(url).path or '/'
-    res = fetcher.fetch_site(host, path=path)
+    res = fetcher.fetch_site(host, path=path, follow_offsite=True)
     out = {'robots_status': res['robots_status'], 'status': res['status'], 'final_url': res['final_url'],
            'error': res['error'], 'error_detail': res.get('error_detail', ''), 'feat': None}
-    if not res['error'] and res['status'] == 200:
+    fhost = host_of(res['final_url']) if res.get('final_url') else host
+    if res.get('offsite_from') and res.get('final_url'):
+        out['target_reject'] = pre_reject(fhost, res['final_url'])   # 転送先にも取得前と同じ検査(無効なホスト・サービス内ページ)
+    if not res['error'] and res['status'] == 200 and not out.get('target_reject'):
         ctype = res['headers'].get('content-type', '').lower()
         if 'html' in ctype or not ctype:
-            feat = features.extract(host, fetcher.decode_body(res['body'], res['headers']), res['headers'])
+            feat = features.extract(fhost, fetcher.decode_body(res['body'], res['headers']), res['headers'])
             footer = (feat['freshness_signal_at'], feat['freshness_source'])
             feat['freshness_signal_at'], feat['freshness_source'] = freshness.latest(list(res.get('freshness') or []) + [footer])
             out['feat'] = feat
@@ -81,6 +85,8 @@ def fetch_one(url):
 def classify(out, host):
     """取得結果 -> (state, reason, transient)。state は url_progress の遷移先('discovered' は一時エラー)。"""
     err = out.get('error')
+    if out.get('target_reject'):
+        return 'rejected', out['target_reject'], False
     if err == 'robots_disallowed':
         return 'blocked', 'robots', False
     if err in REJECT_ERRORS:
@@ -107,7 +113,7 @@ def classify(out, host):
     feat = out.get('feat')
     if feat is None:
         return 'failed', 'not_html', False
-    # 入口ページ・駐車・domain for sale・noindex は取得時点で確定(薄い・日本語でない等は判定段の仕事)
+    # 駐車・domain for sale・noindex は取得時点で確定(薄い・日本語でない・タイトルなし・広告が多いは拒否の理由にしない #306)
     row = {'flags': feat['flags'], 'title': feat['title'], 'text_len': 10 ** 9, 'kana_count': 10 ** 9, 'ad_hits': 0}
     st, reason = features.judge(row)
     if st == 'rejected' and reason in ('noindex', 'parking_or_default_page'):
@@ -116,11 +122,10 @@ def classify(out, host):
 
 
 def pre_reject(host, url):
-    """取得前に rejected にしてよいのは、無効なホスト・公的機関(別パイプライン)・サービスのトップ/サービス内ページだけ。
-    共有サービス上の自作サイト(shared_service_user)や名前の形(spam_like_name)では落とさず、他のサイトと同じように取得する。"""
+    """取得前に rejected にしてよいのは、無効なホストとサービス内ページ(platform_page)だけ。
+    公的機関(government)・共有サービス上の自作サイト(shared_service_user)・名前の形(spam_like_name)では落とさず、他のサイトと同じように
+    取得する(#306。公的機関も載せる対象で、別パイプライン public-bodies で既に載っているものは掲載段が既掲載として扱う)。"""
     reason = prefilter(host, jp_only=False)
-    if reason == 'government':
-        return PUBLIC_BODY_REASON
     if reason == 'invalid_host':
         return reason
     return platform_page(url)

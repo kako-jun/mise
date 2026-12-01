@@ -58,6 +58,14 @@ def norm_sql(col):
     return f"rtrim(replace(CASE WHEN ({s}) LIKE 'www.%' THEN substr(({s}),5) ELSE ({s}) END,'%7e','~'),'/')"
 
 
+def listed_match_sql(col, kin):
+    """A listed site matches one of the keys (placeholders kin) by its normalized URL, or by that URL without its query string
+    (#306: https://x.jp/?locale=ja listed means https://x.jp/ is a duplicate; the candidate side already drops the query in key_of)."""
+    n = norm_sql(col)
+    nq = f"rtrim(CASE WHEN instr({n},'?')>0 THEN substr({n},1,instr({n},'?')-1) ELSE {n} END,'/')"
+    return f"({n} IN ({kin}) OR {nq} IN ({kin}))", 2
+
+
 def site_id(key):
     safe = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")[:40]
     return f"fr-{safe}-{hashlib.sha1(key.encode('utf-8')).hexdigest()[:8]}"
@@ -67,16 +75,19 @@ def site_name(row, host):
     """-> (name, repaired). The name as it appears in the <title> (quality.derive_name: boilerplate segments and repeats dropped, the rest kept
     in order up to quality.NAME_SOFT_MAX characters at segment boundaries; no choosing between segments; repaired=True when that differs from
     the title); a title with nothing usable falls back to the name the LLM supplied (url_candidates.site_name, only if it passes
-    check_name); else None (the caller holds the row: gate:quality_name). Adult / no title: the host. name_ja / name_en are set by
+    check_name); else None (the caller holds the row: gate:quality_name). No title: the LLM's name, else the host. Adult: the host. name_ja / name_en are set by
     scripts/cleanup_quality.py names, not here."""
     title = re.sub(r"\s+", " ", row.get("title") or "").strip()
-    if row.get("adult") == "yes" or not title:
+    if row.get("adult") == "yes":
         return host, False
+    llm = re.sub(r"\s+", " ", row.get("site_name") or "").strip()
+    llm_ok = bool(llm) and not quality.check_name(llm)
+    if not title:   # no <title> (#306: not a reason to hold): the name the LLM copied from the text, else the host
+        return (llm, False) if llm_ok else (host, False)
     fixed = quality.suggest_name(title, host)
     if fixed:
         return fixed, fixed != title
-    llm = re.sub(r"\s+", " ", row.get("site_name") or "").strip()
-    return (llm, False) if llm and not quality.check_name(llm) else (None, False)
+    return (llm, False) if llm_ok else (None, False)
 
 
 def adult_value(row):
@@ -208,12 +219,13 @@ def requested_off_sql(keys, params):
 def publish_statements(p):
     """-> [(sql, params)] of the atomic batch for a NEW site."""
     kin = ",".join("?" * len(p["keys"]))
-    params = [p["id"], p["url"], p["name"], p["dja"], p["den"], p["cc"], p["rc"], p["adult"], p["crawled"]] + p["keys"]
+    listed, times = listed_match_sql("url", kin)
+    params = [p["id"], p["url"], p["name"], p["dja"], p["den"], p["cc"], p["rc"], p["adult"], p["crawled"]] + p["keys"] * times
     bl = blocked_sql(p["cands"], params)
     ro = requested_off_sql(p["keys"], params)
     params += [p["id"], p["pkey"]]
     out = [(f"INSERT INTO sites (id,url,name,description_ja,description_en,country_code,region_code,adult_content,last_crawled_at) "
-            f"SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM sites WHERE {norm_sql('url')} IN ({kin})) AND NOT {bl} AND NOT {ro} "
+            f"SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM sites WHERE {listed}) AND NOT {bl} AND NOT {ro} "
             f"AND NOT EXISTS (SELECT 1 FROM sites WHERE id=?) AND NOT EXISTS (SELECT 1 FROM sites WHERE progress_key=?) ON CONFLICT DO NOTHING", params)]
     # no changes(): a site without categories exists only inside this transaction, so "exists and has none yet" is exact
     if p["tags"]:
@@ -242,8 +254,9 @@ def media_and_state(p, new_site=True):
                     "SELECT progress_key,id,'thumbnail',CASE WHEN adult_content=1 THEN 'excluded' ELSE 'pending' END,NULL,CASE WHEN adult_content=1 THEN 0 ELSE 1 END "
                     "FROM sites WHERE id=? AND progress_key IS NOT NULL AND thumb_path IS NULL", [p["id"]]))
     kin = ",".join("?" * len(p["keys"]))
-    match = f"(id=? OR progress_key=? OR {norm_sql('url')} IN ({kin}))"
-    mparams = [p["id"], p["pkey"]] + p["keys"]
+    listed, times = listed_match_sql("url", kin)
+    match = f"(id=? OR progress_key=? OR {listed})"
+    mparams = [p["id"], p["pkey"]] + p["keys"] * times
     if not new_site and p["adult"] is not None:
         # same as the old export: classify a listed site only while its flag is unknown (NULL); a set value is never overwritten.
         # The sites_media_adult_au trigger (0035) keeps the thumbnail job (eligible / excluded) in step.
@@ -262,7 +275,8 @@ def hold_statements(identity_key, reason):
 
 def existing_site(client, p):
     kin = ",".join("?" * len(p["keys"]))
-    rows = client.query(f"SELECT id FROM sites WHERE id=? OR progress_key=? OR {norm_sql('url')} IN ({kin}) LIMIT 1", [p["id"], p["pkey"]] + p["keys"])
+    listed, times = listed_match_sql("url", kin)
+    rows = client.query(f"SELECT id FROM sites WHERE id=? OR progress_key=? OR {listed} LIMIT 1", [p["id"], p["pkey"]] + p["keys"] * times)
     return rows[0]["id"] if rows else None
 
 

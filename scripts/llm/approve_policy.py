@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Auto-approval policy for LLM judgements in the frontier ledger. Issue #129 (decisions: docs/decisions.md 2026-11-18, 2026-11-20).
+"""Auto-approval policy for LLM judgements. Issue #129, relaxed by #306 (decisions: docs/decisions.md 2026-11-18, 2026-11-20, 2026-11-26).
 
-  uv run python3 scripts/llm/approve_policy.py --db var/frontier.sqlite --dry-run     # counts only
+  uv run python3 scripts/llm/approve_policy.py --db var/frontier.sqlite --dry-run     # counts only (old local ledger)
   uv run python3 scripts/llm/approve_policy.py --db var/frontier.sqlite --apply       # update review_state
 
 decide(row) -> "approve" | "hold" | "reject_stale"  (explain(row) also returns the reason).
 
-- approve: spam_verdict pass, confidence high or medium (APPROVE_CONFIDENCES; low is held), both descriptions, a valid category, not public-body-like, and
-  (site_kind is business / organization / company, or freshness is active and no deterministic signal contradicts it).
-  site_kind individual / unknown / NULL count as a possible individual site: freshness must be active.
-- reject_stale: site_kind individual, freshness stale, exempt none, confidence high (medium is never auto-rejected: a human looks), AND a deterministic date
-  (freshness_signal_at) exists, is STALE_YEARS or more old, and is not only a copyright year (freshness_source
-  footer_copyright is weak). "unknown" and a missing date are doubts, not evidence of a stop: hold.
+Only spam / parking / an empty page / an unreachable site / noindex / a removal request keep a site out (docs/concept/listing-criteria.md).
+Everything that is not a reason to stop is approved here (#306): low confidence, a public body, a site on a shared service, a site whose
+freshness is unknown or doubtful, a suspect of kind advertising / affiliate / mass_produced / other / insufficient_input.
+
+- approve: spam_verdict pass or suspect (not of kind spam / parking), both descriptions, a valid category.
+- reject_stale: site_kind individual, freshness stale, exempt none, confidence high, AND a deterministic date (freshness_signal_at)
+  exists, is STALE_YEARS or more old, and is not only a copyright year (freshness_source footer_copyright is weak). Every doubt
+  ("unknown", a missing / weak / recent date, medium confidence) is no longer a hold: such a row goes on to the approve rules.
   review_state=rejected, review_reason=stale_individual. Reversible: review_state.py pending HOST.
-- hold: everything else (a human looks): suspect / low confidence, rare_genre / notable exemptions, public-body-like names,
-  a judgement made before #129 (freshness NULL) of a possible individual site, stale / unknown without a usable date,
-  a contradicting deterministic signal.
+- hold (the cats / a human look): a verdict that is not pass / suspect (deferred = old records, re-judged), a suspect of kind spam /
+  parking (suspect_spam / suspect_parking), no description (no_description: described again), no valid category (no_valid_category).
 Only review_state=pending rows are touched; a row a human approved / rejected is never changed. No network.
 """
 import argparse
@@ -33,11 +34,11 @@ sys.path.insert(0, os.path.join(ROOT, "scripts", "pipeline"))
 import judge  # noqa: E402
 import frontier  # noqa: E402
 
-APPROVE_CONFIDENCES = ("high", "medium")  # confidence values that may be auto-approved (the one place; low is always held). reject_stale stays high-only
 STALE_YEARS = 3  # an individual site whose newest sign of life is this many years old or older is "stale" (the one place for this number)
+HOLD_KINDS = ("spam", "parking")  # a suspect of these kinds is held (the cats vote); any other suspect kind is not a reason to stop (#306)
 
-# Public-body-like wording (title / description_ja) and host suffixes. Public bodies are placed by a separate fixed rule
-# (docs/concept/listing-criteria.md); the LLM-derived approval never auto-lists them.
+# Public-body-like wording (title / description_ja) and host suffixes. Since #306 a public body is listed like any other site (a site that
+# the public-bodies pipeline already listed is a duplicate: the publish stage counts it as already listed). Kept as an attribute check.
 PUBLIC_WORDS = ("市立", "県立", "府立", "都立", "道立", "区立", "町立", "村立", "広域連合", "消防", "役場", "市役所", "区役所", "町役場", "村役場",
                 "県庁", "都庁", "自治体", "教育委員会", "警察", "保健所", "公民館", "図書館", "議会", "水道局", "広域組合", "一部事務組合")
 # 自治体が運営する/設置するサイトを、名前や説明の言い回しで拾う(市立などの語では拾えないもの。
@@ -84,45 +85,30 @@ def valid_categories(raw):
     return bool(judge.modernize_categories(ids, _VALID[0], _VALID[1]))
 
 
-NON_INDIVIDUAL = ("business", "organization", "company")  # site_kind confirmed as not an individual: freshness is not asked
 WEAK_SOURCES = ("footer_copyright",)  # a copyright year alone is weak: it is often left unchanged on a living site
+
+
+def stale_evidence(row, today=None):
+    """True only with evidence that an individual site stopped (#129): every condition of reject_stale holds."""
+    sig, src = row.get("freshness_signal_at"), row.get("freshness_source")
+    return (row.get("site_kind") == "individual" and row.get("freshness") == "stale" and row.get("exempt") == "none"
+            and row.get("confidence") == "high" and bool(sig) and signal_is_stale(sig, today) and src not in WEAK_SOURCES)
 
 
 def explain(row, today=None):
     """-> (decision, reason). row: a llm_judgement row (dict-like) plus optional title / freshness_signal_at / freshness_source from frontier."""
     row = dict(row)
-    confirmed_other = row.get("site_kind") in NON_INDIVIDUAL  # individual / unknown / NULL are all treated as a possible individual site
-    fr, ex = row.get("freshness"), row.get("exempt")
-    sig, src = row.get("freshness_signal_at"), row.get("freshness_source")
-    if row.get("spam_verdict") != "pass":
-        return HOLD, "not_pass"
-    if not confirmed_other and fr in ("stale", "unknown"):
-        # reject_stale needs evidence of a stop: an individual site, the LLM saying stale, no exemption, high confidence and
-        # a deterministic date that is old and not only a copyright year. "unknown" and a missing date are doubts, not evidence.
-        if ex != "none":
-            return HOLD, "stale_individual_exempt"
-        if row.get("site_kind") != "individual" or fr != "stale" or row.get("confidence") != "high":
-            return HOLD, "stale_individual_unsure"
-        if not sig:
-            return HOLD, "stale_without_signal"
-        if not signal_is_stale(sig, today):
-            return HOLD, "signal_conflict"  # the LLM says stale but a deterministic date is recent
-        if src in WEAK_SOURCES:
-            return HOLD, "weak_signal"
+    v = row.get("spam_verdict")
+    if v not in ("pass", "suspect"):
+        return HOLD, "not_pass"          # deferred (old records only) / missing: judged again, never listed as it is
+    if v == "suspect" and row.get("spam_kind") in HOLD_KINDS:
+        return HOLD, "suspect_" + row["spam_kind"]
+    if stale_evidence(row, today):
         return REJECT_STALE, "stale_individual"
-    if row.get("confidence") not in APPROVE_CONFIDENCES:
-        return HOLD, "low_confidence"
     if not (row.get("description_ja") and row.get("description_en")):
         return HOLD, "no_description"
     if not valid_categories(row.get("categories")):
         return HOLD, "no_valid_category"
-    if public_looking(row):
-        return HOLD, "public_body"
-    if not confirmed_other:
-        if fr != "active":
-            return HOLD, "freshness_unjudged"
-        if sig and signal_is_stale(sig, today):
-            return HOLD, "signal_conflict"
     return APPROVE, "ok"
 
 

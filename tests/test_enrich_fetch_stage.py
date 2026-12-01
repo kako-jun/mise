@@ -123,10 +123,38 @@ class FetchStage(unittest.TestCase):
         c = d.cand(k); self.assertEqual(c['fetch_adult'], 'yes'); self.assertIsNone(c['text_head']); self.assertIsNone(c['description'])
 
     def test_non_site_rejected_before_fetch(self):
-        d = FakeD1(); k = d.add('https://www.city.kanazawa.ishikawa.jp/')
+        d = FakeD1(); k = d.add('https://www.instagram.com/some-shop/')
         called = []
         s = fs.run(d, limit=10, apply=True, log=lambda *_: None, fetch=lambda u: called.append(u), now=lambda: T0)
-        self.assertEqual(d.state(k), 'rejected'); self.assertEqual(called, []); self.assertEqual(d.cand(k)['reject_reason'], fs.PUBLIC_BODY_REASON)
+        self.assertEqual(d.state(k), 'rejected'); self.assertEqual(called, []); self.assertEqual(d.cand(k)['reject_reason'], 'platform_page')
+
+    def test_public_body_is_fetched_like_any_site(self):
+        # #306: 公的機関は取得前に却下しない
+        d = FakeD1(); u = 'https://www.city.kanazawa.ishikawa.jp/'; k = d.add(u)
+        go(d, {u: ok()})
+        self.assertEqual(d.state(k), 'fetched')
+        self.assertIsNone(fs.pre_reject('www.city.kanazawa.ishikawa.jp', u))
+
+    def test_offsite_redirect_follows_the_target(self):
+        # #306: 別ドメインへの転送は転送先を正とする。転送先がサービス内ページなら取得前と同じく却下
+        page = {'robots_status': 'allowed', 'status': 200, 'headers': {'content-type': 'text/html'}, 'error': None,
+                'body': '<html lang="ja"><title>新しいお店</title>こんにちは</html>'.encode(), 'freshness': []}
+        seen = []
+        def fake_site(host, path='/', follow_offsite=False, **kw):
+            seen.append(follow_offsite)
+            return dict(page, final_url=target, offsite_from=f'https://{host}{path}')
+        orig = fs.fetcher.fetch_site
+        fs.fetcher.fetch_site = fake_site
+        try:
+            target = 'https://new-shop.example.com/'
+            out = fs.fetch_one('https://old-shop.jp/')
+            self.assertEqual((fs.classify(out, 'old-shop.jp')[0], out['final_url'], out['feat']['title']), ('fetched', target, '新しいお店'))
+            target = 'https://www.instagram.com/new-shop/'
+            out = fs.fetch_one('https://old-shop.jp/')
+            self.assertEqual(fs.classify(out, 'old-shop.jp'), ('rejected', 'platform_page', False))
+        finally:
+            fs.fetcher.fetch_site = orig
+        self.assertEqual(seen, [True, True])
 
     def test_transient_backoff_and_cap(self):
         d = FakeD1(); u = 'https://slow-site.jp/'; k = d.add(u)
@@ -242,7 +270,7 @@ class FetchStage(unittest.TestCase):
         d.db.execute("UPDATE url_progress SET state='discovered' WHERE identity_key=?", (k,)); d.db.commit()
         go(d, {u: err('connect', 'timeout')})
         c = d.cand(k); self.assertEqual((c['title'], c['flags'] is not None, c['state'], c['fetch_attempts']), ('たろうの部屋', True, 'discovered', 2))
-        d2 = FakeD1(); k2 = d2.add('https://www.city.kanazawa.ishikawa.jp/')
+        d2 = FakeD1(); k2 = d2.add('https://www.instagram.com/some-shop/')
         d2.db.execute("INSERT INTO url_candidates(identity_key,title,last_fetched_at) VALUES(?,?,?)", (k2, 'old', 'old-at')); d2.db.commit()
         go(d2, {})
         c2 = d2.cand(k2); self.assertEqual((c2['title'], c2['last_fetched_at'], c2['state']), ('old', 'old-at', 'rejected'))

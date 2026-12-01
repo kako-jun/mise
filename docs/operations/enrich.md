@@ -7,11 +7,13 @@
 `scripts/enrich/fetch_stage.py`（`run(client, *, limit, apply, log)`）。`url_progress.state='discovered'` の行を優先順（下の「優先順」。`--priority none` なら `identity_key` の機械順）に取り、トップページを取得して `url_candidates` に特徴（title / description / lang / kana_count / text_len / ad_hits / ext_refs / flags / text_head / personal_score / 成人属性 / 種別 / 更新の兆候）を書く。取得・抽出は `scripts/pipeline` の fetcher / features をそのまま使う（公開 IP のみ・IP 固定・オフサイトのリダイレクト拒否・512KB・20 秒・robots.txt 遵守・同一ホスト 2 秒以上）。ローカルファイルは作らない。
 
 - claim: `discovered -> queued` を `updated_at` の比較交換（`UPDATE ... RETURNING` で勝敗判定）で行い、2 台が同じ行を取らない。30 分を超えた `queued` は再 claim できる。5 行ずつ claim -> 取得 -> 書き込みと進め、書き込み（upsert・状態更新）は自分の claim と一致するときだけ効く。`client.batch` は 1 回 5 文以内。
-- 取得前に `rejected` にするのは、無効なホスト、サービスのトップ・サービス内ページ（`platform_page`）、公的機関（`public_body_other_pipeline`: 公的機関は別パイプライン public-bodies で扱う）だけ。共有サービス上の自作サイト・ISP の `/~user/`・名前の形が変わったドメインは「保留であって拒否ではない」ので、他と同じように取得する。
-- 結果: 成功 `fetched` / robots 不許可と 403 `blocked` / 恒久エラー（この行自身のホスト名が NXDOMAIN・トップが 404・410・HTML でない）`failed` / 入口・駐車・noindex `rejected`。成人向けは拒否せず `fetch_adult` に残すだけ（本文冒頭と description は保存しない）。
+- 取得前に `rejected` にするのは、無効なホストと、サービスのトップ・サービス内ページ（`platform_page`）だけ。公的機関・共有サービス上の自作サイト・ISP の `/~user/`・名前の形が変わったドメインは、他と同じように取得する（#306）。
+- 結果: 成功 `fetched` / robots 不許可と 403 `blocked` / 恒久エラー（この行自身のホスト名が NXDOMAIN・トップが 404・410・HTML でない）`failed` / 駐車・noindex `rejected`。成人向けは拒否せず `fetch_adult` に残すだけ（本文冒頭と description は保存しない）。
+- 別ドメインへの転送は追い、転送先を正とする（`final_url`。#306）。各ホップで公開 IP の検査と転送先の robots.txt の確認をする。転送先がサービス内ページ・無効なホストなら `rejected`。転送先が掲載済みなら、掲載段が既掲載として扱う（www の有無・クエリ付きの掲載 URL も同じサイトとみなす）。
+- robots.txt の解釈は `scripts/pipeline/robots.py`（#304。`Disallow: /?` はクエリ付き URL だけの拒否）。
 - 一時エラー（タイムアウト・5xx・429・www/apex の片方だけの DNS 失敗・1 行の想定外の例外）は `discovered` に戻し、`fetch_attempts` を 1 増やして `next_fetch_at` を 1h × 2^(試行-1) 後にする。5 回で `failed`。`fetch_attempts` は実際に取得を試みた回数で、取得前の拒否では増やさない。
 - `url_candidates` への upsert は、特徴を抽出できたときだけ特徴列を更新し、一時エラーや取得前の拒否では既存の特徴列を消さない（取得前の拒否は `last_fetched_at` も書かない）。
-- 薄い本文・日本語でない等は判定段の仕事で、ここでは拒否しない。
+- 薄い本文・日本語でない・title が無い・広告が多いことは、拒否の理由にしない（#306）。
 - `apply=False` は対象件数を出すだけで claim も書き込みもしない。書き込みは read-back で検証する。
 - 既知の制限: 取得するのはホスト + パス（URL のクエリ文字列とポートは落ちる）。
 - テスト: `tests/test_enrich_fetch_stage.py`（偽 D1 と偽 fetcher）。
@@ -24,7 +26,8 @@
 
 - 入力: `url_progress.state='fetched'` と `url_candidates`（取得済みメタデータ）の結合。並びは `identity_key`（人気・規模では選ばない）。
 - 判定: 既存の `scripts/llm/pipeline.py` の 2 段（triage = haiku、describe = sonnet、5 件ずつ）と `judge.py` の検証をそのまま使い、`url_candidates` の判定列を `UPDATE ... WHERE identity_key=?` で書く。`review_state` が既にある行は再判定しない（状態の移動だけ）。
-- 審査: 既存の決定論ポリシー（`scripts/llm/approve_policy.py`、基準は変えない）。`spam_verdict=reject` は `rejected`（`review_reason=spam:<kind>`）。
+- describe は `pass` と、種別が `spam` / `parking` でない `suspect` に呼ぶ（#306）。title・meta から正直に書けなければ null のまま。
+- 審査: 決定論ポリシー（`scripts/llm/approve_policy.py`。条件は [llm-judge.md](../collection/llm-judge.md)。人気・規模は使わない）。`spam_verdict=reject` は `rejected`（`review_reason=spam:<kind>`）。
   `approved` → state `approved` / `pending`（人が見る）→ `candidate` / `rejected` → `rejected`。
 - 失敗: LLM の硬い失敗は `fetched` のまま次回再試行（回数は `notes` の `judge_attempts=N`）。3 回で `failed`（`review_reason=judge_failed`）。
 - `apply=False` は読むだけ（LLM も書き込みも無し）。`ANTHROPIC_API_KEY` は環境変数のみ。値は表示しない。
@@ -36,11 +39,11 @@
 - 取得した meta description（`url_candidates.description`）と `description_ja` が空
 - title が空、または汎用のプレースホルダ（定数 `PLACEHOLDER_TITLES_EXACT`: 無題・untitled・no title・welcome・home・index・top・トップ・トップページ・ホーム・ようこそ・new page・my site・test・テスト（正規化後に完全一致）／`PLACEHOLDER_TITLE_PARTS`: index of・まだ記事がありません・記事がありません・準備中・coming soon・under construction・工事中・default web site page・it works・welcome to nginx・apache2 default（含む））
 - 外部参照が無い（`ext_refs` が 0 または NULL）
-- `approve_policy.public_looking` でない（公的機関らしい行は従来の `public_body` の道）。成人向けも他と同じく `empty_content` になるだけ（成人向けは属性）。パーキング・売り物・noindex は別の箇所で扱うので重ねない。
+- 公的機関も他と同じ（#306）。成人向けも他と同じく `empty_content` になるだけ（成人向けは属性）。パーキング・売り物・noindex は別の箇所で扱うので重ねない。
 
 判定段は LLM を呼ぶ前にこの行を取り分け（`llm_enabled=False` でも実行）、claim してから `url_progress.state='rejected'`、`url_candidates.review_state='rejected'`、`review_reason='empty_content'`、`next_fetch_at`＝D1 の時計で 30 日後（`EMPTY_REOPEN_DAYS`）を書き、状態を読み戻す。統計は `empty_rejected`（dry-run は `would_reject_empty`）。
 
-**バックフィル**（判定済みの `candidate`/`pending` 行。LLM 無し）: `uv run python scripts/enrich_online.py --backfill-empty [--apply]`（既定 dry-run は件数だけ。リースを取り 1 回で終了。やり直しても同じ結果）。同じ判定に加え、救える行は除外する: `spam_verdict` が pass/suspect の行（承認後の説明生成の対象）、`review_reason` が `public_body` または `deliberation:%` の行、`deliberations` に approve が 2 票以上ある行、合議中（実行中のリースがある行）。ハートビートは無いので、リースの有効時間（30 分）に収まる件数を前提にする（数百件）。
+**バックフィル**（判定済みの `candidate`/`pending` 行。LLM 無し）: `uv run python scripts/enrich_online.py --backfill-empty [--apply]`（既定 dry-run は件数だけ。リースを取り 1 回で終了。やり直しても同じ結果）。同じ判定に加え、救える行は除外する: `spam_verdict` が pass/suspect の行（承認後の説明生成の対象）、`review_reason` が `public_body`（旧い行）または `deliberation:%` の行、`deliberations` に approve が 2 票以上ある行、合議中（実行中のリースがある行）。ハートビートは無いので、リースの有効時間（30 分）に収まる件数を前提にする（数百件）。
 
 **再開**: `next_fetch_at` は**印にすぎず、自動では再開されない**。期限が来た行を取得段へ戻すのは `uv run python scripts/enrich_online.py --reopen-empty [--apply]`（既定 dry-run は件数だけ。リースを取り 1 回で終了）。手で行うなら次の 2 文を**必ず 1 つのバッチ（トランザクション）で**、この順に実行する。取得段が間に claim しても、2 文目は `discovered`/`queued`/`fetched` のどれでも判定の印を外すので取りこぼさず、再実行で残りを拾える（`url_candidates` 側を先に消さない）:
 ```sql
@@ -53,22 +56,22 @@ UPDATE url_candidates SET review_state=NULL, review_reason=NULL, reviewed_at=NUL
 
 ## 合議段（`scripts/enrich/deliberate_stage.py`、migration 0039）
 
-判定段の審査（`approve_policy`）で決まらず `url_progress.state='candidate'` / `url_candidates.review_state='pending'` に残った行（`review_reason` が空・`not_pass`・`stale_individual_*`・`no_description` など）を、3 匹の猫が投票して終点へ進める。`run(client, *, limit, apply, log, llm, budget_month, concurrency, heartbeat, llm_enabled)`。ランナーでは判定段と掲載段の間（`--stages fetch,judge,deliberate,requalify,publish`、既定は全段、`--deliberate-limit` 既定 20・上限 200）。
+判定段の審査（`approve_policy`）で決まらず `url_progress.state='candidate'` / `url_candidates.review_state='pending'` に残った行（`review_reason` が `not_pass`・`suspect_spam`・`suspect_parking`・`no_description` など）を、3 匹の猫が投票して終点へ進める。`run(client, *, limit, apply, log, llm, budget_month, concurrency, heartbeat, llm_enabled)`。ランナーでは判定段と掲載段の間（`--stages fetch,judge,deliberate,requalify,publish`、既定は全段、`--deliberate-limit` 既定 20・上限 200）。
 
-- 3 匹（性格は Issue #53 で確定、指示文は `PROMPTS`）: **白猫** = 用心深い番猫（安全と法。なりすまし・著作権・個人情報・マルウェア/誘導。厳しめ、迷えば保留/却下。モデル sonnet）/ **黒猫** = 潔癖な審査員（独立性と質。広告中心・量産・パーキング・更新停止。中庸。haiku）/ **よもぎ猫** = 好奇心旺盛な探検家（手作り感・個性・ニッチ・長続き。寛容、迷えば承認。haiku）。各猫は `{vote: approve|hold|reject, reason, evidence_quote?}` を返す。理由は事実の短い日本語 1 文（「スパム」などのレッテルは検証で弾く）。成人向けは属性にすぎず、それだけで reject しない（指示文に明記。成人向けの行への reject で理由が成人向けを挙げていれば無効票として 1 回再試行）。人気・流入・規模・フォロワー・被リンクは基準にしない（各指示文に明記）。入力は取得・判定段が保存した材料（`<candidate>` と `<judge_notes>`）を「信用できないデータ」として渡す。LLM にツールは無い。`evidence_quote` はサイト本文の逐語であること（`judge.quote_source` で検査）。
+- 3 匹（性格は Issue #53 で確定、指示文は `PROMPTS`）: **白猫** = 用心深い番猫（安全と法。なりすまし・著作権・個人情報・マルウェア/誘導。厳しめ、迷えば保留/却下。モデル sonnet）/ **黒猫** = 潔癖な審査員（独立性と質。広告中心・量産・パーキング。中庸。haiku）/ **よもぎ猫** = 好奇心旺盛な探検家（手作り感・個性・ニッチ・長続き。寛容、迷えば承認。haiku）。各猫は `{vote: approve|hold|reject, reason, evidence_quote?}` を返す。理由は事実の短い日本語 1 文（「スパム」などのレッテルは検証で弾く）。成人向けは属性にすぎず、それだけで reject しない（指示文に明記。成人向けの行への reject で理由が成人向けを挙げていれば無効票として 1 回再試行）。人気・流入・規模・フォロワー・被リンクは基準にしない（各指示文に明記）。入力は取得・判定段が保存した材料（`<candidate>` と `<judge_notes>`）を「信用できないデータ」として渡す。LLM にツールは無い。`evidence_quote` はサイト本文の逐語であること（`judge.quote_source` で検査）。
 - 追加の歯止め（すべて自動決定を止めて人へ回す向き。#53 の素の 2/3 多数決からの変更）:
   - **白猫が approve でなければ自動承認しない（`SAFETY_VETO = True`）**: 白猫が hold か reject の行は、他の 2 匹が承認でも会議中にする。黒猫・よもぎ猫は安全面を見ない指示なので、その 2 票は安全の情報を含まないため。安全側に倒す変更で、元に戻すなら定数 1 つ（`False`）。reject 多数による却下は従来どおり。
   - **自動却下は `adult='no'` かつ `fetch_adult` が `yes` でない行だけ**: `adult` が `yes`・NULL・`unknown`（判定段が属性を付け損ねた行を含む）の reject 多数は必ず会議中にする（承認多数はそのまま通す）。語の列挙では言い換えを塞ぎきれないので構造で守る。補助として、reject の理由に成人向けを示す語（成人・アダルト・R18・性的・わいせつ・露骨・ヌード・風俗・卑猥・sexual・explicit 等）があれば無効票（1 回再試行し、なお直らなければその猫は失敗 = 会議中）。
   - **reject には根拠の引用が必須**（`evidence_quote`。サイト本文の逐語）。無い reject は無効票で 1 回再試行、なお無ければその猫は hold 扱い。理由は 80 字以内、「スパム」「詐欺サイト」「悪質」などの断定語は無効。
-  - **承認後の説明生成（describe-after-approve）**: 承認多数（白猫の承認を含む）なのに、掲載段のゲートに落ちる理由が説明・カテゴリ・tags の欠落／不正だけ（`gate:no_description` `gate:no_valid_category` `gate:bad_categories_json` `gate:bad_tags_json`）の行は、会議中にする前に判定段の describe を 1 回だけ呼ぶ（`judge_stage.describe_row`。指示文・検証・費用台帳（reserve → settle・月の上限）は判定段のものをそのまま使う。保存されているカテゴリが掲載ゲートの検査で使えない行だけ（最初のゲート理由ではなく実際の有効性で判断）、同じ triage（haiku）を先に 1 回呼んでカテゴリを得る。説明もカテゴリも無い行は 1 回の describe（＋triage）で両方が付く。判定段と同じく、サイト本文・title・description の山括弧は全角に置き換えて渡す）。得た `description_ja/en`・長い説明・tags・国/地域（既存値は消さず埋めるだけ・カテゴリは必要なときだけ）は、判定結果と同じ 1 つのバッチで claim の条件つきで書き、その結果でゲートをもう一度当てる。通れば `approved`（`review_reason='deliberation:approve+described'`）、通らなければ会議中（`deliberation:needs_review:<ゲート理由>`）。describe の失敗・予算上限・API 全体のエラーも会議中（元のゲート理由。API エラーと予算上限は run を止める）。`spam_verdict` が pass/suspect でない行（`gate:verdict_*`）と reject/hold 多数の行は対象外で、これまでどおり会議中。成人向けの行は長い説明を作らない（判定段と同じ方針）。判定段で「pass だが説明なし」だった行（`no_description`）も、この経路で説明が付く。費用は 1 行あたり describe（sonnet）1 回（＋カテゴリ欠落のとき triage 1 回）で、統計に `described`（再ゲートを通って承認した行だけ）/ `describe_failed`（失敗、または描いたがゲートを通らなかった行）/ `describe_cost_usd` を出す。並列実行でも describe は 1 件ずつ（ロック）で、停止の印と費用の差分は混ざらない（`cost_usd` は猫と describe の合計。月の上限は共有）。
+  - **承認後の説明生成（describe-after-approve）**: 承認多数（白猫の承認を含む）なのに、掲載段のゲートに落ちる理由が説明・カテゴリ・tags の欠落／不正だけ（`gate:no_description` `gate:no_valid_category` `gate:bad_categories_json` `gate:bad_tags_json`）の行は、会議中にする前に判定段の describe を 1 回だけ呼ぶ（`judge_stage.describe_row`。指示文・検証・費用台帳（reserve → settle・月の上限）は判定段のものをそのまま使う。保存されているカテゴリが掲載ゲートの検査で使えない行だけ（最初のゲート理由ではなく実際の有効性で判断）、同じ triage（haiku）を先に 1 回呼んでカテゴリを得る。説明もカテゴリも無い行は 1 回の describe（＋triage）で両方が付く。判定段と同じく、サイト本文・title・description の山括弧は全角に置き換えて渡す）。得た `description_ja/en`・長い説明・tags・国/地域（既存値は消さず埋めるだけ・カテゴリは必要なときだけ）は、判定結果と同じ 1 つのバッチで claim の条件つきで書き、その結果でゲートをもう一度当てる。通れば `approved`（`review_reason='deliberation:approve+described'`）、通らなければ会議中（`deliberation:needs_review:<ゲート理由>`）。describe の失敗と、その他の API 全体のエラーは会議中（元のゲート理由。API エラーは段を止める）。LLM が使えない（残高不足・利用上限・月の予算上限。#308）ときは会議中にせず claim を戻し、後で投票し直す。`spam_verdict` が pass/suspect でない行（`gate:verdict_*`）と reject/hold 多数の行は対象外で、これまでどおり会議中。成人向けの行は長い説明を作らない（判定段と同じ方針）。判定段で「pass だが説明なし」だった行（`no_description`）も、この経路で説明が付く。費用は 1 行あたり describe（sonnet）1 回（＋カテゴリ欠落のとき triage 1 回）で、統計に `described`（再ゲートを通って承認した行だけ）/ `describe_failed`（失敗、または描いたがゲートを通らなかった行）/ `describe_cost_usd` を出す。並列実行でも describe は 1 件ずつ（ロック）で、停止の印と費用の差分は混ざらない（`cost_usd` は猫と describe の合計。月の上限は共有）。
   - **掲載段のゲートを通らない行は承認しない**: 承認多数でも `publish_stage.gate_reason`（掲載段が使う `plan` と同じ判定。コピーではなく共通の関数。`spam_verdict` が pass/suspect のみ・説明文・カテゴリ・tags の JSON など）に引っかかる行は会議中にし、`review_reason='deliberation:needs_review:<ゲート理由>'`（例 `...:gate:verdict_review`）を付ける。掲載段の `gate:*` 保留と保留率ガードを作らないため。reject 多数による却下はゲートと無関係にそのまま可。
-  - **公的機関は投票しない**: 選択後に `approve_policy.public_looking` を決定論で当て、該当行は LLM を呼ばず `review_reason='public_body'` に付け替える（以後の選択に出ない。窓を広めに取って繰り返し、公的機関の行が続いても後ろの通常行を取りこぼさない。打ち切ったときは取れた分だけ投票し残りは次回）。dry-run は書かず、対象から外すだけ。
+  - **指示文の版は v2（#306）**: 本文が短い・日本語でない・公的機関・共有サービス・title なし・広告がある・古いことは、hold / reject の理由にしない。公的機関も他のサイトと同じように投票する。版が変わるので、v1 で投票が終わって保留のままの行は投票し直す。
   - **本文の山括弧を無害化**: サイト本文と `<judge_notes>` の値の `<` `>` は全角にして、本文でタグを閉じて偽の指示を差し込めないようにする（system には user メッセージ全体がデータだと明記）。
-  - 黒猫の基準: 「量産・使い回し（同一内容の大量ページ）」に絞り、共通のブログテーマ・無料ホスティング・既製テンプレートの利用は該当しない。放置は決定論の日付証拠がある場合のみ reject、無ければ hold まで。
+  - 黒猫の基準: 「量産・使い回し（同一内容の大量ページ）」に絞り、共通のブログテーマ・無料ホスティング・既製テンプレートの利用は該当しない。更新が止まっていることは理由にしない（#306）。
 - 決定: 承認 2 以上 → `review_state='approved'`・`review_reason='deliberation:approve'`・`url_progress.state='approved'`（掲載段が拾う）/ 却下 2 以上 → `rejected` / `deliberation:reject` / それ以外（保留多数・1/1/1・1 匹でも 1 回の再試行後に失敗）→ `candidate`/`pending` のまま `deliberations.status='meeting'`（会議中。人の判断待ち）。書き込みは claim（`deliberations` の `running` 行と `lease_until` 30 分）を条件にした 1 行 1 バッチで、読み戻して検証する。再実行しても同じ入力（`input_hash`）の `decided`/`meeting` 行は選ばれない。
 - 出力枠: 各猫の呼び出しは `max_tokens` 1,200・思考を無効（`pipeline.thinking_param`）。回答は短い JSON（理由 80 字・引用 100 字まで）で数百トークンに収まる。初回の 500 は、思考が出力枠を食って haiku の出力が `stop_reason=max_tokens` で途中で切れ、猫が失敗した（30 行中 29 行が会議中）。出力が切れたときの再試行は、同じ設定では同じ所で切れるので `max_tokens` を 3,000 に上げて 1 回だけ。それでも切れたらその猫は hold 扱い（失敗ではなく棄権）。引用の検査は判定段と同じ空白の正規化に NFKC（全角半角）と前後の括弧引用符の除去を足し、「本文の連続した部分文字列であること」は維持する。
-- 対象外: `review_reason` が `public_body` と `gate:*`（掲載段の保留。データの修復が要るので投票しない）。並びは `identity_key` の機械順。
-- 費用: 1 行 3 呼び出し。判定段の `Ledger`（`llm_ledger` への reserve → settle、月の上限）をそのまま使い、月の上限は判定段と共有。上限に達したら claim を戻して `budget_stopped` で止まる（ランナーは合議段だけ外して続ける、exit 0）。API 全体のエラー（認証・課金・過負荷）は reserve を release して止まる（行の試行回数は動かさない）。応答が曖昧（通信断）な呼び出しは再送せず reserve を残し、その猫は失敗扱い（その行は会議中）。ランナーの停止・終了コード・費用ガード・リースは判定段と同じ（合議段も `judge_unapproved_window` が立てば LLM を呼ばない）。異常ガード: 選んだ行が 10 件以上で猫の失敗が半分を超えたら exit 1。
+- 対象外: `review_reason` が `gate:*`（掲載段の保留。データの修復が要るので投票しない）。並びは `identity_key` の機械順。
+- 費用: 1 行 3 呼び出し。判定段の `Ledger`（`llm_ledger` への reserve → settle、月の上限）をそのまま使い、月の上限は判定段と共有。上限に達したら claim を戻して `budget_stopped` で止まる（ランナーは「LLM が使えない」扱いで続ける。「LLM が使えない間」）。API 全体のエラー（認証・課金・過負荷）は reserve を release して止まる（行の試行回数は動かさない）。応答が曖昧（通信断）な呼び出しは再送せず reserve を残し、その猫は失敗扱い（その行は会議中）。ランナーの停止・終了コード・費用ガード・リースは判定段と同じ（合議段も `judge_unapproved_window` が立てば LLM を呼ばない）。異常ガード: 選んだ行が 10 件以上で猫の失敗が半分を超えたら exit 1。
 - 概算費用: **実測は 30 行で約 US$0.10（1,000 行で約 US$3.4）**。当初の机上計算（約 US$8）は白猫の入力量を多く見積もりすぎていた。切り詰めの再試行（下）や無効票の再試行が増えれば、その分だけ上振れする。
 
 ### 会議中の行を人が決める
@@ -269,14 +272,14 @@ uv run python scripts/enrich_online.py --backfill-empty [--apply]        # 判�
 
 主な引数: `--stages`（既定は全段）、`--limit`（全段共通）/`--fetch-limit`/`--judge-limit`/`--deliberate-limit`/`--requalify-limit`/`--publish-limit`（既定 60 / 30 / 20 / 20 / 60。上限 200、超える指定は引数エラー。リースの有効時間に収めるため）、`--rounds`（0 = 残り無しまで）、`--max-seconds`（超えたら次の回に入らない）、`--budget-month`、`--max-publish-per-day`（日次の掲載上限。既定 5000、1 以上。0 以下は引数エラー）、`--judge-concurrency`（1〜4）、`--priority leaf|none`（既定 leaf。「優先順」）、`--tag-vocab-in-prompt`（既定オフ。「タグの方針」）、`--dry-run` / `--apply`。`ANTHROPIC_API_KEY` と `CLOUDFLARE_API_TOKEN` は環境変数のみ。
 
-終了コード: `0` 正常（残り無し・予算上限・`--max-seconds`・`--rounds`・日次の掲載上限）/ `1` 検証不一致・整合チェック違反・異常ガード・前提チェック不合格・判定段の停止・判定の費用ガード / `2` リースが取れない・引数不正 / `3` レート制限（429）/ `4` 実行中にリースを失った / `5` 費用台帳を確定できない（人の対応が必要）。**スケジューラは 5 で再試行しない**（再実行のたびに課金して `reserve` 行が増える。「残った reserve 行の解消」を人が済ませてから再開）。
+終了コード: `0` 正常（残り無し・`--max-seconds`・`--rounds`・日次の掲載上限）/ `1` 検証不一致・整合チェック違反・異常ガード・前提チェック不合格・判定段の停止・判定の費用ガード / `2` リースが取れない・引数不正 / `3` レート制限（429）/ `4` 実行中にリースを失った / `5` 費用台帳を確定できない（人の対応が必要）。`6` LLM が使えない（下の「LLM が使えない間」）。**スケジューラは 5 で再試行しない**（再実行のたびに課金して `reserve` 行が増える。「残った reserve 行の解消」を人が済ませてから再開）。**6 は失敗ではない**: 取得・掲載は実行済みなので、スケジューラは停止せず、間隔を空けて同じコマンドを再実行する。
 
 開始時（`--apply`）: 状態別件数・`sites` 件数・当月の LLM 費用・`url_progress.state='approved'` なのに `review_state` が `approved` でない行の件数（掲載段は選ばない）を表示し、Time Travel の bookmark を取得して表示する（取れなければ警告して続行）。判定段を含む実行のときは、「実行と排他」の前提（`reviewing` かつ `review_state` 空）が 30 分より古く残っていれば開始しない（exit 1。ids を表示）。判定段自身が作る `reviewing` も `review_state` は空だが `updated_at` が新しいので 30 分以内の行は数えない。判定段が中断・停止する経路は claim を戻すので、通常の中断後に古い claim は残らない。プロセスが強制終了されて残った claim は旧データと区別できない（判定段は 30 分超の `reviewing` をどれも再 claim するため）。ids を確認し、判定段自身の跡と分かったものだけ次の SQL で戻す: `UPDATE url_progress SET state='fetched', updated_at=datetime('now') WHERE state='reviewing' AND identity_key IN (...) AND identity_key IN (SELECT identity_key FROM url_candidates WHERE review_state IS NULL OR review_state='')`（旧データなら戻さず、先に中身を確認する）。**最初の `--apply` の前に一度だけ**、運用者が上の SQL で件数を数える（0 であること）。**旧 `export_sql.py` は非 published の `url_progress.state` をローカル frontier で上書きし `reviewing` を作る**ので、最初の `--apply` の前に停止しておく（置き換え対象。止めないと状態を巻き戻す）。
 
 各回: 取得 → 判定 → 合議 → 掲載の順に、段ごとにリースを更新してから実行し、段の件数を表にして出す。掲載後は掲載段の `post_check`（整合チェック）の結果を見る。
 
 停止条件:
-- 全段で対象が 0 件 / 動かせる段が無い（判定段は予算上限で外れる）/ `--rounds` / `--max-seconds` / 日次の掲載上限（既定 `MAX_PUBLISH_PER_DAY`=5000、`--max-publish-per-day` で変更。D1 の直近 24 時間に作られた `sites` から数える）→ exit 0
+- 全段で対象が 0 件 / 動かせる段が無い / `--rounds` / `--max-seconds` / 日次の掲載上限（既定 `MAX_PUBLISH_PER_DAY`=5000、`--max-publish-per-day` で変更。D1 の直近 24 時間に作られた `sites` から数える）→ exit 0（LLM が使えないままなら 6）
 - 1 回動かして `url_progress` の件数が 1 件も変わらない（対象はあるが進まない）→ `WARNING` 行を出して exit 0
 - 掲載の保護（異常ガード。定数は `enrich_online.py` 冒頭）→ exit 1: バッチ失敗が 5 件以上または選択の 50% 超（選択 4 件以上）／ゲート保留が選択の 50% 超（選択 10 件以上）／読み戻し検証の不一致・整合チェック違反（違反の種類と行、その回に掲載した id を表示。bookmark で復元を検討。掲載が例外で途中終了しても整合結果は表示する）
 - 判定段の費用ガード: 直近 6 時間（`JUDGE_GUARD_HOURS`、D1 時刻の `judged_at`）の判定が 100 件（`JUDGE_GUARD_WINDOW`）以上あり `approved` が 0 件なら、LLM を呼ばない（判定段は `llm_enabled=False` で動き、`review_state` を持つ行の LLM を使わない移動だけ行う。取得・掲載は止めない）。最後に exit 1。**回復**: 判定の内容（`url_candidates` の最近の `review_reason`）を確認して原因を直し、6 時間待つと窓が空になり自然に再開する（窓は広げない）
@@ -286,6 +289,41 @@ uv run python scripts/enrich_online.py --backfill-empty [--apply]        # 判�
 
 終了時は `url_progress` の状態別件数（`discovered … published`）と開始時からの差を表示する。リースは終了時に必ず解放する（異常終了時は期限 30 分で切れる）。
 
+### LLM が使えない間（#308）
+
+API の残高不足（`credit balance is too low`・`billing_error`・402）、利用上限（`reached your specified API usage limits`）、自分の月の予算上限（`monthly cap`）は、実行を止めない（判定は `judge_stage.llm_unavailable`）。
+
+- LLM を使う段（判定・合議・再資格化）の呼び出しだけを止め、取得・掲載と、判定段の LLM を使わない移動（判定済みの行の移動・`empty_content`）は続ける。拒否された呼び出しは予約を解放し（課金なし）、行の試行回数は増やさず、claim は戻す。
+- 未判定の行は `fetched` のまま溜まる。LLM を使わない移動の選択は、移動できる行だけに絞るので、滞留の後ろに隠れない。優先順の「処理中」には数えるので、滞留した葉の取得の優先は下がる。
+- 再開は自動。次の実行がまた LLM を試す。長い 1 回の実行の中でも `LLM_RETRY_SECONDS`（1800 秒）ごとに 1 回試し直す。状態はどこにも保存しない。
+- 出力は、止めた時点の `LLM 利用不可: …` の行と、終了時の `LLM 利用不可のまま終了: … LLM 待ち: 未判定(fetched)=N、判定済みの保留(candidate)=M`。終了コードは 6（判定の費用ガードが立っていれば 1 が優先）。LLM を呼ぶ行が 1 件も無い実行は、使えるかどうかを確かめないので 0。
+- 上記以外の API の拒否（認証・過負荷など）は従来どおり exit 1、レート制限は exit 3。残った `reserve` 行がある場合の開始拒否（exit 5）は、取得・掲載を含めて止める（`--stages fetch,publish` なら開始できる）。
+
 別の収集機で再開する: 同じコマンドをそのまま実行する。リースが残っていれば exit 2（期限切れまで待つか、動いている実行を終わらせる）。定期実行の差し替え（スケジューラのタスク定義）は運用者が行い、実行コマンドを上のものに置き換える。旧 `nightly.py` の `sql`/`gate`/`prod` 段と `export_approved_sql.py` はこのランナーに置き換わる。
 
 テスト: `tests/test_enrich_runner.py`（偽 D1・偽取得・偽 LLM）。
+
+## 止まっていた行の戻し（`scripts/relax_requeue.py`、#306 / #304）
+
+緩めた基準で、止まっていた既存の行を掲載の流れへ戻す。本番 D1 に直接作用し、ローカルに状態を持たない。対象は毎回 D1 から導くので、やり直せる。
+
+```
+uv run python3 scripts/relax_requeue.py                              # dry-run（既定）。理由別の件数・例・LLM 費用の見積り
+uv run python3 scripts/relax_requeue.py --apply --no-llm [--limit N] # LLM なしで終わる行だけ
+uv run python3 scripts/relax_requeue.py --apply [--kinds refetch,...] [--limit N]
+```
+
+| 種類 | 対象 | 移し先 | LLM |
+|---|---|---|---|
+| `approve` | 判定済みの保留で、新しい承認ポリシーと掲載段のゲートを通る | `approved`（掲載段が掲載） | 不要 |
+| `progress` | `review_state='approved'` なのに `url_progress` が `candidate`/`discovered`/`fetched`（#304）。未掲載でゲートを通る | `approved` | 不要 |
+| `listed` | 掲載済みの URL の別表記（上の食い違い、または `approve`/`rejudge`/`requalify` になるはずの保留） | `url_progress='published'`（`sites` は変えない） | 不要 |
+| `progress_gate` | 食い違いのうち未掲載で品質ゲートに落ちる | `approved`（requalify 段が直す） | 必要 |
+| `refetch` | 取得段の却下のうち理由にしなくなったもの（`thin_content` `not_japanese` `no_title` `ad_heavy` `government` `public_body_other_pipeline` `redirect_offsite`）と robots 拒否（#304） | `discovered`（取得し直し） | 取得は不要、その後の判定で必要 |
+| `rejudge` | 説明・カテゴリが無い保留、旧い `deferred` 判定 | `fetched`（判定し直し） | 必要 |
+| `requalify` | ポリシーは通るが品質ゲートに落ちる | `review_reason='gate:quality_*'` | 必要 |
+
+- 戻さない: 人の決定、合議で白猫が承認しなかった・却下票のある行（指示文 v2 で投票し直す）、合議の実行中、`gate:*` / `quality:*` の保留、`suspect` の `spam` / `parking`、スパムの reject、取り下げ申請・blocklist、掲載済みの URL の別表記を取得し直すこと、title・meta・本文がどれも無い行（`no_material`）。`noindex`・駐車・`empty_content`・`failed`・`ssrf_blocked`・`platform_page` は選ばない。
+- `--apply` は取得・判定と同じリース（`enrich`）を取り、Time Travel の bookmark を表示し（取れなければ停止。`--allow-no-bookmark`）、10 行ずつの batch で、読んだ状態を条件にして書き、全行を読み戻す。片方の表だけ動いた行があれば exit 1。`--limit` は既定 500・最大 2000。束縛は 1 文 100 個以下。終了コードは 0 / 1（読み戻し不一致・bookmark なし）/ 2（リースが取れない。ランナーが動いている間は書かない）。
+- 掲載の日次上限と LLM の月額上限は変えない。戻した `discovered` の行は、通常の取得の順番に入る。
+- テスト: `tests/test_relax_requeue.py`。

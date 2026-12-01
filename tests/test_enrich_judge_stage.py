@@ -77,7 +77,8 @@ class FakeD1:
 
 
 class FakeLLM:
-    """Answers triage / describe requests. 'spam' -> reject, 'thin' -> low confidence, 'bad' -> garbage, 'refuse' -> LLMRefused."""
+    """Answers triage / describe requests. 'spam' -> reject, 'thin' -> suspect insufficient_input (low), 'park' -> suspect parking,
+    'bad' -> garbage, 'refuse' -> LLMRefused."""
 
     def __init__(self, tokens=(1000, 200)):
         self.calls = []
@@ -97,7 +98,8 @@ class FakeLLM:
             if 'bad' in u:
                 return {'content': [{'type': 'text', 'text': 'not json'}], 'usage': {'input_tokens': 10, 'output_tokens': 5}}
             if stage == 'triage':
-                v, kd, cf = ('r', 'spam', 'h') if 'spam' in u else ('p', '-', 'l' if 'thin' in u else 'h')
+                v, kd, cf = (('r', 'spam', 'h') if 'spam' in u else ('s', 'park', 'm') if 'park' in u else ('s', 'thin', 'l') if 'thin' in u
+                             else ('p', '-', 'h'))
                 items.append({'i': n, 'v': v, 'kd': kd, 'sk': 'b', 'ad': 'n', 'aq': None, 'sc': 's', 'fr': 'a', 'ex': '-',
                               'cf': cf, 'cat': [CAT], 'r': 'because' if v != 'p' else ''})
             else:
@@ -119,7 +121,7 @@ class JudgeStageTest(unittest.TestCase):
         return js.run(self.d1, log=self.out.append, llm=self.llm, **kw)
 
     def test_transitions(self):
-        for k in ('good.example', 'spam.example', 'thin.example', 'bad.example'):
+        for k in ('good.example', 'spam.example', 'thin.example', 'park.example', 'bad.example'):
             self.d1.add(k)
         self.d1.add('done.example', state='approved')
         self.d1.add('human.example', review_state='approved', description_ja='x')
@@ -130,13 +132,16 @@ class JudgeStageTest(unittest.TestCase):
         self.assertEqual(self.d1.cand('good.example')['description_en'], 'A small workshop site.')
         self.assertEqual(self.d1.state('spam.example'), 'rejected')
         self.assertTrue(self.d1.cand('spam.example')['review_reason'].startswith('spam:'))
-        self.assertEqual(self.d1.state('thin.example'), 'candidate')          # low confidence -> a human looks
-        self.assertEqual(self.d1.cand('thin.example')['review_state'], 'pending')
+        self.assertEqual(self.d1.state('thin.example'), 'approved')           # #306: a thin page is described and approved (low confidence too)
+        self.assertEqual(self.d1.cand('thin.example')['description_ja'], '小さな工房のサイト。')
+        self.assertEqual(self.d1.state('park.example'), 'candidate')          # a suspect of parking: the cats look (not described)
+        self.assertEqual((self.d1.cand('park.example')['review_state'], self.d1.cand('park.example')['review_reason']), ('pending', 'suspect_parking'))
+        self.assertIsNone(self.d1.cand('park.example')['description_ja'])
         self.assertEqual(self.d1.state('bad.example'), 'fetched')              # hard failure: retried later
         self.assertIn('judge_attempts=1', self.d1.cand('bad.example')['notes'])
         self.assertEqual(self.d1.state('human.example'), 'approved')           # moved without the LLM
         self.assertEqual(self.d1.state('done.example'), 'approved')
-        self.assertEqual((s['approved'], s['rejected'], s['candidate'], s['retry_later']), (1, 1, 1, 1))
+        self.assertEqual((s['approved'], s['rejected'], s['candidate'], s['retry_later']), (2, 1, 1, 1))
         self.assertEqual(s['moved_without_llm'], 1)
 
     def test_failure_cap_then_failed(self):
