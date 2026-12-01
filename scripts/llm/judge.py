@@ -47,7 +47,10 @@ BATCH_FACTOR = 0.5
 # split by changing --var-dir. Next to the API key, outside the repository.
 DEFAULT_LEDGER = os.path.expanduser("~/.config/mise/llm-ledger.jsonl")
 
-SPAM_VERDICTS = ["pass", "suspect", "reject", "deferred"]
+# What a request may answer (the prompts and schemas of both the online and the old local path). "deferred" is not among them since #306.
+OUTPUT_VERDICTS = ["pass", "suspect", "reject"]
+# What validate_output accepts: also "deferred", found only in records judged before #306 (always with site_scope user_page).
+SPAM_VERDICTS = OUTPUT_VERDICTS + ["deferred"]
 SITE_SCOPES = ["standalone", "service_top", "user_page"]
 SPAM_KINDS = ["none", "advertising", "affiliate", "mass_produced",
               "parking", "spam", "insufficient_input", "other"]
@@ -184,13 +187,12 @@ GROUND RULES
    - verdict "reject" ONLY for: a page that exists mainly to carry ads (kind advertising), affiliate-driven or mass-produced / auto-generated bulk content (kind affiliate or mass_produced), a domain-parking / for-sale / placeholder page (parking) or plain spam (spam). Nothing else is a reason to reject.
    - verdict "suspect": ONLY when the text shows a concrete sign of one of the reject kinds above (ad-dominated, affiliate-driven, mass-produced, parking, spam) that is not clear enough to reject. Use confidence "low" when the call is close.
    - NOT reasons for suspect (judge such a site like any other; they pass when nothing else is wrong): short or thin text, a templated or ready-made design, ads on the page, a page written in a language other than Japanese, a public body or government office, a site on a shared or free hosting service, a site that looks old or no longer updated.
-   - verdict "deferred": never use it (it exists only in old records). A user_page is judged like any other site.
    - verdict "pass": everything else that is a genuine site, kind "none".
    - A missing body excerpt alone is NOT a reason for suspect: a title plus a meta description, or a short excerpt, is enough to write a description and to pass when nothing looks like spam. Absence of evidence of spam is not evidence of spam.
    - kind "insufficient_input": only when the title, the meta description and the body excerpt together say nothing at all about what the site is (not even its name hints at a subject); use verdict "suspect". A bare name or title that tells what the site is, is enough to pass. kind "other": a reason that fits none of the above.
    - reason: one short English sentence that points at what in the text led to the verdict.
    - Adult-oriented content is NOT a reason to reject or suspect. A doujin or hobby site run by an individual may pass. Reject adult-themed pages only if they are also ad-driven, affiliate/mass-produced video-introduction pages, spam or parking.
-4c. site_scope: "standalone" (a site on its own domain), "service_top" (the front page or main site of a social network, blog or hosting service itself, for example a social network's own home page; these are fine to list and judged like any other site), or "user_page" (one individual user's page or blog on a shared service, on a sub-domain or a path of that service). A user_page (for example a person's own site or shop on a free hosting or blog service) is judged like any other site and may pass; the scope is an attribute, never a reason to suspect or defer. Never use verdict "deferred".
+4c. site_scope: "standalone" (a site on its own domain), "service_top" (the front page or main site of a social network, blog or hosting service itself, for example a social network's own home page; these are fine to list and judged like any other site), or "user_page" (one individual user's page or blog on a shared service, on a sub-domain or a path of that service). A user_page (for example a person's own site or shop on a free hosting or blog service) is judged like any other site and may pass; the scope is an attribute, never a reason to suspect.
 4a. adult is an ATTRIBUTE: an object with value and evidence_quote. value "yes" only when the candidate text itself shows the site is adult-oriented (age gate, explicit self-description, adult flag in features), with an exact verbatim quote in evidence_quote; "no" when the text shows nothing adult (evidence_quote null); "unknown" when you cannot tell (evidence_quote null). Never reproduce adult content in any output field: descriptions stay neutral, factual and euphemistic (for example "a site of illustrations for adult readers"), with no explicit words.
 4b. site_kind is an ATTRIBUTE of who seems to run the site; it is never a reason to reject. Choose from the text only: "individual" (a person's own site, blog, hobby or personal works), "business" (a shop, studio, clinic, freelancer or other business site), "organization" (association, society, union, NPO, social-welfare body, school, public body, club, community group), "company" (a company's corporate or product site), "unknown" (the text does not show it). Do not judge or mention size or fame. site_kind_reason: one short English sentence pointing at the text.
 4d. freshness and exempt are ATTRIBUTES for a human reviewer (Issue #129); they are never a reason to reject by themselves. features may contain freshness_signal_at (the newest date a deterministic fetcher found: HTTP Last-Modified, a copyright year or "last updated" text in the page, a sitemap lastmod or a feed entry date) and freshness_source (header / footer_updated / footer_copyright / sitemap / feed; footer_copyright is a copyright year only and a weak sign); both are absent when nothing was found. Today is {today}. freshness: "active" when a signal exists and is less than 3 years before today, or when the text itself shows recent activity; "stale" when the newest signal or the text's own dates are 3 years or more before today; "unknown" when there is no signal and the text shows no date. For an individual site (site_kind "individual") whose newest signal is 3 years or more old, or missing, use "stale" or "unknown" accordingly; do not guess that it is active. Put one short English sentence naming the date, or the lack of one, in notes. exempt: "rare_genre" only when few alternatives on the same subject are likely to exist (a niche field, craft, dialect, a rare hobby), judged from the subject in the text; "notable" only when the site itself carries an independent explanatory reference, like an encyclopedia, a database or a long-standing archive that is valuable regardless of new posts; otherwise "none". NEVER base exempt on popularity, page views, followers or fame, and never on how old the site is alone.
@@ -226,7 +228,7 @@ def build_schema(cats):
             "spam": {
                 "type": "object",
                 "properties": {
-                    "verdict": {"type": "string", "enum": SPAM_VERDICTS},
+                    "verdict": {"type": "string", "enum": OUTPUT_VERDICTS},
                     "kind": {"type": "string", "enum": SPAM_KINDS},
                     "reason": {"type": "string"},
                 },
@@ -442,8 +444,9 @@ def validate_output(obj, valid_ids, source_text, require_freshness=True):
             errs.append("adult evidence_quote only allowed when value is yes")
     if obj["site_scope"] not in SITE_SCOPES:
         errs.append("site_scope invalid")
-    elif isinstance(sp, dict) and (sp.get("verdict") == "deferred") != (obj["site_scope"] == "user_page"):
-        errs.append("verdict deferred must go with site_scope user_page, and only with it")
+    elif isinstance(sp, dict) and sp.get("verdict") == "deferred" and obj["site_scope"] != "user_page":
+        # only old records carry "deferred"; a user_page itself may be pass / suspect / reject like any other site (#306)
+        errs.append("verdict deferred (old records only) goes with site_scope user_page")
     if obj["site_kind"] not in SITE_KINDS:
         errs.append("site_kind invalid")
     if not isinstance(obj["site_kind_reason"], str) or not obj["site_kind_reason"].strip():

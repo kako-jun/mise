@@ -484,6 +484,20 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=js.MONTHLY_CA
             best_effort(unclaim_statements(row, lease))
             return
         src, user_text = render_material(row)
+        need = [(MODELS[c], PROMPTS[c] + json.dumps(SCHEMA), user_text, MAX_TOKENS) for c in CATS]
+        try:
+            if gate_of(client, row) in DESCRIBABLE:   # an approval would also need the describe (and maybe a triage)
+                cands = [js.candidate_from_row(js.defang_row(full_row(client, row)))]
+                need += [js.stage_worst(jctx, "triage", js.TRIAGE_MODEL, cands), js.stage_worst(jctx, "describe", js.DESCRIBE_MODEL, cands)]
+            room = js.has_headroom(ledger, need)
+        except Exception as e:  # noqa: BLE001 - D1 error: nothing was voted
+            ctx.stop = ctx.stop or f"D1 error ({type(e).__name__})"
+            best_effort(unclaim_statements(row, lease))
+            return
+        if not room:
+            ctx.stop = ctx.stop or js.no_headroom(ledger, "the votes and the describe of one row")
+            best_effort(unclaim_statements(row, lease))   # nothing is paid for a row that cannot be finished
+            return
         votes, problems = {}, []
         try:
             for cat in CATS:

@@ -12,6 +12,7 @@ mise に載せるサイトの基準。決定の経緯は [decisions.md](../decis
 
 - 広告中心（広告のためのページ）・量産（アフィリエイト目的等）・パーキング／ドメイン売却／サーバ初期ページ・スパム（LLM の `reject` と、決定論の駐車判定）
 - 中身がない（`empty_content`）
+- 量産ドメインの形（`spam_like_name`。規則は [enrich.md](../operations/enrich.md#取得段)）
 - 存在しない・つながらない（DNS・404・410・HTML でない。一時的な失敗は再試行する）
 - `noindex`（運営者の意思表示）
 - 掲載取り下げ申請・ブロックリスト、内部アドレスに解決する URL（`ssrf_blocked`）、サービス内の店舗・プロフィールページ（`platform_page`）

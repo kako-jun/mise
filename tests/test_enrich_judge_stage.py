@@ -109,6 +109,48 @@ class FakeLLM:
                 'usage': {'input_tokens': self.tokens[0], 'output_tokens': self.tokens[1]}}
 
 
+class UserPage(unittest.TestCase):
+    """#306: the online prompts / schemas never offer 'deferred', so a user_page answer must pass the real validation."""
+
+    def test_a_user_page_answer_built_from_the_new_prompts_and_schemas_is_accepted(self):
+        d1 = FakeD1()
+        ctx = js.Ctx(None, None, lambda *_: None, js.judge.load_categories())
+        row = {'identity_key': 'u.example/', 'url': 'https://u.example/', 'title': '山田の工房', 'text_head': '木の家具を作っています。' * 3}
+        cand = js.candidate_from_row(dict({c: None for c in js.SELECT_COLUMNS}, **row))
+        for stage in ('triage', 'describe'):
+            self.assertNotIn('deferred', ctx.systems[stage])
+        props = ctx.schemas['triage']['properties']['r']['items']['properties']
+        self.assertEqual(props['v']['enum'], ['p', 's', 'r'])
+        self.assertIn('u', props['sc']['enum'])
+        triage = {'i': 1, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 'u', 'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': [CAT], 'r': ''}
+        self.assertEqual(set(triage), set(props))
+        full, problem, _ = js.llm_pipeline.check_item_ex('triage', triage, 1, ctx.valid_ids, js.judge.render_candidate(cand), leaf_ids=ctx.leaf_ids)
+        self.assertIsNone(problem)
+        describe = {'i': 1, 'dj': '木の家具を作る工房のサイトです。', 'de': 'A workshop that makes wooden furniture.', 'lj': None, 'le': None, 'ev': [],
+                    'tg': ['木工|woodwork'], 'cc': None, 'rc': None, 'q': None, 'sn': None}
+        self.assertEqual(set(describe), set(ctx.schemas['describe']['properties']['r']['items']['properties']))
+        out, problem, _ = js.llm_pipeline.check_item_ex('describe', describe, 1, ctx.valid_ids, js.judge.render_candidate(cand), full, leaf_ids=ctx.leaf_ids)
+        self.assertIsNone(problem)
+        self.assertEqual((out['site_scope'], out['spam']['verdict']), ('user_page', 'pass'))
+        # a stored user_page + pass row (describe-after-approve / requalify rebuild the base from the columns)
+        base = js.describe_base({'spam_verdict': 'pass', 'spam_kind': 'none', 'site_scope': 'user_page'}, [CAT], ctx)
+        _, problem, _ = js.llm_pipeline.check_item_ex('describe', describe, 1, ctx.valid_ids, js.judge.render_candidate(cand), base, leaf_ids=ctx.leaf_ids)
+        self.assertIsNone(problem)
+
+
+class Headroom(unittest.TestCase):
+    def test_near_the_cap_a_triage_is_not_paid_when_the_describe_would_not_fit(self):
+        d1, llm = FakeD1(), FakeLLM()
+        d1.add('good.example')
+        ctx = js.Ctx(llm, js.Ledger(d1, 'r'), lambda *_: None, js.judge.load_categories())
+        cands = [js.candidate_from_row(dict({c: None for c in js.SELECT_COLUMNS}, identity_key='good.example/', url='https://good.example/'))]
+        triage = js.judge.worst_case(*js.stage_worst(ctx, 'triage', js.TRIAGE_MODEL, cands))[0]
+        s = js.run(d1, limit=5, apply=True, log=lambda *_: None, llm=llm, budget_month=triage * 2)
+        self.assertEqual((len(llm.calls), s['judged'], s['budget_stopped']), (0, 0, True))
+        self.assertEqual(d1.state('good.example'), 'fetched')
+        self.assertEqual(len(d1.query('SELECT id FROM llm_ledger')), 0)
+
+
 class JudgeStageTest(unittest.TestCase):
     def setUp(self):
         self.d1 = FakeD1()

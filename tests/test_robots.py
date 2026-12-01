@@ -48,6 +48,33 @@ class Robots(unittest.TestCase):
     def test_percent_encoding(self):
         self.assertFalse(can(['User-agent: *', 'Disallow: /日本'], 'https://a.jp/%e6%97%a5%e6%9c%ac/x'))
 
+    def test_many_wildcards_do_not_backtrack(self):
+        import time
+        rules = ['User-agent: *', 'Disallow: /*a*a*a*a*a*a*a*a*a*a*b', 'Disallow: /' + '*' * 500 + 'zz']
+        t = time.monotonic()
+        self.assertTrue(can(rules, 'https://a.jp/' + 'a' * 5000))
+        self.assertFalse(can(rules, 'https://a.jp/' + 'a' * 5000 + 'b'))
+        self.assertLess(time.monotonic() - t, 1.0)
+
+    def test_wildcard_matching_cases(self):
+        for pattern, path, hit in (('/a*', '/a', True), ('/a*b$', '/ab', True), ('/a*b$', '/abc', False), ('/a*ab$', '/ab', False),
+                                   ('/a*ab$', '/aab', True), ('/*.php', '/x.php?y=1', True), ('/$', '/', True), ('/$', '/x', False),
+                                   ('/x**y', '/x-y-z', True), ('/*', '/', True)):
+            self.assertEqual(not can(['User-agent: *', 'Disallow: ' + pattern], 'https://a.jp' + path), hit, (pattern, path))
+
+    def test_bom_and_records_between_user_agents_stay_on_the_deny_side(self):
+        self.assertFalse(can(['﻿User-agent: *', 'Disallow: /'], 'https://a.jp/'))
+        for between in ('Sitemap: https://a.jp/sitemap.xml', 'Crawl-delay: 5', 'Host: a.jp'):
+            rules = ['User-agent: MiseResearchBot', between, 'User-agent: Other', 'Disallow: /']
+            self.assertFalse(can(rules, 'https://a.jp/'), between)
+        self.assertFalse(can(['User-agent *', 'Disallow /'], 'https://a.jp/'))
+
+    def test_unreserved_percent_escapes_are_the_same_character(self):
+        self.assertFalse(can(['User-agent: *', 'Disallow: /%7Euser/'], 'https://a.jp/~user/x'))
+        self.assertFalse(can(['User-agent: *', 'Disallow: /~user/'], 'https://a.jp/%7euser/x'))
+        self.assertFalse(can(['User-agent: *', 'Disallow: /abc'], 'https://a.jp/%61bc'))
+        self.assertTrue(can(['User-agent: *', 'Disallow: /a%2Fb'], 'https://a.jp/a/b'))   # reserved: not the same URL
+
 
 if __name__ == '__main__':
     unittest.main()

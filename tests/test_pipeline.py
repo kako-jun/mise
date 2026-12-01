@@ -185,6 +185,27 @@ class Net(unittest.TestCase):
                           'https://a.jp/': (301, {'location': 'https://www.a.jp/'}, b'')}
         self.assertEqual(fetcher.fetch_site('a.jp')['error'], 'robots_disallowed')
 
+    def test_redirect_hop_checks_the_query_against_robots(self):
+        self.responses = {'https://a.jp/robots.txt': self.robots('', 404), 'https://www.a.jp/robots.txt': self.robots('User-agent: *\nDisallow: /*?sid=', 200),
+                          'https://a.jp/': (301, {'location': 'https://www.a.jp/top?sid=1'}, b''), 'https://www.a.jp/top?sid=1': (200, {}, b'ok')}
+        self.assertEqual(fetcher.fetch_site('a.jp')['error'], 'robots_disallowed')
+
+    def test_non_ascii_redirect_host_is_punycoded_before_check_and_connect(self):
+        puny = 'https://' + '日本.jp'.encode('idna').decode() + '/'
+        self.responses = {'https://a.jp/robots.txt': self.robots('', 404), puny + 'robots.txt': self.robots('', 404),
+                          'https://a.jp/': (301, {'location': 'https://日本.jp/'}, b''), puny: (200, {}, b'ok')}
+        r = fetcher.fetch_site('a.jp', follow_offsite=True)
+        self.assertEqual((r['error'], r['final_url']), (None, puny))
+        self.responses['https://a.jp/'] = (301, {'location': 'https://straße.de/'}, b'')
+        self.assertEqual(fetcher.fetch_site('a.jp', follow_offsite=True)['error'], 'bad_url')
+
+    def test_ascii_url_refuses_ambiguous_authorities(self):
+        for u in ('https://a.jp:443/x?y=1', 'http://a_b.example/', 'https://[2001:db8::1]/', 'https://A.JP/パス'):
+            self.assertEqual(fetcher.ascii_url(u), u)
+        for u in ('https://user@a.jp/', 'https://a.jp\\@evil.example/', 'https://%61.jp/', 'https://ユーザー@日本.jp/', 'https:///x'):
+            with self.assertRaises(fetcher.FetchError, msg=u):
+                fetcher.ascii_url(u)
+
     def test_redirect_loop(self):
         self.responses = {'https://a.jp/robots.txt': self.robots('', 404), 'https://a.jp/': (301, {'location': 'https://a.jp/'}, b'')}
         self.assertEqual(fetcher.fetch_site('a.jp')['error'], 'too_many_redirects')

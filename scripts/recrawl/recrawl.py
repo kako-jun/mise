@@ -210,7 +210,7 @@ def check_url(url, robots, sleep=time.sleep, host_wait=HOST_WAIT):
     for _ in range(fetcher.MAX_REDIRECTS + 1):
         parts = urllib.parse.urlsplit(cur)
         origin = f'{parts.scheme}://{parts.netloc}'
-        st, ok, delay = robots.check(origin, parts.path or '/')
+        st, ok, delay = robots.check(origin, fetcher.path_with_query(parts))
         if st == 'offsite':
             out.update(kind='redirect_offsite', final_url=delay); return out
         if st == 'error':

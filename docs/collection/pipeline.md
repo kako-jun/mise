@@ -56,14 +56,14 @@ Issue #39（#2 の層2）の実装。個人・小さな事業者・企業・協�
 
 ## フィルタ
 
-**取得前（`hostnames.prefilter` と `run.triage`）**: 止めるのは `spam_like_name`（量産ドメインの形。旧ローカル経路のみ）、`not_jp`（同）、`invalid_host`、`platform_page`。`government` と `shared_service_user` は `prefilter` が理由を返しても止めない（#306。`run.NOT_A_REASON`）。オンラインの取得段（`enrich/fetch_stage.pre_reject`）が取得前に止めるのは `invalid_host` と `platform_page` だけ。`platform_page` は、ポータル/SNS 内の店舗・ユーザーのページ。恒久の拒否理由で、`triage --redo` でも再評価され同じ結果になる（ルール変更で外れれば通る）。`blocklist/platform_pages.txt` の `[host]` のホストで、URL がパスを持ち `[top_path]` の言語パスでないもの。サービス本体のトップは通す。`triage` は台帳の URL に、`discover-wikidata` はパスを捨てる前に適用する（#181）。
+**取得前（`hostnames.prefilter` と `run.triage`）**: 止めるのは `spam_like_name`（量産ドメインの形）、`not_jp`（旧ローカル経路のみ）、`invalid_host`、`platform_page`。`government` と `shared_service_user` は `prefilter` が理由を返しても止めない（#306。`run.NOT_A_REASON`）。オンラインの取得段（`enrich/fetch_stage.pre_reject`）が取得前に止めるのは `invalid_host`・`spam_like_name`・`platform_page` だけ。`platform_page` は、ポータル/SNS 内の店舗・ユーザーのページ。恒久の拒否理由で、`triage --redo` でも再評価され同じ結果になる（ルール変更で外れれば通る）。`blocklist/platform_pages.txt` の `[host]` のホストで、URL がパスを持ち `[top_path]` の言語パスでないもの。サービス本体のトップは通す。`triage` は台帳の URL に、`discover-wikidata` はパスを捨てる前に適用する（#181）。
 
 **取得後（`features.judge`）**: 取得できない/HTTP状態（`http_404` 等。5xx・429 は `failed`）、`noindex`（X-Robots-Tag と meta robots）、`parking_or_default_page`（売却・パーキング・サーバ初期ページ。`Under construction` / `coming soon` などの弱い語は **title に出た時だけ**有効）。この 2 つ以外は拒否しない。本文の長さ・かなの数・title の有無・広告の数は特徴として記録するだけ（#306。旧い `thin_content` / `not_japanese` / `no_title` / `ad_heavy` は廃止）。広告中心・量産は LLM の判定が決める。語による拒否（会社・法人・成人向け・大手など）は使わない。
 
 ## 取得作法
 
 - UA は `MiseResearchBot/0.1 (+https://github.com/kako-jun/mise)`。1ホストあたり robots.txt 1〜2 回 + トップページ 1〜4 回（https→http、`www.` 有無の切替、同一サイト内リダイレクト最大3）。
-- robots.txt 遵守（`MiseResearchBot` トークン。Crawl-delay は最大10秒まで尊重）。解釈は `scripts/pipeline/robots.py`（RFC 9309 の照合: 最長一致・同じ長さは Allow・`*` と `$`・クエリも照合対象。`urllib.robotparser` は `Disallow: /?` を全面拒否にするので使わない。#304。他の取得スクリプトも同じ実装を使う）。404/410 は規則なし、401/403 は拒否扱い、5xx 等は `failed`（再試行）。リダイレクトはホップごとに robots を再判定する。この旧ローカル経路と再巡回は**同一サイト（`www.` 有無のみ許容）以外へは追従せず** `redirect_offsite` で止める。オンラインの取得段は別ドメインへの転送も追う（`fetch_site(follow_offsite=True)`。[enrich.md](../operations/enrich.md#取得段)）。
+- robots.txt 遵守（`MiseResearchBot` トークン。Crawl-delay は最大10秒まで尊重）。解釈は `scripts/pipeline/robots.py`（RFC 9309 の照合: 最長一致・同じ長さは Allow・`*` と `$`・クエリも照合対象。`*` は後戻りしない線形の照合。BOM を除き、`User-agent` の並びの間に他の行があっても同じグループ（拒否側）。非予約文字の `%xx` は文字と同じ。`urllib.robotparser` は `Disallow: /?` を全面拒否にするので使わない。#304。他の取得スクリプトも同じ実装を使う）。404/410 は規則なし、401/403 は拒否扱い、5xx 等は `failed`（再試行）。リダイレクトはホップごとに robots を再判定する。この旧ローカル経路と再巡回は**同一サイト（`www.` 有無のみ許容）以外へは追従せず** `redirect_offsite` で止める。オンラインの取得段は別ドメインへの転送も追う（`fetch_site(follow_offsite=True)`。[enrich.md](../operations/enrich.md#取得段)）。
 - ホスト別に 1.5 秒待機。ホストごとに1ジョブなので同一ホストへの同時アクセスはなく、全体の並列は 1〜4（`--workers`、既定3）。
 - 本文は先頭 512KB まで、応答待ちは 20 秒まで、リダイレクトは3ホップまで。ポートは 80/443 のみ。
 - ホスト名を解決して全アドレスが公開アドレス（`ipaddress.is_global`）であることを確認し、拒否すれば `ssrf_blocked`。プロキシを使わない環境では検査したIP（IPv4 優先）に `--resolve` で固定して接続する。**プロキシ経由の環境ではプロキシ側が名前解決するため固定はできず、検査は事前のみ**（運用機でプロキシなしにするか、egress を制限する）。

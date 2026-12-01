@@ -349,8 +349,33 @@ def describable(t):
     return v == "pass" or (v == "suspect" and k not in HOLD_KINDS)
 
 
+def stage_worst(ctx, stage, model, cands):
+    """(model, system text, user text, max_tokens) of one stage request for these candidates, as call() would reserve it."""
+    mt = min(16000, llm_pipeline.PER_ITEM_TOKENS[stage] * len(cands) + llm_pipeline.THINKING_BUFFER[stage])
+    return model, ctx.systems[stage] + json.dumps(ctx.schemas[stage]), group_text([(c, None) for c in cands]), mt
+
+
+def has_headroom(ledger, requests):
+    """True when the worst cases of ALL the requests of one unit of work fit under the month cap. Checked before the first paid call, so a
+    run near the cap never pays for a triage (or three votes) whose describe it cannot afford and then throws the result away."""
+    try:
+        need = sum(judge.worst_case(*r)[0] for r in requests)
+    except judge.BudgetExceeded:
+        return True   # a prompt too large is reported by the call itself
+    return ledger.month_total() + need <= ledger.cap + 1e-9
+
+
+def no_headroom(ledger, what):
+    return f"monthly cap {ledger.cap:.2f} USD: no room left for {what}"
+
+
 def judge_chunk(ctx, cands):
     """-> [(full output|None, model, problem)] for the chunk (triage, then describe for the passes)."""
+    if not ctx.stop and not has_headroom(ctx.ledger, [stage_worst(ctx, "triage", TRIAGE_MODEL, cands),
+                                                      stage_worst(ctx, "describe", DESCRIBE_MODEL, cands)]):
+        ctx.stop = no_headroom(ctx.ledger, "triage + describe")
+    if ctx.stop:
+        return [(None, TRIAGE_MODEL, STOP)] * len(cands)
     tri = run_stage(ctx, "triage", TRIAGE_MODEL, [(c, None, None) for c in cands])
     results = [(None, TRIAGE_MODEL, p) for _, p in tri]
     work, idx = [], []
@@ -771,6 +796,12 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
         ctx.need_name = gate_now == "gate:quality_name"
         n = requalify_attempts(row.get("notes")) + 1
         out, problem, over, gate2 = None, None, {}, gate
+        if gate is not None:
+            cands = [candidate_from_row(defang_row(row))]
+            need = [stage_worst(ctx, "describe", DESCRIBE_MODEL, cands)] + ([stage_worst(ctx, "triage", TRIAGE_MODEL, cands)] if need_cat else [])
+            if not has_headroom(ledger, need):
+                stats["stopped"], stats["budget_stopped"] = no_headroom(ledger, "this requalification"), True
+                break
         try:
             if gate is not None:
                 out, problem = describe_row(ctx, defang_row(row), need_categories=need_cat, note=requalify_note(gate, row))
@@ -842,6 +873,21 @@ def _leaf_usable(row, ctx):
 
 
 # ------------------------------------------------------------------ run
+def movable_rows(client, base, limit, page=500):
+    """Rows that move without the LLM (#308): a stored review_state, or an empty page. Paged until `limit` such rows are found, so rows
+    that only look empty to SQL (a real title) or an unjudged backlog never occupy the limit."""
+    sql = (base + " AND (COALESCE(c.review_state,'')<>'' OR (c.text_len < " + str(EMPTY_TEXT_LEN) + " AND TRIM(COALESCE(c.description,''))='' "
+           "AND TRIM(COALESCE(c.description_ja,''))='' AND COALESCE(c.ext_refs,0)=0)) AND p.identity_key > ? ORDER BY p.identity_key LIMIT ?")
+    out, last = [], ""
+    while len(out) < limit:
+        rows = client.query(sql, [last, page])
+        if not rows:
+            break
+        last = rows[-1]["identity_key"]
+        out += [r for r in rows if r.get("review_state") or is_empty_content(r)]
+    return out[:limit]
+
+
 def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_USD, concurrency=1, heartbeat=None, llm_enabled=True, priority=None):
     """llm_enabled=False: never calls the LLM (no key needed); only the deterministic moves of rows that already carry a review_state are done."""
     stats = {"selected": 0, "judged": 0, "approved": 0, "candidate": 0, "rejected": 0, "failed": 0, "retry_later": 0,
@@ -853,14 +899,14 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
     order, extra = "p.identity_key", ""
     if priority is not None:
         order, extra = priority.order(client, "p.identity_key")
-    movable = ""
-    if apply and not llm_enabled:   # only rows that can move without the LLM, so a backlog of unjudged rows never hides them (#308)
-        movable = (" AND (COALESCE(c.review_state,'')<>'' OR (c.text_len < " + str(EMPTY_TEXT_LEN) + " AND TRIM(COALESCE(c.description,''))='' "
-                   "AND TRIM(COALESCE(c.description_ja,''))='' AND COALESCE(c.ext_refs,0)=0))")
-    rows = client.query(
-        f"SELECT {cols}{extra} FROM url_progress p JOIN url_candidates c ON c.identity_key=p.identity_key "
-        f"WHERE (p.state='fetched' OR (p.state='reviewing' AND p.updated_at < datetime('now','-{CLAIM_MINUTES} minutes') "
-        "AND (c.review_state IS NULL OR c.review_state='')))" + movable + " ORDER BY " + order + " LIMIT ?", [int(limit)])
+    base = (f"SELECT {cols}{{extra}} FROM url_progress p JOIN url_candidates c ON c.identity_key=p.identity_key "
+            f"WHERE (p.state='fetched' OR (p.state='reviewing' AND p.updated_at < datetime('now','-{CLAIM_MINUTES} minutes') "
+            "AND (c.review_state IS NULL OR c.review_state='')))")
+    if apply and not llm_enabled:
+        rows = movable_rows(client, base.format(extra=""), int(limit))
+        priority = None
+    else:
+        rows = client.query(base.format(extra=extra) + " ORDER BY " + order + " LIMIT ?", [int(limit)])
     if priority is not None:
         priority.report(rows, log, "judge")
     stats["selected"] = len(rows)

@@ -106,6 +106,74 @@ class Relax(unittest.TestCase):
         self.assertEqual(state(self.d1, 'tags.example.jp')[0], 'candidate')
         self.assertIn('progress_gate gate:quality_tags', ' '.join('\n'.join(self.out).split()))
 
+    def test_second_cycle_after_fetch_and_judge_requeues_nothing(self):
+        from enrich import fetch_stage as fs, judge_stage as js
+        from test_enrich_fetch_stage import ok, err
+        from test_enrich_quality_stages import ScriptedLLM
+        self.d1.db.execute("UPDATE url_candidates SET notes='old note' WHERE identity_key='insuf.example.jp/'")
+        self.assertEqual(self.run_tool('--apply'), 0)
+        self.assertEqual(state(self.d1, 'insuf.example.jp')[0], 'fetched')
+        self.assertEqual(self.d1.one("SELECT notes FROM url_candidates WHERE identity_key='insuf.example.jp/'")[0], 'old note')
+
+        def fetch(url):
+            if 'rob.' in url:
+                return err('robots_disallowed')        # still refused under the fixed parser
+            if 'thin.' in url:
+                return err('redirect_offsite')         # a redirect to a non-http scheme
+            return {**ok(), 'final_url': url}
+        mine = ('thin.example.jp', 'city.example.lg.jp', 'rob.example.jp', 'insuf.example.jp')
+        self.d1.db.execute("UPDATE url_progress SET state='published' WHERE state='discovered' AND identity_key NOT IN (?,?,?)",
+                           [k + '/' for k in mine[:3]])
+        fs.run(self.d1, limit=20, apply=True, log=lambda *_: None, fetch=fetch)
+        llm = ScriptedLLM({('describe', 'dj'): (None, None), ('describe', 'de'): (None, None)})   # the text supports no description
+        js.run(self.d1, limit=20, apply=True, log=lambda *_: None, llm=llm)
+        self.assertEqual(state(self.d1, 'rob.example.jp')[:3], ('blocked', state(self.d1, 'rob.example.jp')[1], 'robots'))
+        self.assertEqual(state(self.d1, 'thin.example.jp')[0], 'rejected')
+        for key in ('insuf.example.jp', 'city.example.lg.jp'):
+            self.assertEqual(state(self.d1, key)[0::3], ('candidate', 'pending'), key)
+        before = [tuple(state(self.d1, k)) for k in mine]
+        self.out.clear()
+        self.assertEqual(self.run_tool('--apply', '--limit', '1'), 0)
+        text = '\n'.join(self.out)
+        self.assertIn('keep      already_requeued', text)
+        self.assertIn('refetch=0', text)
+        self.assertIn('rejudge=0', text)
+        self.assertEqual([tuple(state(self.d1, k)) for k in mine], before)
+
+    def test_marks_hold_the_state_before_the_move(self):
+        import json
+        self.run_tool('--apply')
+        v = json.loads(self.d1.one("SELECT cursor_value FROM discovery_cursors WHERE source='relax' AND cursor_key='thin.example.jp/'")[0])
+        self.assertEqual((v['action'], v['reject_reason']), ('refetch', 'thin_content'))
+        self.assertIsNone(self.d1.one("SELECT 1 FROM discovery_cursors WHERE source='relax' AND cursor_key='pub.example.jp/'"))
+
+    def test_exclude_by_host_or_key(self):
+        self.assertEqual(self.run_tool('--apply', '--exclude', 'WWW.pub.example.jp,lost.example.jp/', '--exclude', 'thin.example.jp'), 0)
+        for key, want in (('pub.example.jp', 'candidate'), ('lost.example.jp', 'candidate'), ('thin.example.jp', 'rejected'),
+                          ('city.example.lg.jp', 'discovered')):
+            self.assertEqual(state(self.d1, key)[0], want, key)
+        self.assertIn('keep      excluded', '\n'.join(self.out))
+
+    def test_spam_like_names_and_refused_rows_are_not_requeued(self):
+        add_candidate(self.d1, 'shop-123456789.jp', state='rejected', review_state=None, spam_verdict=None, reject_reason='thin_content')
+        add_candidate(self.d1, 'a-b-c-d-e.jp', state='candidate', review_state='pending', review_reason='public_body')
+        add_candidate(self.d1, 'refused.example.jp', state='candidate', review_state='pending', review_reason='judge_refused',
+                      spam_verdict=None, description_ja=None, description_en=None)
+        self.assertEqual(self.run_tool('--apply'), 0)
+        for key, want in (('shop-123456789.jp', 'rejected'), ('a-b-c-d-e.jp', 'candidate'), ('refused.example.jp', 'candidate')):
+            self.assertEqual(state(self.d1, key)[0], want, key)
+        self.assertIn('keep      spam_like_name', '\n'.join(self.out))
+        self.assertIn('keep      judge_refused', '\n'.join(self.out))
+
+    def test_a_user_page_under_a_listed_host_is_not_settled_as_listed(self):
+        add_candidate(self.d1, 'isp.example.jp', state='approved')
+        ps.run(self.d1, limit=10, apply=True, log=lambda *_: None)
+        url = 'https://isp.example.jp/~taro/'
+        add_candidate(self.d1, 'isp.example.jp/~taro', state='candidate', review_state='pending', review_reason='public_body',
+                      frontier_key='isp.example.jp', host='isp.example.jp', url=url, final_url=url)
+        self.assertEqual(self.run_tool('--apply', '--no-llm'), 0)
+        self.assertEqual(state(self.d1, 'isp.example.jp/~taro')[0], 'approved')
+
     def test_duplicate_of_listed_site_is_not_refetched(self):
         add_candidate(self.d1, 'dup.example.jp', state='approved')
         ps.run(self.d1, limit=10, apply=True, log=lambda *_: None)

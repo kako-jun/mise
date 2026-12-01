@@ -51,12 +51,40 @@ def check_public_host(host):
     return ips
 
 
+_NETLOC = re.compile(r'(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(:[0-9]*)?')
+IDNA_DEVIATIONS = ('ß', 'ς', '‌', '‍')   # IDNA2003 と UTS46 で別のドメインになる文字
+
+
+def ascii_url(url):
+    """ホストを ASCII にそろえた URL。検査(getaddrinfo)と接続(curl)が同じ文字列を解釈するようにする。非 ASCII のホストは punycode に
+    変換し、解釈が分かれる形(userinfo・%・バックスラッシュ・IDNA の版で変わる文字・変換できないもの)は bad_url で拒否する。"""
+    parts = urllib.parse.urlsplit(url)
+    netloc = parts.netloc
+    if not netloc.isascii():
+        try:
+            host, port = parts.hostname or '', parts.port
+            if '@' in netloc or any(c in host for c in IDNA_DEVIATIONS):
+                raise ValueError('ambiguous host')
+            netloc = host.encode('idna').decode('ascii') + (f':{port}' if port is not None else '')
+        except (ValueError, UnicodeError):
+            raise FetchError('bad_url', url)
+    if not _NETLOC.fullmatch(netloc):
+        raise FetchError('bad_url', url)
+    return url if netloc == parts.netloc else urllib.parse.urlunsplit(parts._replace(netloc=netloc))
+
+
+def path_with_query(parts):
+    """robots.txt の照合に渡す形(パス + クエリ)。"""
+    return (parts.path or '/') + (f'?{parts.query}' if parts.query else '')
+
+
 def _uses_proxy(scheme):
     return bool(os.environ.get(f'{scheme}_proxy') or os.environ.get(f'{scheme.upper()}_PROXY'))
 
 
 def http_get(url, max_body=MAX_BODY, extra_headers=None):
     """1リクエスト。リダイレクトは追わない。extra_headers は条件付き GET 用の追加ヘッダ(dict)。戻り: (status, headers(dict, 小文字キー), body bytes)。"""
+    url = ascii_url(url)
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ('http', 'https') or not parts.hostname:
         raise FetchError('bad_url', url)
@@ -146,7 +174,7 @@ class RobotsCache:
             self.sleep(host)
             status, headers, body = http_get(url, MAX_ROBOTS)
             if 300 <= status < 400 and headers.get('location'):
-                nxt = urllib.parse.urljoin(url, headers['location'])
+                nxt = ascii_url(urllib.parse.urljoin(url, headers['location']))
                 nh = urllib.parse.urlsplit(nxt).hostname or ''
                 if not same_site(nh, host) and not self.follow_offsite:
                     self.detail[origin] = 'redirect_offsite'
@@ -272,6 +300,11 @@ def _follow(out, url, robots, delay, follow_offsite=False):
             parts = urllib.parse.urlsplit(nxt)
             if parts.scheme not in ('http', 'https'):
                 out['error'] = 'redirect_offsite'; out['redirect_to'] = nxt; return out
+            try:
+                nxt = ascii_url(nxt)   # 以後の検査・判定・final_url は ASCII のホストで扱う
+            except FetchError as e:
+                out['error'] = e.code; out['error_detail'] = e.detail; return out
+            parts = urllib.parse.urlsplit(nxt)
             if not same_site(parts.hostname or '', first_host):
                 if not follow_offsite:
                     out['error'] = 'redirect_offsite'; out['redirect_to'] = nxt; return out
@@ -279,7 +312,7 @@ def _follow(out, url, robots, delay, follow_offsite=False):
                 first_host = parts.hostname
             origin = f'{parts.scheme}://{parts.netloc}'
             try:
-                st, ok, delay = robots.check(origin, parts.path or '/')
+                st, ok, delay = robots.check(origin, path_with_query(parts))
             except FetchError as e:
                 out['error'] = e.code; return out
             if not ok:

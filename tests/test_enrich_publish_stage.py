@@ -128,6 +128,56 @@ class Publish(unittest.TestCase):
         self.assertEqual((s[0], s[1]), ('Hand name', '手書き'))
         self.assertEqual(self.d1.one("SELECT state FROM url_progress WHERE identity_key='alpha.example.jp/'")[0], 'published')
 
+    # ---- #306: the same site under a top-equivalent path / another page of the same host
+    def listed(self, url, sid='manual-1'):
+        self.d1.db.execute("INSERT INTO sites(id,url,name,description_ja,description_en) VALUES(?,?,'n','説明','d')", (sid, url))
+        self.d1.db.execute("INSERT INTO site_categories VALUES(?,'arts')", (sid,))
+
+    def test_redirect_to_a_top_equivalent_page_of_a_listed_site_is_a_duplicate(self):
+        self.listed('https://x.example.jp/')
+        for i, path in enumerate(('ja/', 'index.html', 'ja/index.php', '?locale=ja')):
+            add_candidate(self.d1, f'old{i}.example.jp', final_url='https://www.x.example.jp/' + path)
+        res = self.run_stage()
+        self.assertEqual((res['already_listed'], res['published']), (4, 0))
+        self.assertEqual(self.d1.one('SELECT COUNT(*) FROM sites')[0], self.base_sites + 1)
+        self.assertEqual(self.d1.one("SELECT COUNT(*) FROM url_progress WHERE state='published' AND identity_key LIKE 'old%'")[0], 4)
+
+    def test_listed_top_equivalent_spelling_makes_the_root_a_duplicate(self):
+        self.listed('https://x.example.jp/index.html')
+        self.listed('https://y.example.jp/?locale=ja', 'manual-2')
+        add_candidate(self.d1, 'x.example.jp')
+        add_candidate(self.d1, 'y.example.jp')
+        self.assertEqual(self.run_stage()['already_listed'], 2)
+
+    def test_other_paths_and_queries_are_not_the_top(self):
+        for u in ('https://h.jp/~user/', 'https://h.jp/shop/', 'https://h.jp/index.php?user=3', 'https://h.jp/?id=2'):
+            self.assertFalse(ps.is_top_url(u), u)
+        self.assertEqual(ps.top_key('https://www.h.jp/~user/index.html'), 'h.jp/~user')
+
+    def page(self, name='~taro'):
+        url = f'https://isp.example.jp/{name}/'
+        add_candidate(self.d1, f'isp.example.jp/{name}', frontier_key='isp.example.jp', host='isp.example.jp', url=url, final_url=url,
+                      title=f'Page {name}')
+
+    def test_a_user_page_is_not_the_listed_host(self):
+        self.listed('https://isp.example.jp/', ps.site_id('isp.example.jp'))
+        self.page('~taro')
+        self.page('~hanako')
+        res = self.run_stage()
+        self.assertEqual((res['published'], res['already_listed']), (2, 0), self.logs)
+
+    def test_a_listed_user_page_does_not_hide_the_host_even_under_the_old_id(self):
+        self.listed('https://isp.example.jp/~old/', ps.site_id('isp.example.jp'))   # listed under the host-only id before this change
+        add_candidate(self.d1, 'isp.example.jp')
+        res = self.run_stage()
+        self.assertEqual((res['published'], res['already_listed']), (1, 0), self.logs)
+        self.assertEqual(self.d1.one('SELECT COUNT(*) FROM sites')[0], self.base_sites + 2)
+
+    def test_removal_request_for_the_host_still_covers_its_pages(self):
+        self.d1.db.execute("INSERT INTO requests(type,status,url,host,normalized_key) VALUES('remove','approved','https://isp.example.jp/','isp.example.jp','isp.example.jp')")
+        self.page()
+        self.assertEqual(self.run_stage()['published'], 0)
+
     def test_gate_failures_go_to_candidate_with_reason(self):
         add_candidate(self.d1, 'nocat.example.jp', categories=json.dumps(['no-such-cat']))
         add_candidate(self.d1, 'nodesc.example.jp', description_en='')

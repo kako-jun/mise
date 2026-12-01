@@ -468,6 +468,14 @@ class Guards(Runner):
         s = js.run(self.d1, limit=2, apply=True, log=lambda *_: None, llm_enabled=False)
         self.assertEqual(s['moved_without_llm'], 1)
 
+    def test_short_titled_rows_do_not_occupy_the_llm_free_limit(self):
+        for i in range(5):   # look empty to SQL (short, no description) but have a real title: they need the LLM
+            add_candidate(self.d1, f'a{i}.example.jp', state='fetched', review_state='', title='山田の工房', text_len=10, description=None,
+                          description_ja=None, ext_refs=0)
+        add_candidate(self.d1, 'z.example.jp', state='fetched', review_state='', title='', text_len=10, description=None, description_ja=None, ext_refs=0)
+        s = js.run(self.d1, limit=2, apply=True, log=lambda *_: None, llm_enabled=False)
+        self.assertEqual((s['selected'], s['empty_rejected']), (1, 1))
+
     def test_limit_zero_is_an_error(self):
         for a in (['--limit', '0'], ['--judge-limit', '0']):
             with self.assertRaises(SystemExit):

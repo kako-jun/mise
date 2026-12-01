@@ -4,7 +4,11 @@
   uv run python3 scripts/relax_requeue.py                     # 既定 dry-run: 何も書かない。理由別の件数・例・LLM 費用の見積り
   uv run python3 scripts/relax_requeue.py --apply [--limit N]  # 書く(リース・bookmark・小さいバッチ・読み戻し照合)
 
-ローカルに状態を持たない(ファイルを作らない)。対象は毎回 D1 から導き直すので、やり直しても同じ結果になる(冪等)。
+ローカルに状態を持たない(ファイルを作らない)。対象は毎回 D1 から導き直す。LLM 費用や取得の枠を使う戻し(refetch / rejudge / requalify)は
+1 行につき 1 回だけ: 動かした行は discovery_cursors(source='relax')に印(動かす前の review_reason / reject_reason / notes)を同じバッチで
+残し、取得や判定を挟んで同じ形に戻ってきても選ばない(already_requeued。何度実行しても再課金せず、--limit の枠も使わない)。
+LLM が答えられなかった行(judge_refused)と、量産ドメインの形(spam_like_name。#306 で掲載しない側)も戻さない。
+`--exclude ホスト名か identity_key`(繰り返し・カンマ区切り可)で指定した行は、どの種類でも動かさない。
 行の移し先(url_progress と url_candidates の両方を 1 つのバッチ = 1 トランザクションでそろえる):
 
   refetch   取得段の却下のうち #306 で理由にしなくなったもの(thin_content / not_japanese / no_title / ad_heavy / government /
@@ -39,6 +43,7 @@ LLM が使えない間(#308): `--no-llm` は LLM 無しで終わる approve / pr
 import argparse
 import collections
 import datetime
+import json
 import os
 import sys
 import urllib.parse
@@ -48,6 +53,7 @@ sys.path.insert(0, HERE)
 for _sub in ("enrich", "llm", "requests", "pipeline"):
     sys.path.insert(0, os.path.join(HERE, _sub))
 import approve_policy  # noqa: E402
+import hostnames  # noqa: E402
 import import_requests  # noqa: E402
 from progress_identity import progress_identity_key  # noqa: E402
 from enrich import publish_stage  # noqa: E402
@@ -57,7 +63,7 @@ ROBOTS_REASONS = ("robots", "robots_disallowed")
 REJUDGE_HOLDS = ("not_pass", "no_description", "no_valid_category")   # policy holds that a new judgement can resolve (not suspect_spam/parking)
 REJUDGE_GATES = ("gate:no_description", "gate:no_valid_category", "gate:bad_categories_json", "gate:bad_tags_json")
 PAGE = 300            # rows per read
-ROWS_PER_BATCH = 10   # rows per client.batch (<= 2 statements per row)
+ROWS_PER_BATCH = 10   # rows per client.batch (<= 3 statements per row)
 MAX_PARAMS = 100
 DEFAULT_LIMIT = 500
 MAX_LIMIT = 2000
@@ -65,6 +71,8 @@ LEASE_KEY = "enrich"  # the runner's lease: never write while the enrichment run
 LEASE_TTL = 1800
 APPROVE_REASON = "relaxed:approve"
 LISTED_REASON = "relaxed:already_listed"
+MARK_SOURCE = "relax"   # discovery_cursors.source of the one-time marks
+ONCE_KINDS = ("refetch", "rejudge", "requalify")   # these spend a fetch slot and / or LLM money: once per row
 NO_LLM_KINDS = ("approve", "progress", "listed")
 # LLM cost per row measured on production in 2026-11 (llm_ledger: describe 6,590 rows US$44.41 / triage 10,393 rows US$1.78 /
 # deliberation 3 cats ~1,520 rows US$3.97). Used only for the dry-run estimate.
@@ -84,14 +92,10 @@ def chunks(xs, n):
 
 
 # ------------------------------------------------------------------ in-memory indexes (read once)
-def strip_query(u):
-    return u.split("?", 1)[0]
-
-
 class Listed:
-    """Normalized URLs / progress keys of every listed site (publish_stage.norm_url, with and without the query string)."""
+    """Normalized URLs / top keys / progress keys of every listed site: the same "same site" rules as the publish stage."""
     def __init__(self, client, page=2000):
-        self.norm, self.pkeys = set(), set()
+        self.norm, self.tops, self.pkeys = set(), set(), set()
         last = ""
         while True:
             rows = client.query("SELECT id, url, progress_key FROM sites WHERE id > ? ORDER BY id LIMIT ?", [last, page])
@@ -100,24 +104,58 @@ class Listed:
             last = rows[-1]["id"]
             for r in rows:
                 if r.get("url"):
-                    n = publish_stage.norm_url(r["url"])
-                    self.norm.add(n)
-                    self.norm.add(strip_query(n).rstrip("/"))
+                    self.norm.add(publish_stage.norm_url(r["url"]))
+                    self.tops.add(publish_stage.top_key(r["url"]))
                 if r.get("progress_key"):
                     self.pkeys.add(r["progress_key"])
         self.count = len(self.pkeys)
 
     def has(self, row):
-        urls = [u for u in (row.get("final_url"), row.get("url")) if u] + (["https://" + row["frontier_key"]] if row.get("frontier_key") else [])
-        for u in urls:
-            if set(publish_stage.url_keys([u])) & self.norm:
-                return True
+        _key, cands, tops = publish_stage.dup_identity(row)
+        if self.tops.intersection(tops):
+            return True
+        for u in cands:
             try:
-                if progress_identity_key(u) in self.pkeys:
+                if set(publish_stage.url_keys([u])) & self.norm or progress_identity_key(u) in self.pkeys:
                     return True
             except ValueError:
                 pass
         return False
+
+
+def hosts_of(row):
+    out = set()
+    for u in (row.get("url"), row.get("final_url")):
+        try:
+            h = (urllib.parse.urlsplit(u or "").hostname or "").rstrip(".").lower()
+        except ValueError:
+            continue
+        if h:
+            out.add(h)
+    return out
+
+
+def spam_like(row):
+    return any(hostnames.prefilter(h, jp_only=False) == "spam_like_name" for h in hosts_of(row))
+
+
+def excluded(row, exclude):
+    """exclude: lower-case host names (www ignored) or identity keys (trailing slash ignored)."""
+    if not exclude:
+        return False
+    names = {hostnames.host_key(h) for h in hosts_of(row)} | {(row.get("identity_key") or "").rstrip("/").lower()}
+    return bool(names & {hostnames.host_key(x.strip().lower().rstrip("/")) for x in exclude})
+
+
+def load_marks(client, page=2000):
+    out, last = set(), ""
+    while True:
+        rows = client.query("SELECT cursor_key FROM discovery_cursors WHERE source=? AND cursor_key > ? ORDER BY cursor_key LIMIT ?",
+                            [MARK_SOURCE, last, page])
+        if not rows:
+            return out
+        last = rows[-1]["cursor_key"]
+        out.update(r["cursor_key"] for r in rows)
 
 
 class Guards:
@@ -159,6 +197,8 @@ def classify_pending(row):
     why = row.get("review_reason") or ""
     if why.startswith("human:"):
         return None, "human"
+    if why == "judge_refused":
+        return None, "judge_refused"      # the model would not answer: asking again only pays again
     if why.startswith("quality:"):
         return None, "quality_hold"
     c = deliberation_concern(row)
@@ -190,8 +230,19 @@ def classify_pending(row):
     return None, reason
 
 
-def classify(row, listed, guards):
+def classify(row, listed, guards, marks=frozenset(), exclude=()):
     """-> (action | None, reason). row: url_progress (p_state, p_updated) joined to url_candidates (c.*) and deliberations (d_*)."""
+    if excluded(row, exclude):
+        return None, "excluded"
+    action, reason = classify_row(row, listed, guards)
+    if action and action != "listed" and spam_like(row):
+        return None, "spam_like_name"
+    if action in ONCE_KINDS and row["identity_key"] in marks:
+        return None, "already_requeued"
+    return action, reason
+
+
+def classify_row(row, listed, guards):
     ps = row["p_state"]
     if guards.stops(row):
         return None, "blocked_or_removed"
@@ -228,9 +279,10 @@ SELECT = ("SELECT p.identity_key AS identity_key, p.state AS p_state, p.updated_
           "ORDER BY p.identity_key LIMIT ?")
 
 
-def scan(client, listed, guards, page=PAGE):
+def scan(client, listed, guards, page=PAGE, exclude=()):
     """-> (plan [(action, reason, row)], Counter((action|'keep', reason)))."""
     plan, counts, last = [], collections.Counter(), ""
+    marks = load_marks(client)
     while True:
         rows = client.query(SELECT, [last, *REFETCH_REASONS, *ROBOTS_REASONS, int(page)])
         if not rows:
@@ -239,7 +291,7 @@ def scan(client, listed, guards, page=PAGE):
         for r in rows:
             r = dict(r)
             r["key"] = r["identity_key"]
-            action, reason = classify(r, listed, guards)
+            action, reason = classify(r, listed, guards, marks, exclude)
             if action == "requalify":
                 r["_gate"] = reason
             counts[(action or "keep", reason)] += 1
@@ -249,8 +301,26 @@ def scan(client, listed, guards, page=PAGE):
 
 
 # ------------------------------------------------------------------ writes (one batch = one transaction per few rows)
+def mark_statement(action, row, stamp):
+    """Written in the same batch, only when the move above took effect."""
+    k = row["identity_key"]
+    value = json.dumps({"action": action, "at": stamp, "review_reason": row.get("review_reason"),
+                        "reject_reason": row.get("reject_reason"), "notes": (row.get("notes") or "")[:1000]}, ensure_ascii=False)
+    cond, extra = {"refetch": ("p.state='discovered' AND c.state='discovered' AND c.reject_reason IS NULL", []),
+                   "rejudge": ("p.state='fetched' AND c.review_state IS NULL", []),
+                   "requalify": ("p.state='candidate' AND c.review_reason=?", [row.get("_gate")])}[action]
+    return ("INSERT OR IGNORE INTO discovery_cursors (source,cursor_key,cursor_value,updated_at) SELECT ?,?,?,datetime('now') "
+            "WHERE EXISTS (SELECT 1 FROM url_progress p JOIN url_candidates c ON c.identity_key=p.identity_key "
+            f"WHERE p.identity_key=? AND {cond})", [MARK_SOURCE, k, value, k] + extra)
+
+
 def statements(action, row, stamp):
     """-> [(sql, params)] that move one row; every statement is guarded by the state that was read (compare-and-set)."""
+    out = move_statements(action, row, stamp)
+    return out + [mark_statement(action, row, stamp)] if action in ONCE_KINDS else out
+
+
+def move_statements(action, row, stamp):
     k = row["identity_key"]
     if action == "refetch":
         return [("UPDATE url_candidates SET state='discovered', reject_reason=NULL, next_fetch_at=NULL, fetch_attempts=0, last_error=NULL, "
@@ -266,7 +336,7 @@ def statements(action, row, stamp):
                 ("UPDATE url_progress SET state='approved', updated_at=datetime('now') WHERE identity_key=? AND state='candidate' AND EXISTS "
                  "(SELECT 1 FROM url_candidates WHERE identity_key=? AND review_state='approved' AND review_reason=?)", [k, k, APPROVE_REASON])]
     if action == "rejudge":
-        return [("UPDATE url_candidates SET review_state=NULL, review_reason=NULL, reviewed_at=NULL, notes=NULL, updated_at=datetime('now') "
+        return [("UPDATE url_candidates SET review_state=NULL, review_reason=NULL, reviewed_at=NULL, updated_at=datetime('now') "
                  "WHERE identity_key=? AND review_state='pending' AND COALESCE(review_reason,'')=? AND COALESCE(spam_verdict,'')=? AND " + running,
                  [k, row.get("review_reason") or "", row.get("spam_verdict") or "", k]),
                 ("UPDATE url_progress SET state='fetched', updated_at=datetime('now') WHERE identity_key=? AND state='candidate' AND EXISTS "
@@ -383,6 +453,8 @@ def main(argv=None, *, client=None, lease=None, out=print, bookmark=None):
     ap.add_argument("--kinds", default=",".join(EXPECT), help="動かす種類(カンマ区切り)")
     ap.add_argument("--no-llm", action="store_true", help="LLM 無しで終わる行だけ(approve,progress,listed)。LLM が使えない間の既定の使い方(#308)")
     ap.add_argument("--allow-no-bookmark", action="store_true", help="Time Travel の bookmark が取れなくても書く")
+    ap.add_argument("--exclude", action="append", default=[], metavar="HOST|IDENTITY_KEY",
+                    help="動かさない行(ホスト名か identity_key。繰り返し・カンマ区切り可)")
     ap.add_argument("--examples", type=int, default=3)
     a = ap.parse_args(argv)
     kinds = {k.strip() for k in a.kinds.split(",") if k.strip()}
@@ -402,7 +474,8 @@ def main(argv=None, *, client=None, lease=None, out=print, bookmark=None):
         return 2
     try:
         listed, guards = Listed(client), Guards(client)
-        plan, counts = scan(client, listed, guards)
+        exclude = [x for v in a.exclude for x in v.split(",") if x.strip()]
+        plan, counts = scan(client, listed, guards, exclude=exclude)
         est = estimate(counts, plan, meeting_v2_count(client))
         try:
             month = eo.month_spent(client)

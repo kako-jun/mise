@@ -329,25 +329,25 @@ class DescribeAfterApprove(unittest.TestCase):
         self.assertEqual(row(self.d1, 'z-next.example.jp')['state'], 'candidate')          # not voted: the run stopped
         self.assertNotIn(('describe', 'https://z-next.example.jp/'), [(c['kind'], c['url']) for c in self.llm.calls])
 
-    def test_budget_cap_stops_describe(self):
+    def test_near_the_cap_no_votes_are_paid_without_room_for_the_describe(self):
         add(self.d1, 'nodesc.example.jp', review_reason='no_description', text_len=500, **NODESC)
-        # the cats fit (3 small reservations), the describe reservation (much bigger) does not
-        cap = None
-        for cap_try in (0.02, 0.05, 0.1, 0.2, 0.4, 0.8):
+        outcomes = set()
+        for cap in (0.005, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 5.0):
             self.d1.db.execute('DELETE FROM llm_ledger')
             self.d1.db.execute('DELETE FROM deliberations')
             self.d1.db.execute("UPDATE url_progress SET state='candidate'")
-            self.d1.db.execute("UPDATE url_candidates SET review_state='pending', review_reason='no_description'")
+            self.d1.db.execute("UPDATE url_candidates SET review_state='pending', review_reason='no_description', description_ja=NULL, description_en=NULL")
             llm = FakeLLM()
-            s = self.go(llm=llm, budget_month=cap_try)
-            if s['budget_stopped'] and 'describe' not in llm.kinds() and all(llm.kinds().count(c) == 1 for c in ('shiro', 'kuro', 'yomogi')):
-                cap = cap_try
-                break
-        self.assertIsNotNone(cap, 'no cap value lets the cats in but not the describe')
-        self.assertEqual(row(self.d1, 'nodesc.example.jp')['state'], 'candidate')
-        # #308: the LLM being unavailable is not the row's result: the claim is given back and the row is voted again later
-        self.assertEqual(self.d1.db.execute('SELECT COUNT(*) FROM deliberations').fetchone()[0], 0)
-        self.assertEqual(row(self.d1, 'nodesc.example.jp')['review_reason'], 'no_description')
+            s = self.go(llm=llm, budget_month=cap)
+            if s['budget_stopped']:
+                outcomes.add('stopped')
+                self.assertEqual(llm.kinds(), [], cap)                         # nothing paid and thrown away
+                self.assertEqual(self.d1.db.execute('SELECT COUNT(*) FROM deliberations').fetchone()[0], 0)
+                self.assertEqual(row(self.d1, 'nodesc.example.jp')['review_reason'], 'no_description')
+            else:
+                outcomes.add('done')
+                self.assertIn('describe', llm.kinds(), cap)
+        self.assertEqual(outcomes, {'stopped', 'done'})
 
     def test_verdict_gate_and_non_approve_rows_stay_in_meeting_without_describe(self):
         add(self.d1, 'deferred.example.jp', review_reason='not_pass', spam_verdict='deferred', text_len=500, **NODESC)
