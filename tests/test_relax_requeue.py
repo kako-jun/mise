@@ -174,6 +174,14 @@ class Relax(unittest.TestCase):
         self.assertEqual(self.run_tool('--apply', '--no-llm'), 0)
         self.assertEqual(state(self.d1, 'isp.example.jp/~taro')[0], 'approved')
 
+    def test_the_site_id_rule_is_the_same_as_the_publish_stage(self):
+        for key, listed_url in (('sonpo.example.jp', 'https://www.sonpo.example.jp/sonpo'), ('isp2.example.jp', 'https://isp2.example.jp/~old/')):
+            self.d1.db.execute("INSERT INTO sites(id,url,name,description_ja) VALUES(?,?,'n','説明')", (ps.site_id(key), listed_url))
+            add_candidate(self.d1, key, state='rejected', review_state=None, spam_verdict=None, reject_reason='thin_content')
+        self.assertEqual(self.run_tool('--apply'), 0)
+        self.assertEqual(state(self.d1, 'sonpo.example.jp')[0], 'rejected')     # the same site: a duplicate
+        self.assertEqual(state(self.d1, 'isp2.example.jp')[0], 'discovered')    # the listed one is a personal page
+
     def test_duplicate_of_listed_site_is_not_refetched(self):
         add_candidate(self.d1, 'dup.example.jp', state='approved')
         ps.run(self.d1, limit=10, apply=True, log=lambda *_: None)

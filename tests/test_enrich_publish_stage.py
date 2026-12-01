@@ -173,6 +173,37 @@ class Publish(unittest.TestCase):
         self.assertEqual((res['published'], res['already_listed']), (1, 0), self.logs)
         self.assertEqual(self.d1.one('SELECT COUNT(*) FROM sites')[0], self.base_sites + 2)
 
+    def test_a_site_listed_under_the_host_id_at_a_path_is_still_that_site(self):
+        for n, path in enumerate(('sonpo', 'wp/', 'shop/c/ca106')):
+            key = f's{n}.example.jp'
+            self.listed(f'https://www.{key}/{path}', ps.site_id(key))
+            add_candidate(self.d1, key)
+        res = self.run_stage()
+        self.assertEqual((res['already_listed'], res['published']), (3, 0), self.logs)
+        self.assertEqual(self.d1.one('SELECT COUNT(*) FROM sites')[0], self.base_sites + 3)
+
+    def test_a_listed_personal_page_under_the_host_id_leaves_the_host_publishable(self):
+        for n, url in enumerate(('https://p0.example.jp/~taro/', 'https://p1.example.jp/%7Etaro/index.html', 'https://ameblo.jp/taro/')):
+            key = url.split('/')[2]
+            self.listed(url, ps.site_id(key))
+            add_candidate(self.d1, key)
+        res = self.run_stage()
+        self.assertEqual((res['published'], res['already_listed']), (3, 0), self.logs)
+
+    def test_a_path_named_after_the_host_is_the_top_but_another_agency_is_not(self):
+        # seeded by the real migrations: the public-bodies pipeline listed it under a pb- id, not under the host id
+        self.assertTrue(self.d1.one("SELECT id FROM sites WHERE url='https://www.jma.go.jp/jma/'")[0].startswith('pb-'))
+        self.listed('https://www.ministry.go.jp/isa/', 'pb-nat-test2')
+        add_candidate(self.d1, 'www.jma.go.jp', frontier_key='jma.go.jp')
+        add_candidate(self.d1, 'www.ministry.go.jp', frontier_key='ministry.go.jp')
+        res = self.run_stage()
+        self.assertEqual((res['already_listed'], res['published']), (1, 1), self.logs)
+        self.assertIsNone(self.d1.one("SELECT 1 FROM sites WHERE url='https://www.jma.go.jp/'"))
+        self.assertEqual(ps.top_key('https://www.jma.go.jp/jma/index.html'), 'jma.go.jp')
+        self.assertEqual(ps.top_key('https://ameblo.jp/ameblo/'), 'ameblo.jp/ameblo')   # a shared service: a user's name
+        self.assertEqual(ps.top_key('https://x.co.jp/co/'), 'x.co.jp/co')
+        self.assertFalse(ps.personal_page('https://taro.blogspot.com/p/index.html'))   # inside the user's own sub-domain
+
     def test_removal_request_for_the_host_still_covers_its_pages(self):
         self.d1.db.execute("INSERT INTO requests(type,status,url,host,normalized_key) VALUES('remove','approved','https://isp.example.jp/','isp.example.jp','isp.example.jp')")
         self.page()

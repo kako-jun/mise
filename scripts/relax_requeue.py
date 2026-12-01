@@ -96,7 +96,7 @@ def chunks(xs, n):
 class Listed:
     """Normalized URLs / top keys / progress keys of every listed site: the same "same site" rules as the publish stage."""
     def __init__(self, client, page=2000):
-        self.norm, self.tops, self.pkeys = set(), set(), set()
+        self.norm, self.tops, self.pkeys, self.urls = set(), set(), set(), {}   # urls: site id -> url
         last = ""
         while True:
             rows = client.query("SELECT id, url, progress_key FROM sites WHERE id > ? ORDER BY id LIMIT ?", [last, page])
@@ -104,6 +104,7 @@ class Listed:
                 break
             last = rows[-1]["id"]
             for r in rows:
+                self.urls[r["id"]] = r.get("url") or ""
                 if r.get("url"):
                     self.norm.add(publish_stage.norm_url(r["url"]))
                     self.tops.add(publish_stage.top_key(r["url"]))
@@ -112,8 +113,11 @@ class Listed:
         self.count = len(self.pkeys)
 
     def has(self, row):
-        _key, cands, tops = publish_stage.dup_identity(row)
+        key, cands, tops = publish_stage.dup_identity(row)
         if self.tops.intersection(tops):
+            return True
+        held = self.urls.get(publish_stage.site_id(key))
+        if held is not None and not publish_stage.held_by_another_page(tops, held):
             return True
         for u in cands:
             try:

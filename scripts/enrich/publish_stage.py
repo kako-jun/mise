@@ -26,13 +26,14 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-for _p in ("scripts/requests", "scripts/llm"):
+for _p in ("scripts/requests", "scripts/llm", "scripts/pipeline"):
     sys.path.insert(0, os.path.join(ROOT, _p))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from progress_identity import progress_identity_key  # noqa: E402
 import import_requests  # noqa: E402  (key_of / match_path / block_candidates: the same keys as the intake)
 import judge  # noqa: E402  (category tree, old->new ids, canonical form)
 sys.path.insert(0, HERE)
+import hostnames  # noqa: E402  (shared-service lists)
 import quality  # noqa: E402  (name / description / tags / categories rules; the same functions the judge uses)
 
 MAX_PARAMS = 100
@@ -63,11 +64,15 @@ TOP_SEGMENTS = frozenset(("ja", "jp", "en", "ja-jp", "ja_jp", "en-us", "en_us", 
                           "index.html", "index.htm", "index.shtml", "index.php", "index.cgi", "index.asp", "index.aspx",
                           "default.htm", "default.html", "default.asp", "default.aspx", "home", "home.html", "top", "top.html"))
 LANG_QUERY = re.compile(r"(lang|locale|hl)=[a-z_-]{2,10}")
+SUFFIX_LABELS = frozenset(("jp", "co", "or", "ne", "go", "lg", "ac", "ed", "ad", "gr", "com", "net", "org"))
+# hosts whose own paths are other people's pages (the service apex itself; a user's own sub-domain is that user's site)
+SHARED_HOSTS = frozenset(hostnames.blocklist("platforms.txt")[""]) | frozenset(hostnames.blocklist("platform_pages.txt")["host"]) | {"sites.google.com"}
 
 
 def top_key(url):
     """norm_url without a language-only query and without up to 2 trailing top-equivalent segments: x.jp/ja/, x.jp/index.html and
-    x.jp/?locale=ja are x.jp. Any other query or path is kept (host/~user/ is never the host)."""
+    x.jp/?locale=ja are x.jp. So is a single segment that repeats the host's own name or is "www" (jma.go.jp/jma/ is jma.go.jp, while
+    moj.go.jp/isa/ stays another page). Any other query or path is kept (host/~user/ is never the host)."""
     n, _, query = norm_url(url.split("#", 1)[0]).partition("?")
     n = n.rstrip("/")
     if query and not LANG_QUERY.fullmatch(query):
@@ -77,11 +82,31 @@ def top_key(url):
         if not sep or last not in TOP_SEGMENTS:
             break
         n = head.rstrip("/")
+    host, sep, rest = n.partition("/")
+    if sep and rest not in SUFFIX_LABELS and host not in SHARED_HOSTS and (rest == "www" or rest in host.split(".")):
+        return host
     return n
 
 
 def is_top_url(url):
     return not re.search(r"[/?]", top_key(url))
+
+
+def personal_page(url):
+    """The shape of one person's page on a host that is not theirs: /~user/, or a path on a shared service's own host."""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    host = host[4:] if host.startswith("www.") else host
+    segments = [s for s in urllib.parse.urlsplit(url).path.lower().replace("%7e", "~").split("/") if s]
+    return any(s.startswith("~") for s in segments) or (host in SHARED_HOSTS and bool(segments) and not is_top_url(url))
+
+
+def held_by_another_page(tops, held_url):
+    """A listed row holds this site id. It is the same site (as before) unless the candidate is a top page and the listed URL is a
+    personal page: such a page was listed under the host-only id, and it is not the host."""
+    return bool(tops) and personal_page(held_url)
 
 
 def dup_identity(row):
@@ -327,7 +352,7 @@ def existing_site(client, p):
                 return r["id"]
     held = client.query("SELECT id,url FROM sites WHERE id=?", [p["id"]])
     if held:
-        if p["tops"] and not is_top_url(held[0]["url"]):
+        if held_by_another_page(p["tops"], held[0]["url"]):
             p["id"] = site_id(p["identity_key"] + " " + p["pkey"])   # a host/~user/ page listed under the host-only id: not this site
             return existing_site(client, dict(p, tops=[]))
         return held[0]["id"]

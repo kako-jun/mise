@@ -100,8 +100,8 @@ DELETE FROM deliberations WHERE identity_key=? AND status='meeting';
 1 バッチの中身:
 
 1. `sites` を INSERT（既掲載 URL（正規化 URL と `progress_key` の両方）・拒否ホスト・拒否済み申請・同じ id がある場合は入れない。`ON CONFLICT DO NOTHING`）
-   - **同じサイトの判定**（`dup_identity` / `existing_site`。戻しツールも同じ関数）: 正規化 URL と `progress_key` の一致に加え、**トップ相当のページ**はサイトそのものとみなす（`top_key`: 末尾の最大 2 節の言語パス `/ja/`・`/en/` 等や `index.html`・`index.php`・`default.aspx`・`home`・`top`、言語指定だけのクエリ `?locale=` `?lang=` `?hl=` を落とす）。それ以外のパスとクエリは別のページ。
-   - 行の `frontier_key` はホストだけなので、元の URL がトップ相当でない行（`host/~user/` 等）は、`https://host` を同じサイトの候補にせず、site id も `identity_key`（パス込み）から作る。以前の規則でホストの id を持って掲載されたパス型ページがあっても、ホストのトップは別の id で掲載する。
+   - **同じサイトの判定**（`dup_identity` / `existing_site`。戻しツールも同じ関数）: 正規化 URL と `progress_key` の一致に加え、**トップ相当のページ**はサイトそのものとみなす（`top_key`: 末尾の最大 2 節の言語パス `/ja/`・`/en/` 等や `index.html`・`index.php`・`default.aspx`・`home`・`top`、言語指定だけのクエリ `?locale=` `?lang=` `?hl=` を落とす。パスが 1 節で、ホスト自身のラベルか `www` と同じもの（`jma.go.jp/jma/`）もトップとみなす。`moj.go.jp/isa/` のような別の名前は別のページ。共有サービス本体のホストと `co`・`jp` などの接尾ラベルには適用しない）。それ以外のパスとクエリは別のページ。
+   - 行の `frontier_key` はホストだけなので、元の URL がトップ相当でない行（`host/~user/` 等）は、`https://host` を同じサイトの候補にせず、site id も `identity_key`（パス込み）から作る。同じ id を持つ掲載行は、掲載 URL がパス付き（`/sonpo`・`/wp/` など）でも同じサイトとして重複にする。例外は、候補がトップで掲載 URL が**個人ページの形**（`personal_page`: `/~user/`、または共有サービス本体のホスト直下のパス。ユーザー専用サブドメインの配下は含まない）のときだけで、ホストのトップを別の id で掲載する。
    - 取り下げ・拒否済み申請の照合は、従来どおり `frontier_key`（ホスト）も含める。
 2. `site_tags`（最大 5。`label_ja` / `label_en` は別々。品質ゲートは下の「品質の規則」）
 3. `site_categories`（最大 3、旧 id の変換と祖先の除去済み、D1 の `categories` に存在する id のみ）。2・3 は `changes()` を使わず、「その sites 行があり、そのサイトの行がまだ無い」で守る（カテゴリ 0 件の sites 行はこのトランザクション内にしか存在しえない）。バッチの最後に、sites があるのにカテゴリが 0 件なら NOT NULL 違反を起こす文を置き、全体をロールバックする
