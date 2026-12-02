@@ -348,7 +348,7 @@ PLAYWRIGHT_DIR=<playwright の入った node_modules> CHROMIUM=<chrome の実行
 - DevTools の Application で manifest にエラーがなく、SW が activated で Cache Storage が空であること。
 - PC の Chrome でインストールでき、スマホ（Android Chrome・iOS Safari）でホーム画面に追加できて、アイコン（maskable の切り抜き含む）が崩れず standalone で起動すること。
 - 機内モードで起動すると「オフラインです」が出て、復帰後に通常表示へ戻ること。
-- SW を変えるデプロイ後、再訪問で新しい `sw.js` に切り替わること（`skipWaiting` + `clients.claim`）。
+- SW を変えるデプロイ後、再訪問で新しい `sw.js` に切り替わること（`skipWaiting` + `clients.claim`）。開いたままのタブは、更新検知で overlay「新しいバージョンがあります。再起動します...」が出て自動で再読み込みされること（#310。入力欄にフォーカス中は待つ）。
 
 ## 未整備
 
