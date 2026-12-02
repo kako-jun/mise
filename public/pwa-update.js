@@ -29,10 +29,13 @@
       env.doc.body.appendChild(overlay);
     };
     const reloadOnce = () => { if (reloaded) return; reloaded = true; mark(); env.reload(); };
+    const hideOverlay = () => { if (!overlay) return; try { overlay.remove(); } catch (_) {} overlay = null; };
+    // reload 直前に入力中かを再評価する(overlay 表示中にフォーカスされた場合は overlay を消して defer に戻る)。
+    const commit = () => { if (reloaded) return; if (shouldDefer(env.doc.activeElement, deferredMs)) { loop(); return; } reloadOnce(); };
     const loop = () => {
-      if (shouldDefer(env.doc.activeElement, deferredMs)) { deferredMs += DEFER_CHECK_INTERVAL_MS; env.setTimeout(loop, DEFER_CHECK_INTERVAL_MS); return; }
+      if (shouldDefer(env.doc.activeElement, deferredMs)) { hideOverlay(); deferredMs += DEFER_CHECK_INTERVAL_MS; env.setTimeout(loop, DEFER_CHECK_INTERVAL_MS); return; }
       showOverlay();
-      env.setTimeout(reloadOnce, OVERLAY_DELAY_MS);
+      env.setTimeout(commit, OVERLAY_DELAY_MS);
     };
     // 更新を検知したときの入口。cooldown より先に進行中を見る(cooldown は defer 待ちより短く、すり抜けて二重に走るため)。
     const trigger = () => {
@@ -43,7 +46,7 @@
     };
     const start = reg => {
       const sw = env.sw;
-      let hadController = !!sw.controller; // 初回インストール(controller なし)の claim では再起動しない
+      let hadController = !!sw.controller; // 初回インストール(controller なし)の claim では再起動しない。controller が null のページ(Shift リロード直後など)も更新を検知しても再起動しない(意図的な制約)
       sw.addEventListener('controllerchange', () => { if (hadController) trigger(); hadController = true; });
       const watch = worker => {
         if (!worker) return;

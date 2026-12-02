@@ -46,7 +46,7 @@ function rig({ controller = {}, last = null, active = { tagName: 'BODY' }, lang 
   const store = last === null ? {} : { [U.STORAGE_KEY]: String(last) };
   const appended = []; const swL = {}; const regL = {};
   let reloads = 0, updates = 0;
-  const doc = { activeElement: active, visibilityState: 'visible', body: { appendChild: e => appended.push(e) }, createElement: () => ({ setAttribute() {}, className: '', textContent: '' }), addEventListener() {} };
+  const doc = { activeElement: active, visibilityState: 'visible', body: { appendChild: e => appended.push(e) }, createElement: () => ({ setAttribute() {}, className: '', textContent: '', remove() { this.removed = true; } }), addEventListener() {} };
   const sw = { controller, addEventListener: (n, f) => { swL[n] = f; } };
   const env = { sw, doc, storage: { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; } }, reload: () => { reloads++; }, now: () => t, setTimeout: (f, ms) => timers.push({ f, at: t + ms }), lang: () => lang };
   const reg = { waiting, installing: null, addEventListener: (n, f) => { regL[n] = f; }, update: () => { updates++; return Promise.resolve(); } };
@@ -102,6 +102,31 @@ test('defer: 入力が続いても MAX_DEFER_MS で強制的に進める', () =>
   const r = rig({ active: { tagName: 'TEXTAREA' } });
   r.swL.controllerchange(); r.advance(U.MAX_DEFER_MS + U.DEFER_CHECK_INTERVAL_MS + U.OVERLAY_DELAY_MS);
   assert.equal(r.reloads, 1);
+});
+test('overlay 表示後に入力された場合は reload せず overlay を消して defer に戻り、外れたら進む', () => {
+  const r = rig();
+  r.swL.controllerchange(); assert.equal(r.appended.length, 1);
+  r.doc.activeElement = { tagName: 'INPUT' }; r.advance(U.OVERLAY_DELAY_MS);
+  assert.equal(r.reloads, 0); assert.equal(r.appended[0].removed, true);
+  r.advance(10000); assert.equal(r.reloads, 0);
+  r.doc.activeElement = { tagName: 'BODY' }; r.advance(U.DEFER_CHECK_INTERVAL_MS + U.OVERLAY_DELAY_MS);
+  assert.equal(r.reloads, 1); assert.equal(r.appended.length, 2);
+});
+test('overlay 表示後に入力され続けても MAX_DEFER_MS で進む', () => {
+  const r = rig();
+  r.swL.controllerchange(); r.doc.activeElement = { tagName: 'INPUT' };
+  r.advance(U.MAX_DEFER_MS + U.DEFER_CHECK_INTERVAL_MS + U.OVERLAY_DELAY_MS * 2);
+  assert.equal(r.reloads, 1);
+});
+test('controller が null のページは新 SW を検知しても再起動しない(意図的な制約)', () => {
+  const r = rig({ controller: null }); const w = newWorker(); r.reg.installing = w;
+  r.regL.updatefound(); w.fire('installed'); r.swL.controllerchange(); r.advance(30000);
+  assert.equal(r.reloads, 0); assert.equal(r.appended.length, 0);
+});
+test('cooldown の保存値が未来時刻でも cooldown 扱いせず reload でき、mark で上書きされる', () => {
+  const r = rig({ last: 1e12 + 5000 });
+  r.swL.controllerchange(); r.advance(U.OVERLAY_DELAY_MS);
+  assert.equal(r.reloads, 1); assert.equal(r.store[U.STORAGE_KEY], String(1e12 + U.OVERLAY_DELAY_MS));
 });
 test('defer 中に cooldown より長く経ってから再度 controllerchange が来ても二重フローにならない', () => {
   const r = rig({ active: { tagName: 'INPUT' } });
