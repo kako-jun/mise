@@ -10,6 +10,8 @@ const OFFLINE_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
 };
 self.addEventListener('install', () => self.skipWaiting());
+// クライアント(pwa-update.js)からの明示要求。install で既に skipWaiting 済みだが、待機が残った場合の保険。
+self.addEventListener('message', e => { if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting(); });
 self.addEventListener('activate', e => e.waitUntil((async () => {
   // 過去にキャッシュを作る版があっても残さない。
   for (const k of await caches.keys()) await caches.delete(k);

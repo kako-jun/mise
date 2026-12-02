@@ -456,3 +456,5 @@ html[data-theme="dark"] .feed-entry, html[data-theme="dark"] .feed-entry:visited
 .footer-meta #visit-counter { justify-self: start; }
 .footer-meta .progress-link { justify-self: center; }
 .footer-meta #build-version { justify-self: end; }
+/* PWA 更新の自動再起動 overlay(#310)。表示は短時間で、reload で消える。 */
+.pwa-update-overlay { position: fixed; z-index: 1000; left: 50%; top: calc(16px + env(safe-area-inset-top)); transform: translateX(-50%); max-width: calc(100% - 32px); box-sizing: border-box; padding: 10px 16px; border-radius: 8px; background: rgba(18, 39, 44, .94); color: #fff; font-size: 14px; text-align: center; box-shadow: 0 2px 10px rgba(0, 0, 0, .3); pointer-events: none; }
