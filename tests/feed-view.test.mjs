@@ -673,7 +673,7 @@ test('surfSvg(#315): 泡はキャップ・唇・後方白波・面下散点の�
   const rear = [[52, 21], [53, 23], [54, 25], [56, 27], [58, 26]];
   for (const [u, y] of rear) assert.ok(foam.has(`${u},${y}`), `後方白波の点 (${u},${y}) がある`);
   // (d) 面下散点: 本体の表面(topY)より下( y が大きい側)にある散点
-  const under = [[35, 27], [40, 26], [45, 24]];
+  const under = [[35, 27], [40, 26], [50, 22]];
   for (const [u, y] of under) {
     assert.ok(foam.has(`${u},${y}`), `面下散点 (${u},${y}) がある`);
     assert.ok(y > bodyTopY(u), `面下散点 (${u},${y}) は表面 topY(${u})=${bodyTopY(u)} より下にある`);
@@ -720,14 +720,14 @@ test('surfSvg(#315): しぶきは静止ドット(泡)と見分けられる(別�
   assert.deepEqual(marks.map(m => m.join(' ')).sort(), expectedMarks.map(m => m.join(' ')).sort(), 'しぶきは雫形 3 組の点列どおり');
   for (const m of marks) assert.ok(m.length >= 3, `しぶきの各マークは連結 ${m.length} セル(3 セル以上)`);
   assert.ok(!marks.some(m => m.length === 1), 'しぶきに 1×1 単独マークは無い');
-  // (c) キャップ(y19)を除く泡の散点は全て孤立 1×1(上下左右に泡セルが隣接しない)
+  // (c) キャップ(y19)を除く泡の散点は全て孤立 1×1(上下左右・斜めの8方向いずれにも泡セルが隣接しない)
   const foam = surfNorm(paths.find(p => p.fill === '#dff7ff').cells);
   const scattered = new Set([...foam].filter(c => !c.endsWith(',19')));
   assert.equal(scattered.size, 13, `キャップ以外の泡は 13 セル(実測 ${scattered.size})`);
   for (const comp of surfComponents(scattered)) assert.equal(comp.length, 1, 'キャップ以外の泡セルは全て孤立 1×1');
   for (const c of scattered) {
     const [x, y] = c.split(',').map(Number);
-    for (const nb of [`${x + 1},${y}`, `${x - 1},${y}`, `${x},${y + 1}`, `${x},${y - 1}`]) assert.ok(!foam.has(nb), `泡セル ${c} の隣 ${nb} に泡セルはない`);
+    for (const nb of [`${x + 1},${y}`, `${x - 1},${y}`, `${x},${y + 1}`, `${x},${y - 1}`, `${x + 1},${y + 1}`, `${x + 1},${y - 1}`, `${x - 1},${y + 1}`, `${x - 1},${y - 1}`]) assert.ok(!foam.has(nb), `泡セル ${c} の隣 ${nb} に泡セルはない`);
   }
 });
 
