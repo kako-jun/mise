@@ -551,18 +551,19 @@ test('surfSvg(#315): フェイスの平均勾配は背面の平均勾配より�
   const nominalTroughY = 24, crestY = 20;
   // 端点は実データから導出する(固定値だと波形を変えても勾配が追随せず、変異を検出できない)
   const plateau = Array.from({ length: 60 }, (_, u) => u).filter(u => topY(u) === crestY);
-  const crestCentre = (plateau[0] + plateau[plateau.length - 1]) / 2, plateauEnd = plateau[plateau.length - 1];
+  const crestCentre = (plateau[0] + plateau[plateau.length - 1]) / 2;
+  // クレストの基準点はフェイス・背面とも plateau 中心(u50)に統一する(以前は背面だけ plateau 末尾 u51 から測っており非対称だった)
   // フェイス: 名目谷 y24 → クレスト y20 を、谷(u16〜)から最初に topY が 24 未満へ落ちる列から plateau 中心までの列数で登る
   let faceStart = 16; while (topY(faceStart) >= nominalTroughY) faceStart++;
   assert.equal(faceStart, 37, 'フェイス始点は u37');
   assert.equal(crestCentre, 50, 'クレスト plateau 中心は u50');
   const faceGradient = (nominalTroughY - crestY) / (crestCentre - faceStart);
   assert.ok(Math.abs(faceGradient - 4 / 13) < 1e-9, `フェイス勾配 ${faceGradient} ≒ 4/13 ≒ 0.31/列`);
-  // 背面: クレスト y20 → 次の名目谷 y24 を、plateau 末尾から周期をまたいで最初に topY が 24 以上へ戻る列までの列数で下る
-  let nextTroughStart = plateauEnd + 1; while (topY(nextTroughStart % 60) < nominalTroughY) nextTroughStart++;
+  // 背面: クレスト y20 → 次の名目谷 y24 を、plateau 中心から周期をまたいで最初に topY が 24 以上へ戻る列までの列数で下る
+  let nextTroughStart = plateau[plateau.length - 1] + 1; while (topY(nextTroughStart % 60) < nominalTroughY) nextTroughStart++;
   assert.equal(nextTroughStart, 76, '次の谷始点は次周期の u16(相対 76)');
-  const backGradient = (nominalTroughY - crestY) / (nextTroughStart - plateauEnd);
-  assert.ok(Math.abs(backGradient - 4 / 25) < 1e-9, `背面勾配 ${backGradient} = 4/25 = 0.16/列`);
+  const backGradient = (nominalTroughY - crestY) / (nextTroughStart - crestCentre);
+  assert.ok(Math.abs(backGradient - 4 / 26) < 1e-9, `背面勾配 ${backGradient} ≒ 4/26 ≒ 0.15/列`);
   assert.ok(faceGradient > backGradient, `フェイス勾配 ${faceGradient} > 背面勾配 ${backGradient}`);
 });
 
@@ -662,9 +663,13 @@ test('feed.js(#315): surfHopRig() は current が変わった分岐の中だけ�
 
 test('feed.js(#315): 初回の observer コールバックでは跳ねさせない(surfPrimed は start 内で observer より前に宣言し、wasPrimed の内側でのみ跳ねる)', () => {
   // surfPrimed はページ初回表示の初期確定のみを抑止する(renderList のやり直しではリセットしない現行挙動が正)。ここでは start() 内の宣言・構造の固定に留める
+  // 注意: このテストは正規表現・出現順による構造テストであり、IntersectionObserver コールバックを実際に実行する振る舞いテストではない。
+  // このファイル全体がソース文字列への静的解析方式であり、DOM ハーネスは導入しない(流儀を変えない)。
+  // 振る舞いの正しさはコード読解で担保する: surfPrimed は observer 生成前に宣言され、コールバック冒頭で wasPrimed へ退避してから true になり、hop は wasPrimed の内側でのみ呼ばれる
   const start = appJs.slice(appJs.indexOf('function start()'));
   assert.ok(start.indexOf('let surfPrimed = false') >= 0, 'start() 内に let surfPrimed = false がある');
   assert.ok(start.indexOf('let surfPrimed = false') < start.indexOf('new IntersectionObserver'), '宣言は observer 生成より前');
+  assert.ok(start.indexOf('let surfPrimed = false') < start.indexOf('const wasPrimed = surfPrimed;'), '宣言は wasPrimed への退避より前');
   const callback = start.slice(start.indexOf('new IntersectionObserver'));
   assert.match(callback, /const wasPrimed = surfPrimed; surfPrimed = true;/, 'コールバック冒頭で wasPrimed へ退避してから true にする');
   assert.ok(callback.indexOf('const wasPrimed = surfPrimed;') < callback.indexOf('surfHopRig()'), '退避は hop 呼び出しより前');
