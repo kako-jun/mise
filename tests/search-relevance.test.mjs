@@ -98,8 +98,11 @@ const hitsInOrder = ({ cc, category, q, tags = [] }) => {
   for (const t of tags) { w.push('(SELECT COUNT(*) FROM site_tags x WHERE x.site_id = s.id AND (x.label_ja = ? OR x.label_en = ?)) > 0'); a.push(t, t); }
   return db.prepare(`SELECT s.id FROM sites s ${w.length ? 'WHERE ' + w.join(' AND ') : ''} ${siteOrder()}`).all(...a).map(r => r.id);
 };
-// 鍵を引く候補の参照実装: 検索語そのもの + scheme:// と末尾の / と（残りに . があれば）先頭の www. を除いた語
-const refCands = q => { let t = q; const m = t.match(/^[a-z][a-z0-9+.-]*:\/\//); if (m) t = t.slice(m[0].length); while (t.endsWith('/')) t = t.slice(0, -1); if (t.startsWith('www.') && t.slice(4).includes('.')) t = t.slice(4); return t && t !== q ? [q, t] : [q]; };
+// 鍵を引く候補の参照実装: 検索語そのもの + scheme:// と末尾の / と（残りに . があれば）先頭の www. を除いた語（= refBase）。
+// #230 で、候補ごとにひらがな形も足して両形の鍵に当てる（鍵側のかなはトリガの lower() では寄らないため）。
+const refBase = q => { let t = q; const m = t.match(/^[a-z][a-z0-9+.-]*:\/\//); if (m) t = t.slice(m[0].length); while (t.endsWith('/')) t = t.slice(0, -1); if (t.startsWith('www.') && t.slice(4).includes('.')) t = t.slice(4); return t && t !== q ? [q, t] : [q]; };
+const refToHira = s => s.replace(/[\u30A1-\u30F6]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+const refCands = q => { const out = []; for (const k of refBase(q)) { out.push(k); const h = refToHira(k); if (h !== k && !out.includes(h)) out.push(h); } return out; };
 // 前方一致の段の参照実装: 最後の候補 c で始まり c より長い鍵（長さ KEY_LEN_MAX まで）。PREFIX_MAX 行以下なら T = KEY_LEN_MAX、超えたら
 //   （索引あり）長さの短い順の PREFIX_MAX + 1 行目の長さ − 1（c の長さ以下なら 0）、（索引なし）0。段 = 長さ T 以下の鍵を持つサイト、score = min(長さ × 8 + rank)。
 //   T を外から渡すと、その T の集合（カーソルの T で続くページの集合）。
@@ -122,7 +125,8 @@ const ref = (o, opt) => {
   const rank = id => Math.min(...cands.map(c => byId.get(id).get(c) ?? RANK_REST));
   const exactAll = SITES.filter(s => rank(s.id) < RANK_REST);
   if (exactAll.length > RELEVANCE_MAX) return plain;
-  const pw = cands.at(-1).startsWith('www.') && cands.at(-1).length > 4 ? cands.at(-1).slice(4) : cands.at(-1), loose = cands.length > 1 || pw !== o.q;
+  const baseLast = refBase(o.q).at(-1); // 前方一致の語は候補の元（かなはカタカナ形）から取る（実装の prefixWord と同じ）
+  const pw = baseLast.startsWith('www.') && baseLast.length > 4 ? baseLast.slice(4) : baseLast, loose = cands.length > 1 || pw !== o.q;
   const pm = refPrefix(pw, opt);
   if (exactAll.length === 0 && pm.size === 0) return plain;
   const pool = (loose ? hitsInOrder({ ...o, q: null }) : plain).map((id, i) => [id, i]); // 今の並び（候補が 2 つなら部分一致で絞らない母集団）
@@ -312,7 +316,8 @@ test('URL の形の検索語: https://x.com/・www.x.com・https://www.x.com/ �
 
 test('候補の鍵（relevanceKeys）: scheme・末尾の /・先頭の www. を除いた語を足す。除いても同じなら検索語だけ', () => {
   const cases = [['x.com', ['x.com']], ['x', ['x']], ['https://x.com/', ['https://x.com/', 'x.com']], ['www.x.com', ['www.x.com', 'x.com']], ['https://www.yahoo.co.jp/', ['https://www.yahoo.co.jp/', 'yahoo.co.jp']],
-    ['x.com/', ['x.com/', 'x.com']], ['www.com', ['www.com']], ['https://', ['https://']], ['///', ['///']], ['http://example.com/path/', ['http://example.com/path/', 'example.com/path']], ['金沢市', ['金沢市']]];
+    ['x.com/', ['x.com/', 'x.com']], ['www.com', ['www.com']], ['https://', ['https://']], ['///', ['///']], ['http://example.com/path/', ['http://example.com/path/', 'example.com/path']], ['金沢市', ['金沢市']],
+    ['リンゴ', ['リンゴ', 'りんご']], ['https://リンゴ.example/', ['https://リンゴ.example/', 'https://りんご.example/', 'リンゴ.example', 'りんご.example']]]; // #230: かな語は両形の候補
   for (const [q, want] of cases) { assert.deepEqual(relevanceKeys(q), want, q); assert.deepEqual(refCands(q), want, 'ref ' + q); }
 });
 
