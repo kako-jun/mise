@@ -174,14 +174,7 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
 #feed .f-nav button { background: var(--bar-bg); color: var(--btn); }
 @media (max-width: 699px) { #feed .f-nav button, #feed .f-nav button:hover { background: rgba(8,14,18,.45); color: #fff; } }
 
-/* 見たサイトの累計(#58)。最後のカードのボタンと詳細パネル。 */
-#feed .f-seen, #feed .f-seen:hover { position: relative; padding: 2px 0 4px; border: 0; background: transparent; color: var(--btn); font: inherit; cursor: pointer; text-align: right; }
-#feed .f-seen:hover { opacity: .75; }
-#feed .f-seen-num { display: inline-block; font-variant-numeric: tabular-nums; color: var(--bar-fg); transform-origin: right center; }
-#feed .f-seen-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 1.5px; background: var(--line); }
-#feed .f-seen-bar i { display: block; height: 100%; background: #c95024; width: 0; transition: width .4s ease; }
-#feed .f-kittens { display: inline-flex; gap: 2px; margin-left: 2px; align-items: flex-end; }
-#feed .f-kitten { display: block; }
+/* 見たサイトの累計(#58)の詳細パネル(開くのはヘッダの .f-surf) */
 #feed .f-panel { position: absolute; z-index: 5; right: 10px; top: var(--bar-h); width: min(340px, calc(100vw - 20px)); max-height: calc(100dvh - var(--bar-h) - 16px); overflow-y: auto; box-sizing: border-box; margin-top: 6px; padding: 12px 14px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bar-bg); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); font-size: 13px; line-height: 1.5; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
 #feed .f-panel[hidden] { display: none; }
 #feed .f-panel-head { display: flex; justify-content: space-between; align-items: center; }

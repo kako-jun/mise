@@ -143,7 +143,7 @@ test('fmtCount: 表示言語に合わせた桁区切り。数でない値は NaN
   assert.equal(lib.fmtCount(101868, 'ja'), '101,868');
   assert.equal(lib.fmtCount(0, 'ja'), '0');
   for (const bad of [undefined, null, NaN, '', 'x']) assert.equal(lib.fmtCount(bad, 'ja'), '', String(bad));
-  assert.match(appJs, /String\(n\)\.padStart\(6, '0'\)/, 'SEEN の固定桁は変えない');
+  assert.match(appJs, /String\(sn\)\.padStart\(6, '0'\)/, 'SEEN の固定桁は変えない(表示はヘッダの .f-surf カウンター)');
 });
 
 test('フォルダのフィードは API でカテゴリを絞り、一覧の並びを使う', () => {
@@ -856,12 +856,12 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#319): feed.css の参照は ?v=23 ちょうどで、?v=22・?v=21 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=23'), 'feed.css?v=23 を参照する');
+test('index.html(#318 レビュー): feed.css の参照は ?v=24 ちょうどで、?v=23・?v=22 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=24'), 'feed.css?v=24 を参照する(#318 レビューでデッドCSSを消したため版上げ)');
+  assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない');
   assert.ok(!html.includes('feed.css?v=22'), 'main と #319 が別々に付けた ?v=22 が残っていない(マージで内容が合体したため 23 へ)');
-  assert.ok(!html.includes('feed.css?v=21'), '旧版 ?v=21 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '23', '版数は 23');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '24', '版数は 24');
 });
 
 test('index.html(#318): feed-lib.js / feed.js の版数は #318 で上げる(lib ?v=12・本体 ?v=29、#319 時点の ?v=11・?v=28 から)', () => {
