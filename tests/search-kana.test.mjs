@@ -368,6 +368,21 @@ test('ケース43 状態遷移: FTS 構築済みの状態で refresh した後�
   assert.deepEqual((await querySites(d2, { q: cleanQuery('りんごの') })).items.map(i => i.id), ['g1'], 'refresh 後は索引の経路で当たる');
 });
 
+test('ケース47 状態遷移: 暫定 search_text でも、ひらがな名のサイトはかな検索で完全一致の段に入り、部分一致に入らなくても total は 1 件で合う', async () => {
+  const db2 = mkDb(), d2 = wrap(db2);
+  // search_text 未指定で INSERT すると、トリガが暫定値（lower のみ）を作る（mkProvDb と同じ作り方）。名前はひらがな表記そのもの
+  db2.prepare('INSERT INTO sites (id,url,name,description_ja,registered_at) VALUES (?,?,?,?,?)').run('pv1', 'https://pv1.example/', 'りんごや', 'あおもりの店', '2026-01-01T00:00:00Z');
+  const st = db2.prepare('SELECT search_text FROM sites WHERE id = ?').get('pv1').search_text;
+  assert.ok(st.includes('りんごや') && !st.includes('リンゴヤ'), '前提: search_text は暫定値でひらがなのまま（カタカナ化されていない）');
+  assert.equal(db2.prepare('SELECT COUNT(*) AS n FROM sites WHERE instr(search_text, ?) > 0').get('リンゴヤ').n, 0, '前提: カタカナ化された検索語では部分一致に入らない');
+  for (const raw of ['りんごや', 'リンゴヤ']) {
+    const r = await querySites(d2, { q: cleanQuery(raw), limit: 100 });
+    assert.deepEqual(r.items.map(i => i.id), ['pv1'], `${raw}: 鍵は原文（ひらがな形）で生成され relevanceKeys の両形候補が当たるので、完全一致の段に重複なく出る`);
+    assert.equal(r.total, 1, `${raw}: 部分一致に入らない分が outsideHits で足し込まれ、total は 1 件で合う`);
+    assert.equal(r.total_capped, false, raw);
+  }
+});
+
 // ---- G. 回帰 ----
 test('ケース45 回帰: かな変換は英数字・漢字を巻き込まない（正規化と検索の両方）', async () => {
   assert.equal(normalizeSearch('abcXYZ019'), 'abcxyz019');
