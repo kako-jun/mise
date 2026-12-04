@@ -141,8 +141,11 @@ function link(label, path, callback) {
   return a;
 }
 function categoryPath(id) {
-  const path=[]; let node=categories.find(c=>c.id===id);
-  while(node) { path.unshift(node.id); node=categories.find(c=>c.id===node.parent_id); }
+  // 親参照が循環しているデータでも無限ループしないよう、訪問済みの id で打ち切る（#327。feed.js の categoryPath / rootCat と同じ方式）。
+  // 1 回の反復で未訪問のカテゴリを 1 つ消費するので、深さ上限なしでもカテゴリ総数以下の反復で必ず終わる。
+  // 循環時は辿れたところまで（重複なし・根→自身の順）を返す。
+  const path=[]; const seen=new Set(); let node=categories.find(c=>c.id===id);
+  while(node && !seen.has(node.id)) { seen.add(node.id); path.unshift(node.id); node=categories.find(c=>c.id===node.parent_id); }
   return path;
 }
 // 国旗（SVG。絵文字は Windows で国コード文字になるため使わない）。国コードが無い/表に無いサイトは出さない。
