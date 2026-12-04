@@ -864,9 +864,9 @@ test('index.html(#319): feed.css の参照は ?v=24 ちょうどで、?v=23・?v
   assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '24', '版数は 24');
 });
 
-test('index.html(#319): feed-lib.js / feed.js の版数は #319 では上げない(lib ?v=11・本体 ?v=29 は #323 の版上げ)', () => {
+test('index.html(#319): feed-lib.js は ?v=11 のまま、feed.js は後続 #323 の版上げで ?v=30(#319 自身はどちらの版数も上げていない)', () => {
   assert.ok(html.includes('/feed-lib.js?v=11'), 'feed-lib.js?v=11 のまま');
-  assert.ok(html.includes('/feed.js?v=29'), 'feed.js?v=29 は #323 の版上げ(main #324 の ?v=28 から繰り上げ)');
+  assert.ok(html.includes('/feed.js?v=30'), 'feed.js?v=30 は #323 の版上げ(main #324 の ?v=28 から繰り上げ)');
 });
 
 test('docs/design/ui.md(#319): 設計ドキュメントの数値が CSS と一致する(--scrim-top-fade 168px・60px で .64・110px で .3・下 82%)', () => {
@@ -1021,7 +1021,7 @@ const catPathOf323 = categories => {
 // feed.js の catIds の式(所属の絞り込み)そのものを、s.category_ids と categories を差し替えて実行する
 const catIdsOf323 = (categories, value) => {
   const expr = appJs.match(/const catIds = (.+);/)[1];
-  const ctx = { categories, s: { category_ids: value }, Array };
+  const ctx = { categories, s: { category_ids: value }, Array, MiseFeedEntry: { RECENT_CATEGORY: 'recent' } };
   ctx.globalThis = ctx;
   return Array.from(vm.runInNewContext(expr, ctx)); // vm 側の配列リテラル([])もこちらの realm に移す
 };
@@ -1062,7 +1062,13 @@ test('feed(#323): 実在しない id だけの所属はすべて落ちて空に�
 
 test('feed(#323): 有効・無効が混在したら無効だけが落ち、有効分は元の順で残る(先頭・末尾の無効を含む)(TC-09, TC-13)', () => {
   assert.deepEqual(catIdsOf323(CATS323, ['nope', 'leaf', 'missing', 'other', 'gone']), ['leaf', 'other']);
-  assert.match(catsBlock323, /\.filter\(id => categories\.some\(c => c\.id === id\)\)/, '実在するカテゴリだけに絞る');
+  assert.match(catsBlock323, /\.filter\(id => id !== globalThis\.MiseFeedEntry\.RECENT_CATEGORY && categories\.some\(c => c\.id === id\)\)/, '仮想フォルダを除き、実在するカテゴリだけに絞る');
+});
+
+test('feed(#323): 仮想フォルダ(新着 recent)は categories に含まれていても所属として数えない(一覧 app.js と同規則)', () => {
+  const withRecent = [{ id: 'recent', parent_id: null, name_ja: '新着', name_en: 'New arrivals' }, ...CATS323];
+  assert.deepEqual(catIdsOf323(withRecent, ['recent', 'leaf']), ['leaf'], 'recent は落ちて実在カテゴリだけが残る');
+  assert.deepEqual(catIdsOf323(withRecent, ['recent']), [], 'recent だけなら空(未分類になる)');
 });
 
 test('feed(#323): 重複した所属 id は重複したまま残る現挙動を固定する(一覧 app.js と同じ)(TC-10)', () => {
@@ -1155,8 +1161,8 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323): フックのキャッシュ版数は feed.js?v=29 / feed.css?v=24 に上がっている(TC-29)', () => {
+test('index.html(#323): フックのキャッシュ版数は feed.js?v=30 / feed.css?v=24 に上がっている(TC-29)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=29'), 'feed.js は v=29');
+  assert.ok(hook.includes('/feed.js?v=30'), 'feed.js は v=30');
   assert.ok(hook.includes('/feed.css?v=24'), 'feed.css は v=24');
 });

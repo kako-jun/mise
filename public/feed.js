@@ -177,7 +177,7 @@
     // 所属カテゴリ（#323）。一覧の .site-categories と同じ構造: 各階層を個別のリンクにし、区切り ' › ' はリンクの外のテキスト、複数所属は ' / '。
     // 宛先はその階層までのパスのフィード（縦ビューに留まる）。絞り込み中のフィードでも常時出す（サブカテゴリの判別になる）
     const cats = document.createElement('p'); cats.className = 'f-cats'; cats.append(`${t('belongs')}: `);
-    const catIds = (Array.isArray(s.category_ids) ? s.category_ids : []).filter(id => categories.some(c => c.id === id));
+    const catIds = (Array.isArray(s.category_ids) ? s.category_ids : []).filter(id => id !== globalThis.MiseFeedEntry.RECENT_CATEGORY && categories.some(c => c.id === id));
     if (!catIds.length) cats.append(t('uncategorized'));
     catIds.forEach((id, index) => {
       if (index) cats.append(' / ');
