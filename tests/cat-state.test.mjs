@@ -455,6 +455,51 @@ test('向き(#314): 左移動の着地後の wait では、着地 crouch の窓�
   assert.equal(scaleXOf(h), '1', '左移動の landedFlip=1 のため窓内でも左向きのまま');
 });
 
+test('向き(#314): 右移動の着地 crouch 窓内(着地後50ms)に reset 割り込みが入っても、retire 中は scaleX(-1) が保持される', () => {
+  const h = toRightJump();
+  h.frame(2900); // 着地 → wait(landedFlip=-1 が記録される)
+  h.frame(2950); // 着地後 50ms: crouch の窓内
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, 'crouch', '割り込みが着地 crouch の窓内であることを確認');
+  assert.equal(scaleXOf(h), '-1');
+  h.setNow(2950); // scroll 発火時点のフレーム時刻に performance.now() を合わせる
+  h.fireWindow('scroll'); // reset 割り込み → retire(started=2950、landedAt=2900 との差は 50ms < 150ms)
+  assert.equal(h.cat.dataset.phase, 'retire');
+  h.frame(3016); // retire 経過 66ms
+  assert.equal(h.cat.dataset.phase, 'retire');
+  assert.equal(scaleXOf(h), '-1', '着地 crouch 窓の最中に割り込まれた retire でも着地時の向き(右向き)が保持される');
+});
+
+test('向き(#314): 右移動の着地後の wait で、着地後 149ms のフレーム自体の flip が scaleX(-1)(窓境界の直接固定)', () => {
+  const h = toRightJump();
+  h.frame(2900); // 着地 → wait
+  h.frame(3049); // 着地後 149ms: 窓(< 150)の内側の最終フレーム
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, 'crouch', '着地後 149ms でもまだ crouch の窓内であることを確認');
+  assert.equal(scaleXOf(h), '-1', '窓境界の内側では flip 自体が右向きのまま(150ms で scaleX(1) に戻る既存ケースと対)');
+});
+
+test('向き(#314): 連続移動では landedFlip が2回目の着地で上書きされる(右移動で -1 → 左移動の着地 crouch 窓内では scaleX(1))', () => {
+  // 左移動単独では landedFlip の期待値 1 がデフォルトと同値で機構を区別できないため、
+  // 先に右移動で landedFlip=-1 を記録させ、続く左移動の着地で上書きされたことを窓内の flip で固定する。
+  const h = toFirstDecision([0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.9, 0.5, 0.5, 0.5, 0.5]);
+  h.frame(1000); // walk(A→B) 開始
+  h.frame(1700); // jump(A→B) 開始
+  h.frame(2900); // 1回目の着地 → wait(landedFlip=-1)
+  h.frame(2950); // 着地後 50ms: crouch の窓内
+  assert.equal(h.cat.dataset.pose, 'crouch');
+  assert.equal(scaleXOf(h), '-1', '1回目の着地では landedFlip=-1 が記録されている');
+  h.frame(3600); // 第2回行動抽選 → walk(B→A) 開始
+  assert.equal(h.cat.dataset.phase, 'walk');
+  h.frame(4300); // jump(B→A) 開始
+  assert.equal(h.cat.dataset.phase, 'jump');
+  h.frame(5500); // 2回目の着地 → wait(landedFlip が 1 に上書きされるはず)
+  h.frame(5550); // 着地後 50ms: crouch の窓内
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, 'crouch', '2回目の着地 crouch の窓内であることを確認');
+  assert.equal(scaleXOf(h), '1', 'landedFlip が2回目の着地で上書きされ、窓内でも左向きになる(上書きされなければ -1 のままになる)');
+});
+
 test('向き(#314): 右移動 jump 中盤の translate は従来計算どおり(反転変更の副作用なし)', () => {
   const h = toRightJump();
   h.frame(2384); // u=0.5: x=173.25、y=95(弧 35px) → translate(163px, 74px)
