@@ -856,17 +856,17 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#319): feed.css の参照は ?v=23 ちょうどで、?v=22・?v=21 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=23'), 'feed.css?v=23 を参照する');
-  assert.ok(!html.includes('feed.css?v=22'), 'main と #319 が別々に付けた ?v=22 が残っていない(マージで内容が合体したため 23 へ)');
-  assert.ok(!html.includes('feed.css?v=21'), '旧版 ?v=21 が残っていない');
+test('index.html(#319): feed.css の参照は ?v=24 ちょうどで、?v=23・?v=22 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=24'), 'feed.css?v=24 を参照する');
+  assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない(#323 が内容変更に伴い 24 へ繰り上げ)');
+  assert.ok(!html.includes('feed.css?v=22'), 'main と #319 が別々に付けた ?v=22 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '23', '版数は 23');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '24', '版数は 24');
 });
 
-test('index.html(#319): feed-lib.js / feed.js の版数は #319 では上げない(lib ?v=11・本体 ?v=28 は main #324 の版上げ)', () => {
+test('index.html(#319): feed-lib.js / feed.js の版数は #319 では上げない(lib ?v=11・本体 ?v=29 は #323 の版上げ)', () => {
   assert.ok(html.includes('/feed-lib.js?v=11'), 'feed-lib.js?v=11 のまま');
-  assert.ok(html.includes('/feed.js?v=28'), 'feed.js?v=28 は main 側の版上げ');
+  assert.ok(html.includes('/feed.js?v=29'), 'feed.js?v=29 は #323 の版上げ(main #324 の ?v=28 から繰り上げ)');
 });
 
 test('docs/design/ui.md(#319): 設計ドキュメントの数値が CSS と一致する(--scrim-top-fade 168px・60px で .64・110px で .3・下 82%)', () => {
@@ -1159,3 +1159,4 @@ test('index.html(#323): フックのキャッシュ版数は feed.js?v=29 / feed
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
   assert.ok(hook.includes('/feed.js?v=29'), 'feed.js は v=29');
   assert.ok(hook.includes('/feed.css?v=24'), 'feed.css は v=24');
+});
