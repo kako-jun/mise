@@ -53,9 +53,12 @@
   let root, scroller, bar, observer, globeTimer = 0, lastPlace = '', seenTrigger;
 
   // ---- データ整形 ----
-  function rootCat(id) { let n = categories.find(c => c.id === id); while (n && n.parent_id) n = categories.find(c => c.id === n.parent_id); return n || null; }
-  // 一覧(app.js)の categoryPath と同じ: 祖先を辿って階層の id 配列(根→自身)を返す
-  function categoryPath(id) { const path = []; let n = categories.find(c => c.id === id); while (n) { path.unshift(n.id); n = categories.find(c => c.id === n.parent_id); } return path; }
+  // 親参照が循環しているデータでも無限ループしないよう、訪問済みの id で打ち切る（#327。app.js の categoryPath と同じ方式）。
+  // 1 回の反復で未訪問のカテゴリを 1 つ消費するので、深さ上限なしでもカテゴリ総数以下の反復で必ず終わる。
+  // 循環時の rootCat は、再訪問されようとしているノードそのもの——すなわち循環の入口（外から入った場合）／開始ノード自身（循環内から始めた場合）を根として返す。
+  function rootCat(id) { let n = categories.find(c => c.id === id); const seen = new Set(); while (n && n.parent_id && !seen.has(n.id)) { seen.add(n.id); n = categories.find(c => c.id === n.parent_id); } return n || null; }
+  // 一覧(app.js)の categoryPath と同じ: 祖先を辿って階層の id 配列(根→自身)を返す。循環時は辿れたところまで（重複なし）を返す（#327）
+  function categoryPath(id) { const path = []; const seen = new Set(); let n = categories.find(c => c.id === id); while (n && !seen.has(n.id)) { seen.add(n.id); path.unshift(n.id); n = categories.find(c => c.id === n.parent_id); } return path; }
   const catName = c => c[language === 'ja' ? 'name_ja' : 'name_en'];
   // /api/sites は 1 サイト 1 行（category_ids を持つ）。同じ id が複数ページに跨っても 1 件にまとめる
   function build(rows) {
