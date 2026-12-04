@@ -864,9 +864,9 @@ test('index.html(#319): feed.css の参照は ?v=23 ちょうどで、?v=22・?v
   assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '23', '版数は 23');
 });
 
-test('index.html(#319): feed-lib.js / feed.js の版数は #319 では上げない(lib ?v=11・本体 ?v=28 は main #324 の版上げ)', () => {
-  assert.ok(html.includes('/feed-lib.js?v=11'), 'feed-lib.js?v=11 のまま');
-  assert.ok(html.includes('/feed.js?v=28'), 'feed.js?v=28 は main 側の版上げ');
+test('index.html(#318): feed-lib.js / feed.js の版数は #318 で上げる(lib ?v=12・本体 ?v=29、#319 時点の ?v=11・?v=28 から)', () => {
+  assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js?v=12 へ上げる(#318 で内容が変わったため)');
+  assert.ok(html.includes('/feed.js?v=29'), 'feed.js?v=29 へ上げる(#318 で内容が変わったため)');
 });
 
 test('docs/design/ui.md(#319): 設計ドキュメントの数値が CSS と一致する(--scrim-top-fade 168px・60px で .64・110px で .3・下 82%)', () => {
