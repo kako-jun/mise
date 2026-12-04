@@ -38,9 +38,10 @@ const BIG = leafIds[0], SMALL = leafIds[1];
 const insS = db.prepare('INSERT INTO sites (id,url,name,name_ja,name_en,description_ja,description_en,registered_at,country_code,bulk_import,search_text) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
 const insC = db.prepare('INSERT INTO site_categories (site_id,category_id) VALUES (?,?)'), insT = db.prepare('INSERT INTO site_tags (site_id,label_ja,label_en) VALUES (?,?,?)');
 const SITES = [];
-const add = (id, name, { ja = null, en = null, desc = 'せつめい', descEn = null, reg = '2026-01-01T00:00:00Z', cc = 'JP', cat = null, tags = [] } = {}) => {
+const add = (id, name, { ja = null, en = null, desc = 'せつめい', descEn = null, reg = '2026-01-01T00:00:00Z', cc = 'JP', cat = null, tags = [], url = null } = {}) => {
   SITES.push({ id, tags });
-  insS.run(id, `https://${id}.example/`, name, ja, en, desc, descEn, reg, cc, 0, searchText({ name, name_ja: ja, name_en: en, description_ja: desc, description_en: descEn, url: `https://${id}.example/` }));
+  const u = url ?? `https://${id}.example/`;
+  insS.run(id, u, name, ja, en, desc, descEn, reg, cc, 0, searchText({ name, name_ja: ja, name_en: en, description_ja: desc, description_en: descEn, url: u }));
   if (cat) insC.run(id, cat);
   for (const t of tags) insT.run(id, t.label_ja, t.label_en);
 };
@@ -58,6 +59,8 @@ add('desc-hira', 'デスク', { desc: 'いちごのせつめい', descEn: 'plain
 add('desc-kata', 'デスクカタ', { desc: 'せつめい', descEn: 'ストロベリーの店' });
 add('tag-hira', 'タグヒラ', { tags: [{ label_ja: 'かきタグ', label_en: 'Kaki' }] });
 add('tag-kata', 'タグカタ', { tags: [{ label_ja: 'パインタグ', label_en: 'Pine' }] });
+add('url-hira', 'ユーアールエルヒラ', { url: 'https://ぶどうえん.example/' }); // URL（ドメイン）がひらがな。検索語は URL にだけ現れる
+add('url-kata', 'ユーアールエルカタ', { url: 'https://パイナップル.example/' }); // URL（ドメイン）がカタカナ。検索語は URL にだけ現れる
 add('mix-word', 'まぜごはん', { desc: 'りんごジュースの店' }); // ひらがな+カタカナの混在語を含む紹介文
 add('iwiwo', 'イヰヲ', { desc: 'ゐゑをの店' });
 add('and-both', 'アンドリョウホウ', { desc: 'りんご と ジュース の店' });
@@ -172,6 +175,14 @@ test('ケース17 部分一致: 混在語（りんごジュース）は全カタ
 test('ケース18 部分一致: ゐゑを は ヰヱヲ 入力でも ゐゑを 入力でも当たる', async () => {
   assert.ok((await qids('ヰヱヲ')).includes('iwiwo'), 'カタカナ入力');
   assert.ok((await qids('ゐゑを')).includes('iwiwo'), 'ひらがな入力');
+});
+test('ケース19 部分一致: URL フィールド — ひらがな URL はカタカナ入力で当たる（search_text 経由）', async () => {
+  assert.ok((await qids('ブドウエン')).includes('url-hira'), 'URL ひらがな × カタカナ入力');
+  assert.ok((await qids('ぶどうえん')).includes('url-hira'), 'URL ひらがな × ひらがな入力');
+});
+test('ケース20 部分一致: URL フィールド — カタカナ URL はひらがな入力で当たる（search_text 経由）', async () => {
+  assert.ok((await qids('ぱいなっぷる')).includes('url-kata'), 'URL カタカナ × ひらがな入力');
+  assert.ok((await qids('パイナップル')).includes('url-kata'), 'URL カタカナ × カタカナ入力');
 });
 
 // ---- C. 複数語 AND ----
