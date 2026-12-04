@@ -997,3 +997,42 @@ test('feed.js(#320): f-surf-tail は surfSvg の1箇所だけに現れる(JS ロ
   assert.equal((appJs.match(/f-surf-tail/g) || []).length, 1, 'feed.js 内の f-surf-tail は1回だけ');
   assert.ok(surfSvg.includes('f-surf-tail'), 'その1回は surfSvg の中');
 });
+
+// ---- #318: 終了カードの「見たサイト」ボタン削除と、終端でも自動送りを回して満了で先頭へ戻る配線 ----
+// endCard 本体だけを切り出す(ヘッダのサーフカウンターは .f-seen を別用途で使うので、対象は endCard の生成部に限る)
+const endCardBody = appJs.slice(appJs.indexOf('function endCard(n)'), appJs.indexOf('function emptyCard()'));
+// frame(自動送りの配線)だけを切り出す
+const frameBody = appJs.slice(appJs.indexOf('const frame = now => {'), appJs.indexOf('autoFrame = now =>'));
+
+test('feed.js(#318): endCard の生成部に「見たサイト」ボタン(f-seen / seenButton)は含まれない(再混入防止)', () => {
+  assert.ok(endCardBody.includes('f-end-actions'), '切り出し対象が endCard 本体である');
+  assert.ok(!/f-seen|seenButton/.test(endCardBody), 'endCard は f-seen / seenButton を作らない');
+});
+
+test('feed.js(#318): seenButton 関数は feed.js から消えている(未使用関数の残存防止)', () => {
+  assert.ok(!/seenButton/.test(appJs), 'seenButton は feed.js のどこにも残らない');
+});
+
+test('feed.js(#318): atEnd は 0件と reduced-motion だけを指し、終了カード(current >= list.length)を含まない', () => {
+  assert.ok(frameBody.includes('auto.tick'), '切り出し対象が frame 本体である');
+  assert.match(frameBody, /const atEnd = !list\.length \|\| reduced\.matches;/, 'atEnd の定義は !list.length || reduced.matches の形');
+  const atEndLine = frameBody.split('\n').find(l => l.includes('const atEnd'));
+  assert.ok(atEndLine, 'atEnd の定義行がある');
+  assert.ok(!/current\s*>=\s*list\.length/.test(atEndLine), 'atEnd に終了カードの条件を含めない(終端を atEnd に戻すと自動送りが止まる)');
+});
+
+test('feed.js(#318): 終端の判定は isEnd として atEnd から分離されている', () => {
+  assert.match(frameBody, /const isEnd = list\.length > 0 && current >= list\.length;/, 'isEnd は list.length > 0 && current >= list.length で別に定義する');
+});
+
+test('feed.js(#318): 満了時は isEnd の分岐で navTarget=0 を立てて go(0) で先頭へ戻り、フォーカスは移さない(通常時は step(1))', () => {
+  const adv = frameBody.slice(frameBody.indexOf('if (r.advance)'));
+  assert.ok(adv.startsWith('if (r.advance)'), '満了の分岐が frame 内にある');
+  const endBranch = adv.slice(adv.indexOf('if (isEnd)'), adv.indexOf('else step(1)'));
+  assert.ok(endBranch.includes('if (isEnd)'), '満了時は isEnd で分岐する');
+  assert.ok(endBranch.includes('navTarget = 0'), '復帰前に navTarget = 0 を立てる');
+  assert.match(endBranch, /go\(0\)/, 'go(0) で先頭へ戻る');
+  assert.ok(endBranch.indexOf('navTarget = 0') < endBranch.indexOf('go(0)'), 'navTarget = 0 は go(0) より前');
+  assert.ok(!/\.focus\(/.test(endBranch), '終端からの自動復帰ではフォーカスを移さない(「最初に戻る」ボタンの手動操作と違う点)');
+  assert.match(adv, /else step\(1\);/, '終端でない満了は従来どおり step(1)');
+});
