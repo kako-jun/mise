@@ -35,7 +35,7 @@ function draw(opacity=1) {
   if(cat.dataset.pose!==pose) cat.dataset.pose=pose;
   const bob=state==='walk' && step===1 ? -1 : 0; // lift 1px on the alternate leg frame
   const sink=pose==='crouch' ? 1 : 0; // crouch sits 1px lower against the platform
-  const flip=state==='groom' ? groomFlip : (target && target.x<x ? -1 : 1); // grooming mirrors at random, so either paw/leg takes a turn
+  const flip=state==='groom' ? groomFlip : (target && target.x>=x ? -1 : 1); // the side-profile sprite faces left unflipped, so flip it to face right; grooming mirrors at random, so either paw/leg takes a turn
   cat.style.transform=`translate(${Math.round(x-10)}px, ${Math.floor(y-21)+bob+sink}px) scaleX(${flip})`;
 }
 function loop(now) {
