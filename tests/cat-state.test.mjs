@@ -428,12 +428,31 @@ test('向き(#314): appear 中(target なし)は scaleX(1) で従来どおり', 
   assert.equal(scaleXOf(h), '1');
 });
 
-test('向き(#314): 着地後の wait 中(target なし)は scaleX(1) で従来どおり', () => {
+test('向き(#314): 右移動の着地後の wait で、着地 crouch の窓内(150ms未満)は scaleX(-1)(着地時の向き保持)', () => {
   const h = toRightJump();
-  h.frame(2900); // 着地 → wait(target は null に戻る)
-  h.frame(2950);
+  h.frame(2900); // 着地 → wait(target は null に戻り、landedFlip=-1 が記録される)
+  h.frame(2950); // 着地後 50ms: crouch の窓内
   assert.equal(h.cat.dataset.phase, 'wait');
-  assert.equal(scaleXOf(h), '1');
+  assert.equal(h.cat.dataset.pose, 'crouch', '着地 crouch の窓内であることを確認');
+  assert.equal(scaleXOf(h), '-1', '窓内は着地時の向き(右向き)が保持される');
+});
+
+test('向き(#314): 右移動の着地後の wait で、着地 crouch の窓を過ぎたら scaleX(1) に戻る', () => {
+  const h = toRightJump();
+  h.frame(2900); // 着地 → wait
+  h.frame(3050); // 着地後 150ms ちょうど: 窓を過ぎる(< 150 で判定)
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, '', '着地 crouch が解除されていることを確認');
+  assert.equal(scaleXOf(h), '1', '窓を過ぎたら静止時の従来どおり scaleX(1)');
+});
+
+test('向き(#314): 左移動の着地後の wait では、着地 crouch の窓内でも scaleX(1)', () => {
+  const h = toLeftJump();
+  h.frame(5500); // 着地 → wait(target は null に戻り、landedFlip=1 が記録される)
+  h.frame(5550); // 着地後 50ms: crouch の窓内
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, 'crouch', '着地 crouch の窓内であることを確認');
+  assert.equal(scaleXOf(h), '1', '左移動の landedFlip=1 のため窓内でも左向きのまま');
 });
 
 test('向き(#314): 右移動 jump 中盤の translate は従来計算どおり(反転変更の副作用なし)', () => {
@@ -453,6 +472,19 @@ test('向き(#314): 右移動 jump 中に reset 割り込みが入っても reti
   h.frame(2450); // retire 経過 66ms
   assert.equal(h.cat.dataset.phase, 'retire');
   assert.equal(scaleXOf(h), '-1', '割り込み時点の移動方向(右向き)が retire 中も保たれる');
+});
+
+test('向き(#314): 左移動 jump 中に reset 割り込みが入っても retire 中は scaleX(1) が保たれる', () => {
+  const h = toLeftJump();
+  h.frame(4984); // air(u=0.5)、左向きに飛行中
+  assert.equal(h.cat.dataset.pose, 'air');
+  assert.equal(scaleXOf(h), '1');
+  h.setNow(4984);
+  h.fireWindow('scroll'); // reset 割り込み → retire(from/target は retire 完了まで保持される)
+  assert.equal(h.cat.dataset.phase, 'retire');
+  h.frame(5050); // retire 経過 66ms
+  assert.equal(h.cat.dataset.phase, 'retire');
+  assert.equal(scaleXOf(h), '1', '割り込み時点の移動方向(左向き)が retire 中も保たれる');
 });
 
 test('jump ポーズの境界(u=0.55): 境界時刻を跨ぐ 1ms で air から fall になる', () => {
