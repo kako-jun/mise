@@ -856,7 +856,7 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#318 レビュー+#323 マージ): feed.css の参照は ?v=26 ちょうどで、?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
+test('index.html(#330): feed.css の参照は ?v=26 ちょうどで、?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
   assert.ok(html.includes('/feed.css?v=26'), 'feed.css?v=26 を参照する(#330 で内容が変わったため版上げ)');
   assert.ok(!html.includes('feed.css?v=25'), '#318・#323 マージ時点の ?v=25 が残っていない');
   assert.ok(!html.includes('feed.css?v=24'), '#318・#323 がそれぞれ付けた ?v=24 が残っていない');
@@ -1220,7 +1220,7 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323): フックのキャッシュ版数は feed.js?v=31 / feed.css?v=26 に上がっている(TC-29。#318 とのマージで合体内容のため最大値+1)', () => {
+test('index.html(#323+#330): フックのキャッシュ版数は feed.js?v=31 / feed.css?v=26 に上がっている(TC-29。feed.js は #318 とのマージで合体内容のため最大値+1、feed.css は #330 で版上げ)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
   assert.ok(hook.includes('/feed.js?v=31'), 'feed.js は v=31');
   assert.ok(hook.includes('/feed.css?v=26'), 'feed.css は v=26');
