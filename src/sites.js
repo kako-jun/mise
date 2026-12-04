@@ -159,15 +159,18 @@ const ftsTerms = q => queryTerms(q).filter(t => [...t].length >= FTS_MIN_CHARS).
 //   入らないことがある（x.com の search_text に www.x.com は無い）。そのため候補が 2 つのときは、完全一致の段を部分一致で絞らず（範囲・カテゴリ・タグでは絞る）、
 //   部分一致に入らない段のサイトの数を総件数に足す（数え方は runQuery の total）。一覧は「完全一致の段 + （部分一致 − 段）」で重複・欠落はない。
 //   候補が検索語だけのときは、段も部分一致で絞る（鍵 = 検索語のサイトは部分一致に必ず入るので集合は今と同じ。総件数の読み足しもしない）。
-//   かなの両形を足した候補も loose になるが、かな違いのサイトは部分一致に必ず入るので同じく集合・総件数は変わらない（relevanceKeys のコメント参照）。
+//   かなの両形を足した候補も loose になるが、埋め直し済みの行ではかな違いのサイトは部分一致に必ず入るので同じく集合・総件数は変わらない。
+//   暫定 search_text（lower のみ）の行では部分一致に入らない分があるが、その分は outsideHits で総件数に足し込まれるため総件数はそちらでも合う（relevanceKeys のコメント参照）。
 const relevanceBase = q => {
   const s = q.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/+$/, ''), t = /^www\..*\./.test(s) ? s.slice(4) : s;
   return t && t !== q ? [q, t] : [q];
 };
 // 鍵はトリガが lower(trim()) だけで作るので、名前のかなは元の形（ひらがな/カタカナ）のまま残る。一方、検索語は normalizeSearch で
 // カタカナに寄るため、そのままだとひらがな表記の名前の鍵と等値で一致しない（#230）。そこで候補ごとにひらがな形も足し、両形の鍵に当てる。
-// 候補が増えると loose（段を部分一致で絞らない扱い）になるが、かな違いのサイトは search_text 側もカタカナに寄っているので部分一致には
-// 必ず入り、outsideHits の足し込みは 0 のまま（集合・総件数は変わらない）。
+// 候補が増えると loose（段を部分一致で絞らない扱い）になる。埋め直し済みの行では、かな違いのサイトは search_text 側もカタカナに
+// 寄っているので部分一致に必ず入り、outsideHits の足し込みは 0 のまま（集合・総件数は変わらない）。暫定 search_text（lower のみ）の
+// 行では「部分一致に必ず入る」は成り立たず、完全一致の段のサイトが部分一致に入らないことがあるが、その場合は outsideHits で
+// 足し込まれる（loose 扱いで段を部分一致で絞らないため、一覧・総件数の結果は正しい）。
 export const relevanceKeys = q => {
   const out = [];
   for (const k of relevanceBase(q)) { out.push(k); const h = toHiragana(k); if (h !== k && !out.includes(h)) out.push(h); }
