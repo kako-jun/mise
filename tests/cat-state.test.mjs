@@ -44,11 +44,12 @@ function loadCat({ randoms = [], motionMatches = false } = {}) {
     addEventListener() {},
   };
   let rafCb = null;
+  const winListeners = new Map(); // window の scroll/resize リスナ(reset)を発火できるよう保持する
   const math = Object.create(Math);
   math.random = () => (queue.length ? queue.shift() : 0.5);
   vm.runInNewContext(code, {
     document: doc,
-    window: { addEventListener() {} },
+    window: { addEventListener(type, fn) { if (!winListeners.has(type)) winListeners.set(type, []); winListeners.get(type).push(fn); } },
     matchMedia: () => motion,
     getComputedStyle: () => ({ font: '10px sans-serif' }),
     performance: { now: () => 0 },
@@ -64,7 +65,8 @@ function loadCat({ randoms = [], motionMatches = false } = {}) {
     assert.ok(cb, 'rAF コールバックが登録されている');
     cb(now);
   };
-  return { cat, frame, doc, hasRaf: () => rafCb !== null };
+  const fireWindow = type => { for (const fn of winListeners.get(type) || []) fn(); };
+  return { cat, frame, doc, hasRaf: () => rafCb !== null, fireWindow };
 }
 
 // 共通の前半: 読み込み時 randomArc / 出現先の抽選 / 最初の wait 長(0.5→700ms)
@@ -194,7 +196,7 @@ test('jump のポーズ: crouch → air → fall → 着地 crouch が 150ms で
   at(3050, '');       // 着地後 150ms で解除(< 150 で判定)
 });
 
-test('walk の step 反転: 140ms ごとに dataset.step が切り替わり、step=1 では 1px 浮く', () => {
+test('walk の step 反転: 140ms ごとに dataset.step が切り替わり、反転したフレーム自体で 1px 浮く(bob)', () => {
   const h = toFirstDecision([0.9, 0.5, 0.5, 0.5]);
   h.frame(1000); // walk 開始、stepAt=1000
   assert.equal(h.cat.dataset.step, '0');
@@ -202,11 +204,9 @@ test('walk の step 反転: 140ms ごとに dataset.step が切り替わり、st
   h.frame(1139); // 139ms: まだ反転しない
   assert.equal(h.cat.dataset.step, '0');
   const ty0 = ty();
-  h.frame(1140); // 140ms: 反転する
+  h.frame(1140); // 140ms: 反転し、その同じフレームの draw で bob=-1px が付く(step 反転は draw の前)
   assert.equal(h.cat.dataset.step, '1');
-  h.frame(1141); // step=1 で draw されると bob=-1px
-  assert.equal(h.cat.dataset.step, '1');
-  assert.equal(ty(), ty0 - 1, 'step=1 のフレームは 1px 浮く');
+  assert.equal(ty(), ty0 - 1, '反転したフレーム自体の transform で 1px 浮く');
   h.frame(1280); // 次の 140ms で 0 に戻る
   assert.equal(h.cat.dataset.step, '0');
 });
@@ -226,4 +226,68 @@ test('prefers-reduced-motion ではループが始まらず猫は hidden のま�
   assert.ok(h.cat.attrs.has('hidden'), 'hidden のまま');
   assert.equal(h.hasRaf(), false, 'rAF は登録されない');
   assert.equal(h.cat.dataset.phase, undefined, 'phase は進まない');
+});
+
+test('reset 割り込み(groom 中): scroll リスナ経由の reset で retire になり、その後 dormant へ進み pose が \'\' に戻る', () => {
+  const h = toGroom({ roll: 0.5 }); // wash、groom は frame(1000) 開始・長さ 3200ms
+  h.frame(1500);
+  assert.equal(h.cat.dataset.phase, 'groom');
+  assert.equal(h.cat.dataset.pose, 'groom-wash', '割り込み前は groom のポーズが出ている');
+  h.fireWindow('scroll'); // window scroll → reset()
+  assert.equal(h.cat.dataset.phase, 'retire', 'groom 中の reset で retire になる');
+  h.frame(1600); // retire は performance.now()=0 起点の 300ms。t>=1 で dormant へ
+  assert.equal(h.cat.dataset.phase, 'dormant', 'retire の時間切れで dormant へ進む');
+  assert.equal(h.cat.dataset.pose, '', 'pose が \'\' に戻る');
+});
+
+test('reset 割り込み(jump 中): scroll リスナ経由の reset で retire になり、その後 dormant へ進み pose が \'\' に戻る', () => {
+  const h = toFirstDecision([0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+  h.frame(1000); // walk 開始
+  h.frame(1700); // jump 開始(長さ 1200ms)
+  h.frame(1800);
+  assert.equal(h.cat.dataset.phase, 'jump');
+  assert.equal(h.cat.dataset.pose, 'crouch', '割り込み前は jump のポーズが出ている');
+  h.fireWindow('scroll'); // window scroll → reset()
+  assert.equal(h.cat.dataset.phase, 'retire', 'jump 中の reset で retire になる');
+  h.frame(1900); // retire の時間切れで dormant へ
+  assert.equal(h.cat.dataset.phase, 'dormant', 'retire の時間切れで dormant へ進む');
+  assert.equal(h.cat.dataset.pose, '', 'pose が \'\' に戻る');
+});
+
+test('jump の弧: 中盤(u=0.5)の transform の Y から求めた弧の高さが期待値 35px(26〜44px の範囲内)', () => {
+  // 足場 A(x=140,y=100)→B(x=200,y=160)。読み込み時の randomArc 抽選は PREFIX 先頭の 0.5 → 26+0.5*(44-26)=35px。
+  const h = toFirstDecision([0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+  h.frame(1000); // walk 開始(長さ 700ms)
+  h.frame(1700); // jump 開始(長さ 1200ms)
+  h.frame(2384); // 経過 684ms → t=0.57 → u=(0.57-0.14)/0.86=0.5(中盤)
+  assert.equal(h.cat.dataset.phase, 'jump');
+  assert.equal(h.cat.dataset.pose, 'air');
+  const ty = Number(h.cat.style.transform.match(/translate\(-?\d+px, (-?\d+)px\)/)[1]);
+  // 直線補間なら中盤の足場 Y は 100+(160-100)*0.5=130 → transform の Y は 130-21=109。実測との差が弧の高さ。
+  const arc = 109 - ty;
+  assert.equal(arc, 35, '弧の高さは乱数スタブから決まる期待値どおり(26+0.5*18)');
+  assert.ok(arc >= 26 && arc <= 44, '弧の高さが random(26,44) の範囲内');
+});
+
+test('jump ポーズの境界(t=0.14 ちょうど): その時刻で crouch でなくなる(air 側に入る)', () => {
+  const h = toFirstDecision([0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+  h.frame(1000); // walk 開始
+  h.frame(1700); // jump 開始(長さ 1200ms)
+  h.frame(1867); // 経過 167ms → t=0.1391… < 0.14: まだ crouch
+  assert.equal(h.cat.dataset.pose, 'crouch');
+  h.frame(1868); // 経過 168ms → t=168/1200=0.14 ちょうど: t<0.14 でなくなる
+  assert.equal(h.cat.dataset.pose, 'air', 't=0.14 ちょうどで crouch でなく air 側に入る');
+});
+
+test('jump ポーズの境界(u=0.55): 境界時刻を跨ぐ 1ms で air から fall になる', () => {
+  // u=0.55 になる時刻は jump 開始+0.613*1200=2435.6ms。整数 ms のフレームでは 2435(air)→2436(fall)で跨ぐ。
+  // 注: (0.613-0.14)/0.86 は二進浮動小数点で 0.5499999999999999 になり、u=0.55 ちょうどの値は
+  // 実装の演算では到達不能(次の表現可能値は 0.5500000000000002)。そのため境界は前後 1ms で挟んで固定する。
+  const h = toFirstDecision([0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+  h.frame(1000); // walk 開始
+  h.frame(1700); // jump 開始(長さ 1200ms)
+  h.frame(2435); // 経過 735ms → u=(735/1200-0.14)/0.86=0.5494… < 0.55
+  assert.equal(h.cat.dataset.pose, 'air', 'u=0.55 の手前は air');
+  h.frame(2436); // 経過 736ms → u=0.5503… >= 0.55
+  assert.equal(h.cat.dataset.pose, 'fall', 'u=0.55 を越えたら fall');
 });
