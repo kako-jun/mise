@@ -260,7 +260,7 @@
   function markSeen(site) {
     if (!site || seen.sites[site.id]) return;
     seen.sites[site.id] = new Date().toISOString(); storage.set(SEEN_KEY, JSON.stringify(seen));
-    const n = seenCount(); updateSeenBadge(); surfHop();
+    const n = seenCount(); updateSeenBadge(); surfNumPop();
     if (!reduced.matches) { const num = $('.f-seen-num'); num && num.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 380, easing: 'ease-out' }); }
     if (MILESTONES.includes(n)) { const kit = $('.f-kittens'); if (kit) { kit.innerHTML = kittensHtml(); const last = kit.lastElementChild;
       if (last && !reduced.matches) { const a = last.animate([{ opacity: 0, transform: 'translateY(-14px) rotate(-20deg)' }, { opacity: 1, transform: 'translateY(2px)' }, { transform: 'translateY(0)' }], { duration: 700, easing: 'ease-out' }); addEventListener('pointerdown', () => a.finish(), { once: true }); } } }
@@ -379,11 +379,11 @@
     for (const el of [$('.f-surf-rig', b), $('.f-surf-num', b)]) el.addEventListener('animationend', () => el.classList.remove('is-hop'));
     return b;
   }
-  // 増えるたびに猫が板の上で跳ね、数字がふくらむ。reduced-motion では何もしない(数字の更新だけ)
-  function surfHop() {
-    if (reduced.matches) return;
-    for (const el of [$('.f-surf-rig'), $('.f-surf-num')]) { if (!el) continue; el.classList.remove('is-hop'); void el.getBoundingClientRect(); el.classList.add('is-hop'); }
-  }
+  // 猫の跳ねと数字のふくらみは契機が別(#315)。猫は「現在のカードが切り替わった瞬間」(start の IntersectionObserver)、
+  // 数字は件数が変わる契機(markSeen)で出す。reduced-motion ではどちらも何もしない(数字の更新だけ)
+  function hopEl(el) { if (!el) return; el.classList.remove('is-hop'); void el.getBoundingClientRect(); el.classList.add('is-hop'); }
+  function surfHopRig() { if (reduced.matches) return; hopEl($('.f-surf-rig')); }
+  function surfNumPop() { if (reduced.matches) return; hopEl($('.f-surf-num')); }
 
   // 全カードの空の枠(高さ固定・snap の位置を持つ)を先に並べ、中身は窓(現在の前 WIN_BEHIND 枚〜後 WIN_AHEAD 枚)だけ描く(#278)。窓の外は捨てる
   let endEl = null, winTimer = 0, winIdx = -1;
@@ -565,10 +565,12 @@
     root.append(bar, scroller, nav, hint, panel, progress); renderBar(); new ResizeObserver(() => root.style.setProperty('--bar-h', bar.offsetHeight + 'px')).observe(bar); new ResizeObserver(() => { clearIdlePan(); panFit(activeHeroes()); }).observe(scroller); document.body.append(root);
     scroller.addEventListener('scroll', () => { lastScrollAt = performance.now(); kick(); window.dispatchEvent(new Event('mise-globe-busy')); scheduleWindow(); }, { passive: true }); bindSettle();
     scroller.addEventListener('scrollend', () => { lastScrollAt = -1e9; seenIfSettled(); }); // スクロール中は背面の地球の描画を休ませる(#196)
+    let surfPrimed = false; // 初回のコールバック(current の初期確定)では跳ねさせない。以後の実際の切り替わりでだけ跳ねる(#315)
     observer = new IntersectionObserver(entries => {
+      const wasPrimed = surfPrimed; surfPrimed = true;
       let settled = false; // 送り先に着いた(または指で止めた)とき true。連続送りの通過点は数えない(#277)
       for (const e of entries) if (e.isIntersecting) {
-        const idx = e.target.dataset.index; const prevCur = current; current = idx === 'end' ? list.length : Number(idx); if (current !== prevCur && autoPaused) setPaused(false); settled = navTarget === current; if (navTarget === current) navTarget = null; auto.reset(); kick();
+        const idx = e.target.dataset.index; const prevCur = current; current = idx === 'end' ? list.length : Number(idx); if (current !== prevCur) { if (autoPaused) setPaused(false); if (wasPrimed) surfHopRig(); } settled = navTarget === current; if (navTarget === current) navTarget = null; auto.reset(); kick();
         updateButtons(); fly(idx === 'end' ? null : list[current]);
       }
       for (const e of entries) {
