@@ -59,7 +59,8 @@
   function rootCat(id) { let n = categories.find(c => c.id === id); const seen = new Set(); while (n && n.parent_id && !seen.has(n.id)) { seen.add(n.id); n = categories.find(c => c.id === n.parent_id); } return n || null; }
   // 一覧(app.js)の categoryPath と同じ: 祖先を辿って階層の id 配列(根→自身)を返す。循環時は辿れたところまで（重複なし）を返す（#327）
   function categoryPath(id) { const path = []; const seen = new Set(); let n = categories.find(c => c.id === id); while (n && !seen.has(n.id)) { seen.add(n.id); path.unshift(n.id); n = categories.find(c => c.id === n.parent_id); } return path; }
-  const catName = c => c[language === 'ja' ? 'name_ja' : 'name_en'];
+  // カテゴリ名: 画面の言語の名前が空(空白のみ含む)なら他言語の名前で代替する(#328。サイト名 #167 と同型。カテゴリには言語共通名が無いので、両方空なら空文字になる=呼び出し側が空リンクにしないよう扱う)
+  const catName = c => [c[language === 'ja' ? 'name_ja' : 'name_en'], c[language === 'ja' ? 'name_en' : 'name_ja']].find(v => v && v.trim()) || '';
   // /api/sites は 1 サイト 1 行（category_ids を持つ）。同じ id が複数ページに跨っても 1 件にまとめる
   function build(rows) {
     const map = new Map();
@@ -187,7 +188,10 @@
       const pth = categoryPath(id);
       pth.forEach((part, i) => {
         if (i) cats.append(' › ');
-        const a = document.createElement('a'); a.className = 'f-cat'; a.textContent = catName(categories.find(c => c.id === part)); a.href = globalThis.MiseFeedEntry.feedEntryHref(scope, pth.slice(0, i + 1)); cats.append(a);
+        const label = catName(categories.find(c => c.id === part));
+        // 両言語とも名前が無いカテゴリは空リンクにせず、id をテキストで出す(#328。下のカテゴリ別内訳で「引けないときは id」の流儀に合わせる。階層の段数と区切りも保つ)
+        if (!label) { cats.append(part); return; }
+        const a = document.createElement('a'); a.className = 'f-cat'; a.textContent = label; a.href = globalThis.MiseFeedEntry.feedEntryHref(scope, pth.slice(0, i + 1)); cats.append(a);
       });
     });
     body.append(cats);
@@ -309,7 +313,7 @@
     const sec = (title, node) => { const h3 = mk('h3'); h3.textContent = title; panel.append(h3, node); };
     sec(t('byMonth'), breakdown([...months].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 6), k => k));
     if (countries.size) sec(t('byCountry'), breakdown(sortDesc(countries).slice(0, 6), k => (window.MISE_COUNTRIES && window.MISE_COUNTRIES[k] ? window.MISE_COUNTRIES[k][language] : t('noCountry'))));
-    if (cats.size) sec(t('byCat'), breakdown(sortDesc(cats).slice(0, 6), k => { const c = categories.find(x => x.id === k); return c ? c[language === 'ja' ? 'name_ja' : 'name_en'] : k; }));
+    if (cats.size) sec(t('byCat'), breakdown(sortDesc(cats).slice(0, 6), k => { const c = categories.find(x => x.id === k); return c ? catName(c) || k : k; }));
     const acts = mk('div', 'f-panel-acts');
     const ex = mk('button', '', { type: 'button' }); ex.textContent = t('exportJson');
     ex.addEventListener('click', () => { const a = mk('a', '', { download: 'mise-seen.json', href: URL.createObjectURL(new Blob([JSON.stringify(seen, null, 1)], { type: 'application/json' })) }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); });
