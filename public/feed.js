@@ -31,8 +31,10 @@
   const language = savedLang === 'ja' || savedLang === 'en' ? savedLang : (((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase().indexOf('ja') === 0 ? 'ja' : 'en');
   const newTab = storage.get('mise-external-new-tab') === 'true';
   const t = k => words[language][k];
-  // サイト名: 画面の言語の名前があればそれ、無ければ言語共通の name(#167)
-  const siteName = s => (language === 'ja' ? s.name_ja : s.name_en) || s.name;
+  // サイト名: 画面の言語の名前があればそれ、無ければ言語共通の name(#167)。正本は共有の public/site-name.js で、読み込み失敗でも名前は出すため同じ規則を保険に残す
+  const siteName = s => globalThis.MiseSiteName ? globalThis.MiseSiteName(s, language) : (language === 'ja' ? s.name_ja : s.name_en) || s.name;
+  // 表示名(#267): 可視テキスト(.f-name 見出し)だけ site-name.js で短縮する(正式名 siteName は aria-label・title 用にフルで保つ)。共有が無ければ短縮せず正式名を出す
+  const siteDisplayName = s => globalThis.MiseSiteDisplayName ? globalThis.MiseSiteDisplayName(s, language) : siteName(s);
   // 件数の桁区切り(表示言語に合わせる)。「SEEN 000128」のような固定桁の意匠には使わない
   const fmt = n => L.fmtCount(n, language);
 
@@ -168,7 +170,7 @@
       }
     }
     const body = document.createElement('div'); body.className = 'f-body';
-    const h = document.createElement('h2'); h.id = `f-name-${i}`; h.className = 'f-name'; h.textContent = siteName(s);
+    const h = document.createElement('h2'); h.id = `f-name-${i}`; h.className = 'f-name'; h.textContent = siteDisplayName(s);
     const useEn = language === 'en' && s.description_en, p = document.createElement('p'); p.className = 'f-desc'; p.textContent = useEn ? s.description_en : s.description_ja + t('fallback'); if (language === 'en' && !useEn) p.lang = 'ja';
     body.append(h);
     const host = globalThis.MiseSiteHost && globalThis.MiseSiteHost(s.url); if (host) { const hs = document.createElement('p'); hs.className = 'f-host'; hs.textContent = host; body.append(hs); }
