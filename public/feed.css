@@ -40,12 +40,14 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
 #feed .f-surf-text { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
 #feed .f-surf-label { font-size: 10px; line-height: 1; letter-spacing: .04em; color: #ffe9c4; text-shadow: 0 0 3px rgba(0,0,0,.9), 0 1px 2px rgba(0,0,0,.9); white-space: nowrap; }
 #feed .f-surf-num { display: block; font: 12px/1 "MISE Dot Digits", ui-monospace, monospace; letter-spacing: 0; color: #ffd24a; text-shadow: 0 1px 0 #7a3c00, 0 0 8px rgba(255,170,40,.45); font-variant-numeric: tabular-nums; transform-origin: right center; }
-/* 波(周期60px・左へ進む崩れる波の断面)とボードの上下・傾きは 3.3s で同期。タイル内位相 u(0〜59) の実測: 16〜36 は谷(y24 の点々・y25 の点々・y26 全面)、37〜51 がフェイス〜クレスト、52〜59 と周期をまたいだ 0〜15 が背面(沖側)。
+/* 波(周期60px・左へ進む崩れる波の断面)・ボードの上下と傾き・しぶき・しっぽは 3.3s で同期。タイル内位相 u(0〜59) の実測: 16〜36 は谷(y24 の点々・y25 の点々・y26 全面)、37〜51 がフェイス〜クレスト、52〜59 と周期をまたいだ 0〜15 が背面(沖側)。
    フェイスはクレストに近づくほど段差ランが単調に詰まる: topY23 が u37〜41 の 5列 → 22 が u42〜45 の 4列 → 21 が u46〜48 の 3列 → 20 のクレスト plateau が u49〜51 の 3列(中心 u=50)。背面は 1段ごとに 8列かけて下る: 21 が u52〜59 → 22 が u0〜7 → 23 が u8〜15 で、周期をまたいで次の谷(y24)へ連続する。背面の各ラン(8列)はフェイスの各ラン(5・4・3列)より全て広く、平均勾配もクレストの基準点を plateau 中心(u=50)に統一して測ると、フェイスが谷際(y24)からクレストまで 4px/13列(50−37) ≒ 0.31/列、背面はクレストから次の谷まで 4px/26列(76−50、76 は周期をまたいで最初に名目谷 y24 に戻る相対列) ≒ 0.15/列で、フェイスが約 2 倍急。
    泡キャップ(y19, u47〜53)の中心も u=50 で、本体 plateau と同心。クレスト中心がボード中心(x=20)の下を通過するのは flow の変位が 30px のときで、flow は steps(60) で 1px 刻みに進むため変位は整数 px にしかならず、通過位相は 30/60 = 50.0% ちょうどに来る。bob のピーク(最大の持ち上げ・右上がり最大 -5°)を 50% に合わせた。
    ボード下のタイル位相 u = (20 + 変位 d) mod 60 の対応: d=0(0%)で u=20 谷、d=17〜28(28〜47%)で u37〜48 フェイス、d=29〜31(48〜52%)で u49〜51 クレスト、d=32〜55(53〜92%)で背面(u52〜59 → u0〜15)、d=56〜59(93〜98%)で谷へ戻る。
-   谷ではほぼ水平、フェイスがボード下に来るにつれ右上がり(負の回転)が強まり、背面では斜面に合わせて逆に左上がり(正の回転、最大 +1.5°)に傾いてから谷で落ち着く */
-@keyframes f-surf-bob { 0%, 100% { transform: translateY(0) rotate(0); } 25% { transform: translateY(-.5px) rotate(-.5deg); } 37% { transform: translateY(-2px) rotate(-3deg); } 50% { transform: translateY(-3.5px) rotate(-5deg); } 62% { transform: translateY(-1.5px) rotate(1.5deg); } 75% { transform: translateY(-1px) rotate(1.5deg); } 88% { transform: translateY(-.5px) rotate(1deg); } }
+   谷の点(0%/100%)を過ぎたらすぐ傾き始める(#320: 旧設計は 0〜25% が -0.5° 以内に留まっていた)。フェイスがボード下に来るにつれ右上がり(負の回転)が 12%→25%→37% と段階的に強まって 50% で最大になり、背面では斜面に合わせて逆に左上がり(正の回転、最大 +1.5°)に傾いてから谷へ戻る。translateY も回転と連動させ、斜面に沿って持ち上がるよう段階的に深める(#320 で意図的に変更): 0%/100% 0、12% -1px(新規)、25% -1.5px、37% -2.5px、50% -3.5px、62% -2px、75% -1px、88% -0.5px */
+@keyframes f-surf-bob { 0%, 100% { transform: translateY(0) rotate(0); } 12% { transform: translateY(-1px) rotate(-2deg); } 25% { transform: translateY(-1.5px) rotate(-3deg); } 37% { transform: translateY(-2.5px) rotate(-4deg); } 50% { transform: translateY(-3.5px) rotate(-5deg); } 62% { transform: translateY(-2px) rotate(1.5deg); } 75% { transform: translateY(-1px) rotate(1.5deg); } 88% { transform: translateY(-.5px) rotate(1deg); } }
+/* しっぽの反応(#320): cat.js の groom-back(後ろ向きでしっぽを左右に揺らす)の流用。しっぽだけを .f-surf-tail に分離し、付け根(左下)を軸に、ボードのピーク(50%)で跳ね上がって左右に揺れる。同じ 3.3s 周期で bob と同期し、rig の .is-hop(アニメーション差し替え)とは別要素なので競合しない */
+@keyframes f-surf-tail { 0%, 40% { transform: rotate(0); } 50% { transform: rotate(-8deg); } 60% { transform: rotate(6deg); } 72% { transform: rotate(-3deg); } 84%, 100% { transform: rotate(0); } }
 @keyframes f-surf-flow { from { transform: translateX(0); } to { transform: translateX(-60px); } }
 @keyframes f-surf-splash { 0%, 52% { opacity: 0; transform: translateY(2px); } 63% { opacity: 1; transform: translateY(-1px); } 80%, 100% { opacity: 0; transform: translateY(-3px); } }
 @keyframes f-surf-hop { 0% { transform: translateY(0) rotate(0); } 30% { transform: translateY(-9px) rotate(-8deg); } 60% { transform: translateY(1px) rotate(-3deg); } 100% { transform: translateY(0) rotate(0); } }
@@ -54,6 +56,7 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
   #feed .f-surf-rig { transform-box: fill-box; transform-origin: center bottom; animation: f-surf-bob 3.3s ease-in-out infinite; }
   #feed .f-surf-wave { animation: f-surf-flow 3.3s steps(60) infinite; }
   #feed .f-surf-splash { transform-box: fill-box; transform-origin: center bottom; animation: f-surf-splash 3.3s ease-in-out infinite; }
+  #feed .f-surf-tail { transform-box: fill-box; transform-origin: left bottom; animation: f-surf-tail 3.3s ease-in-out infinite; }
   #feed .f-surf-rig.is-hop { animation: f-surf-hop .5s ease-out 1; }
   #feed .f-surf-num.is-hop { animation: f-surf-pop .38s ease-out 1; }
 }
