@@ -185,9 +185,10 @@
       const pth = categoryPath(id);
       pth.forEach((part, i) => {
         if (i) cats.append(' › ');
+        const label = catName(categories.find(c => c.id === part));
         // 両言語とも名前が無いカテゴリは空リンクにせず、id をテキストで出す(#328。下のカテゴリ別内訳で「引けないときは id」の流儀に合わせる。階層の段数と区切りも保つ)
-        if (!catName(categories.find(c => c.id === part))) { cats.append(part); return; }
-        const a = document.createElement('a'); a.className = 'f-cat'; a.textContent = catName(categories.find(c => c.id === part)); a.href = globalThis.MiseFeedEntry.feedEntryHref(scope, pth.slice(0, i + 1)); cats.append(a);
+        if (!label) { cats.append(part); return; }
+        const a = document.createElement('a'); a.className = 'f-cat'; a.textContent = label; a.href = globalThis.MiseFeedEntry.feedEntryHref(scope, pth.slice(0, i + 1)); cats.append(a);
       });
     });
     body.append(cats);

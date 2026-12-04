@@ -1316,7 +1316,7 @@ test('feed(#323): 区切りは階層間が「 › 」・所属間が「 / 」で
 
 test('feed(#323): 各階層のリンク先はその階層までの累積パスの縦フィードで、名前は textContent で入れる(R5, TC-16)', () => {
   assert.match(catsBlock323, /a\.href = globalThis\.MiseFeedEntry\.feedEntryHref\(scope, pth\.slice\(0, i \+ 1\)\)/, 'href は pth.slice(0, i + 1) の累積パス');
-  assert.match(catsBlock323, /a\.className = 'f-cat'; a\.textContent = catName\(categories\.find\(c => c\.id === part\)\)/, '名前は textContent 経由');
+  assert.match(catsBlock323, /a\.className = 'f-cat'; a\.textContent = label/, '名前は textContent 経由');
   assert.ok(!/innerHTML/.test(catsBlock323), '新規ブロックに innerHTML は無い');
 });
 
@@ -1634,7 +1634,8 @@ test('feed .f-cats(#328): 片側だけ空の段は他言語の名前でリンク
 });
 
 test('feed .f-cats(#328): 空判定は catName の真偽で行い、リンクを作らない分岐の形を固定する(静的)', () => {
-  assert.match(catsBlock323, /if \(!catName\(categories\.find\(c => c\.id === part\)\)\) \{ cats\.append\(part\); return; \}/, '名前が引けなければ id を足してその段を終える');
+  assert.match(catsBlock323, /const label = catName\(categories\.find\(c => c\.id === part\)\);/, '段ごとに label を先に取る(catName は1回だけ呼ぶ)');
+  assert.match(catsBlock323, /if \(!label\) \{ cats\.append\(part\); return; \}/, '名前が引けなければ id を足してその段を終える');
 });
 
 test('feed カテゴリ別内訳(#328): 両方空ならラベルは id、片側空なら他言語名、通常は表示言語名、不在 id は id のまま', () => {
