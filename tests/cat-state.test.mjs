@@ -465,9 +465,26 @@ test('向き(#314): 右移動の着地 crouch 窓内(着地後50ms)に reset 割
   h.setNow(2950); // scroll 発火時点のフレーム時刻に performance.now() を合わせる
   h.fireWindow('scroll'); // reset 割り込み → retire(started=2950、landedAt=2900 との差は 50ms < 150ms)
   assert.equal(h.cat.dataset.phase, 'retire');
-  h.frame(3016); // retire 経過 66ms
+  h.frame(3016); // retire 経過 66ms(着地後 116ms)
   assert.equal(h.cat.dataset.phase, 'retire');
   assert.equal(scaleXOf(h), '-1', '着地 crouch 窓の最中に割り込まれた retire でも着地時の向き(右向き)が保持される');
+  // #321: 保持は retire 開始時刻(started=2950)基準の条件で決まるため、着地後 150ms を超えても
+  // retire が続く間は landedFlip が保持される。着地後 150ms 超の区間を直接固定する。
+  // 各フレームの前に setNow で performance.now() もフレーム時刻に同期させるので、保持条件が
+  // rAF の now 基準に変わっても performance.now() 基準に変わっても、以下のフレームで
+  // scaleX(1) に戻って落ちる(performance.now() はフレーム進行には使われないため同期しても無影響)。
+  h.setNow(3050); // フレーム時刻に performance.now() を合わせる
+  h.frame(3050); // 着地後 150ms ちょうど・retire 経過 100ms
+  assert.equal(h.cat.dataset.phase, 'retire');
+  assert.equal(scaleXOf(h), '-1', '着地後 150ms ちょうどでも retire 中は着地時の向き(右向き)が保持される');
+  h.setNow(3100); // フレーム時刻に performance.now() を合わせる
+  h.frame(3100); // 着地後 200ms・retire 経過 150ms
+  assert.equal(h.cat.dataset.phase, 'retire');
+  assert.equal(scaleXOf(h), '-1', '着地後 200ms(150ms 超)でも retire 中は着地時の向き(右向き)が保持される');
+  h.setNow(3249); // フレーム時刻に performance.now() を合わせる
+  h.frame(3249); // 着地後 349ms・retire 経過 299ms(retire duration 300ms の終了直前)
+  assert.equal(h.cat.dataset.phase, 'retire', 'retire 終了直前まで retire のままであることを確認');
+  assert.equal(scaleXOf(h), '-1', '着地後 349ms(retire 終了直前)でも着地時の向き(右向き)が保持される');
 });
 
 test('向き(#314): 右移動の着地後の wait で、着地後 149ms のフレーム自体の flip が scaleX(-1)(窓境界の直接固定)', () => {
