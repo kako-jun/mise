@@ -286,7 +286,7 @@ test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照す
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
   assert.ok(html.includes('/feed.css?v=27'), 'feed.css は ?v=27(#330 と #334 が共に ?v=26 を名乗ったため、合体内容に対して最大値+1)');
-  assert.ok(html.includes('/feed.js?v=33'), 'feed.js は ?v=33(#331 の削除で内容が変わったため)');
+  assert.ok(html.includes('/feed.js?v=34'), 'feed.js は ?v=34(#331 の削除とレビュー指摘の未使用変数除去で内容が変わったため)');
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js は ?v=12(#318 の版上げ。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -978,9 +978,10 @@ test('index.html(#330+#334 マージ): feed.css の参照は ?v=27 ちょうど�
   assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '27', '版数は 27(#330 と #334 が共に ?v=26 を名乗ったため合体内容に対して最大値+1)');
 });
 
-test('index.html(#318+#323 マージ+本変更): feed-lib.js は ?v=12(#318 の版上げ。本変更では lib の内容は変わらないため据え置き)、feed.js は ?v=33(#331 の削除で内容が変わったため再版上げ)', () => {
+test('index.html(#318+#323 マージ+本変更): feed-lib.js は ?v=12(#318 の版上げ。本変更では lib の内容は変わらないため据え置き)、feed.js は ?v=34(#331 の削除とレビュー指摘の未使用変数除去で内容が変わったため再版上げ)', () => {
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js?v=12 は #318 の版上げ(本変更では lib に手を入れていないため上げない)');
-  assert.ok(html.includes('/feed.js?v=33'), 'feed.js?v=33 は #331 の削除で内容が変わったための再版上げ');
+  assert.ok(html.includes('/feed.js?v=34'), 'feed.js?v=34 は #331 の削除とレビュー指摘の未使用変数除去で内容が変わったための再版上げ');
+  assert.ok(!html.includes('/feed.js?v=33'), '#331 の削除時点の ?v=33 が残っていない');
   assert.ok(!html.includes('/feed.js?v=32'), '#334 時点の ?v=32 が残っていない');
   assert.ok(!html.includes('/feed.js?v=31'), 'main 合体版の ?v=31 が残っていない');
   assert.ok(!html.includes('/feed.js?v=30'), '#323 時点の ?v=30 が残っていない');
@@ -1366,9 +1367,9 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+#331): フックのキャッシュ版数は feed.js?v=33 / feed.css?v=27 に上がっている(TC-29。feed.js は #331 の削除で ?v=33、feed.css は #330 と #334 が共に ?v=26 を名乗ったため合体内容に対して最大値+1 の 27)', () => {
+test('index.html(#323+#330+#334 マージ+#331): フックのキャッシュ版数は feed.js?v=34 / feed.css?v=27 に上がっている(TC-29。feed.js は #331 の削除とレビュー指摘の未使用変数除去で ?v=34、feed.css は #330 と #334 が共に ?v=26 を名乗ったため合体内容に対して最大値+1 の 27)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=33'), 'feed.js は v=33');
+  assert.ok(hook.includes('/feed.js?v=34'), 'feed.js は v=34');
   assert.ok(hook.includes('/feed.css?v=27'), 'feed.css は v=27');
 });
 

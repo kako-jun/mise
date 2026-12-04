@@ -276,7 +276,7 @@
   function markSeen(site) {
     if (!site || seen.sites[site.id]) return;
     seen.sites[site.id] = new Date().toISOString(); storage.set(SEEN_KEY, JSON.stringify(seen));
-    const n = seenCount(); updateSeenBadge(); surfNumPop();
+    updateSeenBadge(); surfNumPop();
     if ($('.f-panel') && !$('.f-panel').hidden) renderPanel();
   }
   function updateSeenBadge() {
