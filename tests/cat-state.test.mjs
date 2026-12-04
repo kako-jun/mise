@@ -44,6 +44,7 @@ function loadCat({ randoms = [], motionMatches = false } = {}) {
     addEventListener() {},
   };
   let rafCb = null;
+  let nowValue = 0; // performance.now() の返す時刻。既定 0 で既存テストの前提を保ち、必要なテストだけ setNow で進める
   const winListeners = new Map(); // window の scroll/resize リスナ(reset)を発火できるよう保持する
   const math = Object.create(Math);
   math.random = () => (queue.length ? queue.shift() : 0.5);
@@ -52,7 +53,7 @@ function loadCat({ randoms = [], motionMatches = false } = {}) {
     window: { addEventListener(type, fn) { if (!winListeners.has(type)) winListeners.set(type, []); winListeners.get(type).push(fn); } },
     matchMedia: () => motion,
     getComputedStyle: () => ({ font: '10px sans-serif' }),
-    performance: { now: () => 0 },
+    performance: { now: () => nowValue },
     requestAnimationFrame: cb => { rafCb = cb; return 1; },
     MutationObserver: class { observe() {} },
     innerWidth: 800,
@@ -66,7 +67,8 @@ function loadCat({ randoms = [], motionMatches = false } = {}) {
     cb(now);
   };
   const fireWindow = type => { for (const fn of winListeners.get(type) || []) fn(); };
-  return { cat, frame, doc, hasRaf: () => rafCb !== null, fireWindow };
+  const setNow = v => { nowValue = v; };
+  return { cat, frame, doc, hasRaf: () => rafCb !== null, fireWindow, setNow };
 }
 
 // 共通の前半: 読み込み時 randomArc / 出現先の抽選 / 最初の wait 長(0.5→700ms)
@@ -233,9 +235,12 @@ test('reset 割り込み(groom 中): scroll リスナ経由の reset で retire 
   h.frame(1500);
   assert.equal(h.cat.dataset.phase, 'groom');
   assert.equal(h.cat.dataset.pose, 'groom-wash', '割り込み前は groom のポーズが出ている');
+  h.setNow(1500); // scroll 発火時点のフレーム時刻(1500)に performance.now() を合わせる
   h.fireWindow('scroll'); // window scroll → reset()
   assert.equal(h.cat.dataset.phase, 'retire', 'groom 中の reset で retire になる');
-  h.frame(1600); // retire は performance.now()=0 起点の 300ms。t>=1 で dormant へ
+  h.frame(1799); // retire 開始(1500)から 299ms: まだ retire のまま(duration 300ms を時刻どおりに検証)
+  assert.equal(h.cat.dataset.phase, 'retire', 'retire 開始から 299ms ではまだ retire のまま');
+  h.frame(1800); // retire 開始から 300ms ちょうど: t>=1 で dormant へ
   assert.equal(h.cat.dataset.phase, 'dormant', 'retire の時間切れで dormant へ進む');
   assert.equal(h.cat.dataset.pose, '', 'pose が \'\' に戻る');
 });
@@ -247,9 +252,12 @@ test('reset 割り込み(jump 中): scroll リスナ経由の reset で retire �
   h.frame(1800);
   assert.equal(h.cat.dataset.phase, 'jump');
   assert.equal(h.cat.dataset.pose, 'crouch', '割り込み前は jump のポーズが出ている');
+  h.setNow(1800); // scroll 発火時点のフレーム時刻(1800)に performance.now() を合わせる
   h.fireWindow('scroll'); // window scroll → reset()
   assert.equal(h.cat.dataset.phase, 'retire', 'jump 中の reset で retire になる');
-  h.frame(1900); // retire の時間切れで dormant へ
+  h.frame(2099); // retire 開始(1800)から 299ms: まだ retire のまま(duration 300ms を時刻どおりに検証)
+  assert.equal(h.cat.dataset.phase, 'retire', 'retire 開始から 299ms ではまだ retire のまま');
+  h.frame(2100); // retire 開始から 300ms ちょうど: t>=1 で dormant へ
   assert.equal(h.cat.dataset.phase, 'dormant', 'retire の時間切れで dormant へ進む');
   assert.equal(h.cat.dataset.pose, '', 'pose が \'\' に戻る');
 });
