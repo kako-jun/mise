@@ -743,6 +743,10 @@ const assertScrimPreconditions = () => {
   assert.ok(scrimRule, '.f-scrim ルールがある');
   assert.ok(scrimBg, '.f-scrim に background がある');
 };
+// --scrim-top-fade の定義値(px の数値文字列)。定義が消えたら undefined を返し、
+// 呼び出し側で assert 化する(無防備に [1] を参照すると TypeError になり、
+// 名前付きテストの失敗として出ないため)
+const scrimTopFadePx = () => css.match(/--scrim-top-fade\s*:\s*([\d.]+)px\s*;/)?.[1];
 // 1層を「方向 + ストップ列」に分解し、各ストップを { alpha, pos } で返す
 const scrimStops = layer => {
   const inner = layer.match(/^linear-gradient\(([\s\S]*)\)$/)?.[1];
@@ -795,13 +799,16 @@ test('feed.css(#319): 上層ストップの位置は 0 < 60px < 110px で単調�
 test('feed.css(#319): --scrim-top-fade の定義はちょうど1か所で、値は 168px(px 単位)', () => {
   const defs = [...css.matchAll(/--scrim-top-fade\s*:\s*([^;]+);/g)];
   assert.equal(defs.length, 1, '定義はちょうど1か所');
-  assert.equal(defs[0][1].trim(), '168px', '値は 168px');
-  assert.ok(/^\d+px$/.test(defs[0][1].trim()), '単位は px(% 値への変更を検出する)');
+  const defValue = defs[0]?.[1]?.trim();
+  assert.equal(defValue, '168px', '値は 168px');
+  assert.ok(/^\d+px$/.test(defValue ?? ''), '単位は px(% 値への変更を検出する)');
 });
 
 test('feed.css(#319): --scrim-top-fade は第3ストップ(110px)より厳密に大きい(110ちょうどでは .3 と 0 が同位置に並び急落する)', () => {
   assertScrimPreconditions();
-  const fadePx = Number(css.match(/--scrim-top-fade\s*:\s*([\d.]+)px\s*;/)[1]);
+  const fadeDef = scrimTopFadePx();
+  assert.ok(fadeDef, '--scrim-top-fade の定義(px 値)がある');
+  const fadePx = Number(fadeDef);
   const thirdPx = parseFloat(scrimStops(scrimLayers[0])[2].pos);
   assert.equal(thirdPx, 110, '第3ストップは 110px');
   assert.ok(fadePx > thirdPx, `--scrim-top-fade ${fadePx}px > 第3ストップ ${thirdPx}px(>= ではなく >)`);
@@ -859,7 +866,8 @@ test('index.html(#319): feed-lib.js / feed.js の版数は据え置き(lib ?v=11
 
 test('docs/design/ui.md(#319): 設計ドキュメントの数値が CSS と一致する(--scrim-top-fade 168px・60px で .64・110px で .3・下 82%)', () => {
   const ui = readFileSync(new URL('../docs/design/ui.md', import.meta.url), 'utf8');
-  const fadePx = css.match(/--scrim-top-fade\s*:\s*([\d.]+)px\s*;/)[1];
+  const fadePx = scrimTopFadePx();
+  assert.ok(fadePx, '--scrim-top-fade の定義(px 値)がある');
   assert.ok(ui.includes(`--scrim-top-fade\`（${fadePx}px）`), `ドキュメントに --scrim-top-fade（${fadePx}px）とある`);
   assert.ok(ui.includes('60px で .64'), 'ドキュメントに 60px で .64 とある');
   assert.ok(ui.includes('110px で .3'), 'ドキュメントに 110px で .3 とある');
