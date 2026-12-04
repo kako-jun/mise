@@ -15,8 +15,9 @@ import { changedRows } from '../scripts/refresh-search-text.mjs';
 // フィクスチャの search_text は全て「埋め直し済み（refresh 後）」の状態に揃える。暫定状態は (F) で別 DB で作る。
 // ケース番号の欠番: 38 は完全一致 100/101 件境界（RELEVANCE_MAX）のかな版で、英字の境界テスト
 //   （tests/search-relevance.test.mjs の「完全一致ちょうど RELEVANCE_MAX 件 / +1 件」）で代替して省略。
-//   44 は全角英数・英字大小の正規化の維持で、既存の行列テスト（tests/search-fts.test.mjs の terms 行列の
-//   「全角英字（NFKC）」= ＰＲＯＧＲＡＭ・「英語・大小無視」= apple 等のケース）でカバー済みのため欠番。
+//   44 は全角数字の NFKC のリテラル固定で、(A) の末尾に置く（番号は追加順）。全角英字・英字大小の維持は
+//   既存の行列テスト（tests/search-fts.test.mjs の terms 行列の「全角英字（NFKC）」= ＰＲＯＧＲＡＭ・
+//   「英語・大小無視」= apple 等のケース）でカバー済み。
 //   47 は再レビュー（2巡目）の指摘で追加した (F) のケースのため、(F) の末尾に置く（番号は追加順）。
 const MIG = new URL('../migrations/', import.meta.url);
 const mkDb = () => {
@@ -151,6 +152,10 @@ test('ケース11 normalizeSearch: ゐゑを は ヰヱヲ になる', () => {
 });
 test('ケース12 normalizeSearch: ゟ（U+309F）は NFKC で「より」に展開され ヨリ になる（既存の NFKC の振る舞いを固定）', () => {
   assert.equal(normalizeSearch('ゟ'), 'ヨリ');
+});
+test('ケース44 normalizeSearch: 全角数字は NFKC で半角数字になる（１２３ → 123）', () => {
+  assert.equal(normalizeSearch('１２３'), '123');
+  assert.equal(normalizeSearch('１２３４５６７８９０'), '1234567890');
 });
 
 // ---- B. 部分一致の双方向（フィールド別。対象の語はそのフィールドにだけ現れる） ----
