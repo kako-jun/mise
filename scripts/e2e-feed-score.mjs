@@ -91,10 +91,11 @@ try {
   // 遅延中でも数字は初回描画から実値で、猫の x はフォント差し替え後・遅延解消後も変わらないこと
   const ctx332 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const p332 = await ctx332.newPage();
+  let replaced332 = false; await p332.route('**/feed.js*', async r => { const res = await r.fetch(), src = await res.text(); replaced332 = src.includes('const AUTO_ADVANCE_MS = 12000;'); await r.fulfill({ response: res, body: src.replace('const AUTO_ADVANCE_MS = 12000;', 'const AUTO_ADVANCE_MS = 1e9;') }); }); // 最初の節と同じく自動送りを実質無限にする: /api 遅延(3 秒)が直列で最低 6 秒あり、フォント解放・描画待ちと合わせて 12 秒を超えると自動送り→countSeen の pop/hop が測定中に走りうる
   await p332.addInitScript(() => { const sites = {}; for (let i = 0; i < 42; i++) sites['seed-' + String(i).padStart(3, '0')] = '2026-11-01T00:00:00Z'; try { localStorage.setItem('mise-seen-v1', JSON.stringify({ v: 1, sites })); } catch (_) {} });
   await p332.route('**/api/**', async r => { await new Promise(res => setTimeout(res, 3000)); await r.continue(); });
   await p332.goto(BASE + '/all/?category=recent&view=feed');
-  await p332.waitForSelector('.f-surf-cat');
+  await p332.waitForSelector('.f-surf-cat'); assert.ok(replaced332, '#332: AUTO_ADVANCE_MS の置換が効いている(効かなければ自動送りが計測に混ざる)');
   const catX = async () => (await p332.locator('.f-surf-cat').boundingBox()).x;
   const xDelayed = await catX();
   assert.equal(await p332.locator('.f-surf-num').textContent(), '000042', '#332: /api 遅延中でも数字は初回描画から実値(仕込んだ 42 件)');
