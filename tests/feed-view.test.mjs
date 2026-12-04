@@ -509,6 +509,17 @@ test('feed.css(#315): f-surf-hop の 30% は rotate(-8deg)(右上がり。旧 +1
   const at30 = line.match(/30% \{[^}]*rotate\((-?[\d.]+)deg\)/)?.[1];
   assert.equal(Number(at30), -8, '30% の傾きは rotate(-8deg)');
   assert.ok(Number(at30) < 0, '符号は負(右上がり)。+10deg への逆戻りを検出する');
+  // 両端(0%/100%)は bob の継ぎ目姿勢に合わせる: 水平(translateY(0) rotate(0))には戻さず、hop の開始・終了で bob 位相へ段差なくつなぐ
+  for (const p of ['0%', '100%']) {
+    const m = line.match(new RegExp(p.replace('%', '\\%') + ' \\{ transform: translateY\\((-?[\\d.]+)px\\) rotate\\((-?[\\d.]+)deg\\); \\}'));
+    assert.ok(m, `${p} の transform がある`);
+    assert.equal(Number(m[1]), -1.5, `${p} の translateY は -1.5px(bob の継ぎ目姿勢)`);
+    assert.equal(Number(m[2]), -2, `${p} の rotate は -2deg(bob の継ぎ目姿勢)`);
+  }
+  const at60 = line.match(/60% \{ transform: translateY\((-?[\d.]+)px\) rotate\((-?[\d.]+)deg\); \}/);
+  assert.ok(at60, '60% の transform がある');
+  assert.equal(Number(at60[1]), 1, '60% の translateY は現行維持(1px)');
+  assert.equal(Number(at60[2]), -3, '60% の rotate は現行維持(-3deg)');
 });
 
 test('surfSvg(#315): クレスト中心がボード中心の下を通過する位相と bob ピークが 0.05 ポイント以内で一致する', () => {
@@ -695,7 +706,12 @@ test('feed.css(#315): bob は 0%→50% で rotate・translateY とも単調に�
 });
 
 test('feed.css(#315): bob の全キーフレームは -6 <= rotate <= -2(0° でなく・全て負・|rotate| >= 2)', () => {
-  // CSS 補間は区間内で端点の範囲を超えないため、全キーフレームの rotate が -2 以下なら補間中も 0° に達しない
+  // 現行の ease-in-out では補間は区間内で端点の範囲を超えないため、全キーフレームの rotate が -2 以下なら補間中も 0° に達しない。
+  // この保証の前提はイージングがオーバーシュートしないことなので、bob の animation shorthand の ease-in-out もここで固定する
+  // (従来はしっぽテスト内の副次的アサーションにしか無かったものを、bob 専用テストへ寄せた)
+  const rigRule = css.match(/#feed \.f-surf-rig \{([^}]*)\}/)?.[1];
+  assert.ok(rigRule, '.f-surf-rig ルールがある');
+  assert.match(rigRule, /animation: f-surf-bob 3\.3s ease-in-out/, 'bob の animation shorthand は f-surf-bob 3.3s ease-in-out を含む(ease-in-out はオーバーシュートしないため、キーフレームが全て負なら補間中も 0° に達しない)');
   const frames = surfBobFrames();
   assert.ok(frames.length > 0, 'bob のキーフレームがある');
   for (const f of frames) {
