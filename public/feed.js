@@ -22,9 +22,9 @@
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const words = {
     ja: { searchLabel: 'サイトを検索', clearSearch: '検索語を消去', moreInList: '続きは箇条書きで見る', seen: '見たサイト', seenTitle: n => `見たサイト: ${n}件(タップで詳細)`, seenClose: '閉じる', untilNext: n => `次の節目まであと ${n}件`, topMilestone: 'すべての節目に到達', byMonth: '月ごと', byCountry: '国別', byCat: 'カテゴリ別', exportJson: 'JSONを書き出す', importJson: 'JSONを読み込む', importOk: n => `${n}件を取り込みました`, importBad: '読み込めませんでした', seenNote: 'この端末だけに保存されています。', noCountry: '国不明',
-      directoryTitle: '箇条書きに戻る', autoPause: '自動送りを一時停止', autoPauseTitle: p => p ? '自動送りは一時停止中(押すと再開)' : '押すと自動送りを一時停止', noteFail: '一部の読み込みに失敗しました。', open: 'サイトを開く', openNew: '新しいタブで開く', more: 'もっと見る', less: '閉じる', next: '次へ', prev: '前へ', position: (c, n) => `${n}件中 ${c}件目`, checked: '最終チェック', end: n => `ここまでです（${n}件）。`, top: '最初に戻る', reshuffle: '並びを変えてもう一度', empty: '条件に合うサイトはありません。', error: 'データを取得できませんでした。再読み込みしてください。', loading: '読み込み中', feedLabel: 'サイトのフィード', hint: 'j / k または ↑ ↓ で移動', fallback: '' },
+      directoryTitle: '箇条書きに戻る', autoPause: '自動送りを一時停止', autoPauseTitle: p => p ? '自動送りは一時停止中(押すと再開)' : '押すと自動送りを一時停止', noteFail: '一部の読み込みに失敗しました。', open: 'サイトを開く', openNew: '新しいタブで開く', more: 'もっと見る', less: '閉じる', next: '次へ', prev: '前へ', position: (c, n) => `${n}件中 ${c}件目`, checked: '最終チェック', belongs: 'カテゴリ', uncategorized: '未分類', end: n => `ここまでです（${n}件）。`, top: '最初に戻る', reshuffle: '並びを変えてもう一度', empty: '条件に合うサイトはありません。', error: 'データを取得できませんでした。再読み込みしてください。', loading: '読み込み中', feedLabel: 'サイトのフィード', hint: 'j / k または ↑ ↓ で移動', fallback: '' },
     en: { searchLabel: 'Search sites', clearSearch: 'Clear search', moreInList: 'See more in list view', seen: 'Sites seen', seenTitle: n => `Sites seen: ${n} (tap for details)`, seenClose: 'Close', untilNext: n => `${n} to the next milestone`, topMilestone: 'All milestones reached', byMonth: 'By month', byCountry: 'By country', byCat: 'By category', exportJson: 'Export JSON', importJson: 'Import JSON', importOk: n => `Imported ${n}`, importBad: 'Could not read that file', seenNote: 'Stored on this device only.', noCountry: 'Unknown',
-      directoryTitle: 'Back to list view', autoPause: 'Pause auto-advance', autoPauseTitle: p => p ? 'Auto-advance paused (press to resume)' : 'Press to pause auto-advance', noteFail: 'Some sites could not be loaded.', open: 'Open site', openNew: 'Open in new tab', more: 'Read more', less: 'Close', next: 'Next', prev: 'Previous', position: (c, n) => `${c} of ${n}`, checked: 'Last checked', end: n => `End of this feed (${n} sites).`, top: 'Back to the first', reshuffle: 'Reshuffle and go again', empty: 'No sites match.', error: 'Could not load data. Please reload.', loading: 'Loading', feedLabel: 'Site feed', hint: 'j / k or ↑ ↓ to move', fallback: ' (Japanese)' }
+      directoryTitle: 'Back to list view', autoPause: 'Pause auto-advance', autoPauseTitle: p => p ? 'Auto-advance paused (press to resume)' : 'Press to pause auto-advance', noteFail: 'Some sites could not be loaded.', open: 'Open site', openNew: 'Open in new tab', more: 'Read more', less: 'Close', next: 'Next', prev: 'Previous', position: (c, n) => `${c} of ${n}`, checked: 'Last checked', belongs: 'Categories', uncategorized: 'Uncategorized', end: n => `End of this feed (${n} sites).`, top: 'Back to the first', reshuffle: 'Reshuffle and go again', empty: 'No sites match.', error: 'Could not load data. Please reload.', loading: 'Loading', feedLabel: 'Site feed', hint: 'j / k or ↑ ↓ to move', fallback: ' (Japanese)' }
   };
   // 通常ページ(app.js)と同じ決め方: 保存値、無ければブラウザの言語
   const savedLang = storage.get('mise-language');
@@ -54,6 +54,9 @@
 
   // ---- データ整形 ----
   function rootCat(id) { let n = categories.find(c => c.id === id); while (n && n.parent_id) n = categories.find(c => c.id === n.parent_id); return n || null; }
+  // 一覧(app.js)の categoryPath と同じ: 祖先を辿って階層の id 配列(根→自身)を返す
+  function categoryPath(id) { const path = []; let n = categories.find(c => c.id === id); while (n) { path.unshift(n.id); n = categories.find(c => c.id === n.parent_id); } return path; }
+  const catName = c => c[language === 'ja' ? 'name_ja' : 'name_en'];
   // /api/sites は 1 サイト 1 行（category_ids を持つ）。同じ id が複数ページに跨っても 1 件にまとめる
   function build(rows) {
     const map = new Map();
@@ -171,6 +174,20 @@
     const host = globalThis.MiseSiteHost && globalThis.MiseSiteHost(s.url); if (host) { const hs = document.createElement('p'); hs.className = 'f-host'; hs.textContent = host; body.append(hs); }
     body.append(p);
     const pl = place(s); if (pl) body.append(pl);
+    // 所属カテゴリ（#323）。一覧の .site-categories と同じ構造: 各階層を個別のリンクにし、区切り ' › ' はリンクの外のテキスト、複数所属は ' / '。
+    // 宛先はその階層までのパスのフィード（縦ビューに留まる）。絞り込み中のフィードでも常時出す（サブカテゴリの判別になる）
+    const cats = document.createElement('p'); cats.className = 'f-cats'; cats.append(`${t('belongs')}: `);
+    const catIds = (Array.isArray(s.category_ids) ? s.category_ids : []).filter(id => id !== globalThis.MiseFeedEntry.RECENT_CATEGORY && categories.some(c => c.id === id));
+    if (!catIds.length) cats.append(t('uncategorized'));
+    catIds.forEach((id, index) => {
+      if (index) cats.append(' / ');
+      const pth = categoryPath(id);
+      pth.forEach((part, i) => {
+        if (i) cats.append(' › ');
+        const a = document.createElement('a'); a.className = 'f-cat'; a.textContent = catName(categories.find(c => c.id === part)); a.href = globalThis.MiseFeedEntry.feedEntryHref(scope, pth.slice(0, i + 1)); cats.append(a);
+      });
+    });
+    body.append(cats);
     // 長い紹介文（ショート動画のキャプション風）。折りたたみ時は数行、タップで全文。長ければ枠内だけ縦スクロール
     const lt = longText(s);
     if (lt) {
@@ -228,7 +245,6 @@
         : filtered ? filteredContinueHref() : directoryHref();
       const more = mk('a', 'f-continue', { href }); more.textContent = t('moreInList'); row.append(more);
     }
-    row.append(seenButton());
     body.append(row); sec.append(body);
     return sec;
   }
@@ -261,19 +277,19 @@
     if (!site || seen.sites[site.id]) return;
     seen.sites[site.id] = new Date().toISOString(); storage.set(SEEN_KEY, JSON.stringify(seen));
     const n = seenCount(); updateSeenBadge(); surfNumPop();
-    if (!reduced.matches) { const num = $('.f-seen-num'); num && num.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 380, easing: 'ease-out' }); }
+    // 節目の子猫: 残置の理由は kittensHtml 定義部のコメント参照
     if (MILESTONES.includes(n)) { const kit = $('.f-kittens'); if (kit) { kit.innerHTML = kittensHtml(); const last = kit.lastElementChild;
       if (last && !reduced.matches) { const a = last.animate([{ opacity: 0, transform: 'translateY(-14px) rotate(-20deg)' }, { opacity: 1, transform: 'translateY(2px)' }, { transform: 'translateY(0)' }], { duration: 700, easing: 'ease-out' }); addEventListener('pointerdown', () => a.finish(), { once: true }); } } }
     if ($('.f-panel') && !$('.f-panel').hidden) renderPanel();
   }
   const kittenSvg = i => `<svg class="f-kitten" viewBox="0 0 16 16" width="14" height="14"><path fill="${i % 2 ? '#252c30' : '#df7f3e'}" d="M2 1.5 6 4 3 6.5z"/><path fill="${i % 2 ? '#df7f3e' : '#252c30'}" d="M14 1.5 10 4l3 2.5z"/><path d="M3 5.5h10v6.5c0 1.5-1.6 2.5-5 2.5s-5-1-5-2.5z" fill="#fff3df"/><path d="M3 5.5h4.5l-1 4H3z" fill="${i % 2 ? '#252c30' : '#df7f3e'}"/><circle cx="6" cy="9.5" r=".9" fill="#17252b"/><circle cx="10" cy="9.5" r=".9" fill="#17252b"/></svg>`;
-  // 節目に届いた数だけ子猫が並ぶ(10件で1匹、50件で2匹…)。保存データからの導出なので別管理しない
+  // 節目に届いた数だけ子猫が並ぶ(10件で1匹、50件で2匹…)。保存データからの導出なので別管理しない。
+  // 表示先(.f-kittens)は #318 で終了カードの「見たサイト」ボタンごと削除済み。節目の子猫表示の移設は kako の判断待ちのため、
+  // 生成側(kittenSvg / kittensHtml)と markSeen の節目分岐は残置する(表示先が無い間は kit が null で無害)。
+  // 将来移設する場合は、#318 で削除した .f-kittens / .f-kitten の CSS も戻すこと
   const kittensHtml = () => MILESTONES.filter(m => m <= seenCount()).map((m, i) => kittenSvg(i)).join('');
   function updateSeenBadge() {
     const surf = $('.f-surf'); if (surf) { const sn = seenCount(); $('.f-surf-num', surf).textContent = String(sn).padStart(6, '0'); surf.title = surf.ariaLabel = t('seenTitle')(fmt(sn)); }
-    const btn = $('.f-seen'); if (!btn) return; const n = seenCount(), m = nextMilestone(n);
-    $('.f-seen-num', btn).textContent = String(n).padStart(6, '0'); btn.title = btn.ariaLabel = t('seenTitle')(fmt(n));
-    const bar = $('.f-seen-bar i', btn); if (bar) { const prev = [0, ...MILESTONES].filter(x => x <= n).pop(); bar.style.width = m ? `${Math.round((n - prev) / (m - prev) * 100)}%` : '100%'; }
   }
   function monthKey(iso) { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
   function breakdown(list, label) {
@@ -322,15 +338,6 @@
 
   // ---- 骨格 ----
   function mk(tag, cls, attrs = {}) { const e = document.createElement(tag); if (cls) e.className = cls; for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
-  function seenButton() {
-    const button = mk('button', 'f-seen', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'f-panel' });
-    button.innerHTML = '<span class="f-seen-label"></span> <span class="f-seen-num"></span><span class="f-seen-bar" aria-hidden="true"><i></i></span><span class="f-kittens" aria-hidden="true"></span>';
-    $('.f-seen-label', button).textContent = t('seen');
-    $('.f-kittens', button).innerHTML = kittensHtml();
-    button.addEventListener('click', () => ($('.f-panel').hidden ? openPanel(button) : closePanel()));
-    return button;
-  }
-
   const directoryHref = () => {
     const url = new URL(globalThis.MiseFeedEntry.directoryHref(scope, path, startPage), location.origin);
     if (filterQuery) url.searchParams.set('q', filterQuery);
@@ -487,7 +494,7 @@
     const panel = $('.f-panel'); if (panel && !panel.hidden) return true;
     const ae = document.activeElement, search = $('.f-search');
     if (search && ae && search.contains(ae)) return true;
-    const c = cards[current]; if (!c || !c.matches('.f-card:not(.f-end)')) return false;
+    const c = cards[current]; if (!c) return false; // 終了カード(.f-end)も通常カードと同じ保持判定に進む(#318 レビュー)。「最初に戻る」「並び替え」ボタンや「続き」リンクにフォーカス/hover している間は止まる
     if (c.querySelector('.f-cap.is-open')) return true;
     if (ae && ae !== c && c.contains(ae)) return true; // カード内のどこにフォーカスがあっても進めない(j/k で送った直後のカード自身は除く)。:focus-visible の条件は付けない
     return canHover.matches && !!c.querySelector('a:hover, button:hover');
@@ -498,7 +505,7 @@
   let lastScrollAt = -1e9;
   const autoMoving = now => !!touch || !!settleRaf || now - lastScrollAt < 150 || (navTarget !== null && navTarget !== current);
   let autoRaf = 0, autoFrame = null;
-  // rAF ループはオンかつ終了カードでないときだけ回す(オフ・末尾・0件では止めてバッテリーを使わない)。再開は kick()
+  // rAF ループはオンのときだけ回す(オフ・0件では止めてバッテリーを使わない)。終了カードでも回し、満了で先頭へ戻る(#318)。再開は kick()
   function kick() { if (!autoRaf && autoFrame) autoRaf = requestAnimationFrame(autoFrame); }
   function setPaused(p) { autoPaused = p; const b = $('.f-progress'); if (b) { b.setAttribute('aria-pressed', String(p)); b.title = t('autoPauseTitle')(p); } kick(); }
   function startAuto() {
@@ -517,12 +524,16 @@
     barEl.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); setPaused(!autoPaused); } });
     reduced.addEventListener('change', kick); // 動きを減らす設定の切り替えを即時に反映する
     const frame = now => {
-      const atEnd = !list.length || current >= list.length || reduced.matches; // 動きを減らす設定のあいだは自動送りしない(旧版も既定オフ)
+      const isEnd = list.length > 0 && current >= list.length; // 終了カード(#318): 止まらずバーを出し、満了したら先頭へ戻る
+      const atEnd = !list.length || reduced.matches; // 0 件と、動きを減らす設定のあいだは自動送りしない(旧版も既定オフ)。終了カードは含めない
       const r = auto.tick(now, { paused: autoPaused, held: !atEnd && autoHeld(), moving: !atEnd && autoMoving(now), atEnd });
       const st = r.state;
       if (st !== shown) { shown = st; barEl.dataset.state = st; barEl.inert = st === 'off'; }
       fill.style.transform = `scaleX(${r.progress.toFixed(4)})`;
-      if (r.advance) step(1);
+      if (r.advance) {
+        if (isEnd) { navTarget = 0; clearTimeout(navTimer); navTimer = setTimeout(() => { navTarget = null; }, 900); go(0); } // 「最初に戻る」ボタンと同じ送り方(フォーカスは移さない)
+        else step(1);
+      }
       autoRaf = st === 'off' ? 0 : requestAnimationFrame(frame); // off になったら(バーを隠した後)止める
     };
     autoFrame = now => { autoRaf = 0; frame(now); };
