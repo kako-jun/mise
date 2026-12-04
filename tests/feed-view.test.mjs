@@ -285,7 +285,7 @@ test('縦フィードの位置表示は押せない・読み上げ控えめ・�
 test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照する(キャッシュ版の上げ忘れ防止は変更時に手で上げる)', () => {
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
-  assert.ok(html.includes('/feed.css?v=26'), 'feed.css は ?v=26(main 合体版 25 から、本変更の取り込みで内容が変わったため再版上げ)');
+  assert.ok(html.includes('/feed.css?v=27'), 'feed.css は ?v=27(#330 と #334 が共に ?v=26 を名乗ったため、合体内容に対して最大値+1)');
   assert.ok(html.includes('/feed.js?v=32'), 'feed.js は ?v=32(main 合体版 31 から、本変更の取り込みで内容が変わったため再版上げ)');
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js は ?v=12(#318 の版上げ。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
@@ -835,7 +835,7 @@ test('surf(#315): 猫・波は左右反転していない(surfSvg 全体と feed
 
 // ---- #319: .f-scrim の2層化(上の影は px フェードで分離し、ストップのクランプによる段差を防ぐ) ----
 // 根本原因: CSS グラデーションでは前のストップより小さい位置のストップは前の位置までクランプされる。
-// 守るべき不変条件は「層ごとにストップ位置が単調増加」であり、核心は --scrim-top-fade > 第3ストップ(110px)(厳密に大きい)。
+// 守るべき不変条件は「層ごとにストップ位置が単調増加」であり、核心は --scrim-top-fade > 第3ストップ(96px)(厳密に大きい)。
 const scrimRule = css.match(/#feed \.f-scrim \{([\s\S]*?)\}/)?.[1];
 // 括弧の深さを数えてトップレベルのカンマで割る(rgba() 内のカンマでは割らない)
 const splitTop = s => {
@@ -883,11 +883,11 @@ test('feed.css(#319): 層の順序は px ストップの上層が第1層、--scr
   assert.ok(scrimLayers[1].includes('var(--scrim-height)'), '第2層(下層)が --scrim-height を含む');
 });
 
-test('feed.css(#319): 上層に % ストップはなく、位置指定は 0 / 60px / 110px / var(--scrim-top-fade) のみ', () => {
+test('feed.css(#319): 上層に % ストップはなく、位置指定は 0 / 60px / 96px / var(--scrim-top-fade) のみ', () => {
   assertScrimPreconditions();
   assert.ok(!/%/.test(scrimLayers[0]), '上層に % 指定がない(% で下層の開始位置と重ねるとクランプされ段差になる)');
   // 先頭の単位なし 0 は正常な書き方として許容する
-  assert.deepEqual(scrimStops(scrimLayers[0]).map(s => s.pos), ['0', '60px', '110px', 'var(--scrim-top-fade)'], '上層の位置指定はこの4つだけ');
+  assert.deepEqual(scrimStops(scrimLayers[0]).map(s => s.pos), ['0', '60px', '96px', 'var(--scrim-top-fade)'], '上層の位置指定はこの4つだけ');
 });
 
 test('feed.css(#319): 上層ストップの alpha 列は .72, .64, .3, 0 で単調減少する', () => {
@@ -898,28 +898,28 @@ test('feed.css(#319): 上層ストップの alpha 列は .72, .64, .3, 0 で単�
   assert.deepEqual(alphas, [.72, .64, .3, 0], '上層の alpha 列');
 });
 
-test('feed.css(#319): 上層ストップの位置は 0 < 60px < 110px で単調増加する(逆転するとクランプされ段差になる)', () => {
+test('feed.css(#319): 上層ストップの位置は 0 < 60px < 96px で単調増加する(逆転するとクランプされ段差になる)', () => {
   assertScrimPreconditions();
   const px = scrimStops(scrimLayers[0]).slice(0, 3).map(s => parseFloat(s.pos));
-  // alpha 列と同じく、期待列 [0, 60, 110] 自体が単調増加なので deepEqual の一致で単調増加も保証される
-  assert.deepEqual(px, [0, 60, 110], '上層の px 位置列');
+  // alpha 列と同じく、期待列 [0, 60, 96] 自体が単調増加なので deepEqual の一致で単調増加も保証される
+  assert.deepEqual(px, [0, 60, 96], '上層の px 位置列');
 });
 
-test('feed.css(#319): --scrim-top-fade の定義はちょうど1か所で、値は 168px(px 単位)', () => {
+test('feed.css(#319): --scrim-top-fade の定義はちょうど1か所で、値は 128px(px 単位)', () => {
   const defs = [...css.matchAll(/--scrim-top-fade\s*:\s*([^;]+);/g)];
   assert.equal(defs.length, 1, '定義はちょうど1か所');
   const defValue = defs[0]?.[1]?.trim();
-  assert.equal(defValue, '168px', '値は 168px');
+  assert.equal(defValue, '128px', '値は 128px');
   assert.ok(/^\d+px$/.test(defValue ?? ''), '単位は px(% 値への変更を検出する)');
 });
 
-test('feed.css(#319): --scrim-top-fade は第3ストップ(110px)より厳密に大きい(110ちょうどでは .3 と 0 が同位置に並び急落する)', () => {
+test('feed.css(#319): --scrim-top-fade は第3ストップ(96px)より厳密に大きい(96ちょうどでは .3 と 0 が同位置に並び急落する)', () => {
   assertScrimPreconditions();
   const fadeDef = scrimTopFadePx();
   assert.ok(fadeDef, '--scrim-top-fade の定義(px 値)がある');
   const fadePx = Number(fadeDef);
   const thirdPx = parseFloat(scrimStops(scrimLayers[0])[2].pos);
-  assert.equal(thirdPx, 110, '第3ストップは 110px');
+  assert.equal(thirdPx, 96, '第3ストップは 96px');
   assert.ok(fadePx > thirdPx, `--scrim-top-fade ${fadePx}px > 第3ストップ ${thirdPx}px(>= ではなく >)`);
 });
 
@@ -961,14 +961,15 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#319+#318+#323 マージ+本変更): feed.css の参照は ?v=26 ちょうどで、?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=26'), 'feed.css?v=26 を参照する(main 合体版 #318+#323 の ?v=25 から、本変更(サーフィン坂)の取り込みで css 内容が変わったため再版上げ)');
+test('index.html(#330+#334 マージ): feed.css の参照は ?v=27 ちょうどで、?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=27'), 'feed.css?v=27 を参照する(#330 と #334 が共に ?v=26 を名乗ったため、合体内容に対して最大値+1 の 27)');
+  assert.ok(!html.includes('feed.css?v=26'), '#330・#334 がそれぞれ付けた ?v=26 が残っていない');
   assert.ok(!html.includes('feed.css?v=25'), 'main 合体版(#318+#323)の ?v=25 が残っていない');
   assert.ok(!html.includes('feed.css?v=24'), '#318・#323・#319 側がそれぞれ付けた ?v=24 が残っていない');
   assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない');
   assert.ok(!html.includes('feed.css?v=22'), 'main と #319 が別々に付けた ?v=22 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '26', '版数は 26(本変更の取り込みで内容が変わったため、main 合体版の 25 から再版上げ)');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '27', '版数は 27(#330 と #334 が共に ?v=26 を名乗ったため合体内容に対して最大値+1)');
 });
 
 test('index.html(#318+#323 マージ+本変更): feed-lib.js は ?v=12(#318 の版上げ。本変更では lib の内容は変わらないため据え置き)、feed.js は ?v=32(本変更の取り込みで内容が変わったため再版上げ)', () => {
@@ -979,13 +980,13 @@ test('index.html(#318+#323 マージ+本変更): feed-lib.js は ?v=12(#318 の�
   assert.ok(!html.includes('/feed.js?v=29'), '#318 時点・本変更単独時点の ?v=29 が残っていない');
 });
 
-test('docs/design/ui.md(#319): 設計ドキュメントの数値が CSS と一致する(--scrim-top-fade 168px・60px で .64・110px で .3・下 82%)', () => {
+test('docs/design/ui.md(#319): 設計ドキュメントの数値が CSS と一致する(--scrim-top-fade 128px・60px で .64・96px で .3・下 82%)', () => {
   const ui = readFileSync(new URL('../docs/design/ui.md', import.meta.url), 'utf8');
   const fadePx = scrimTopFadePx();
   assert.ok(fadePx, '--scrim-top-fade の定義(px 値)がある');
   assert.ok(ui.includes(`--scrim-top-fade\`（${fadePx}px）`), `ドキュメントに --scrim-top-fade（${fadePx}px）とある`);
   assert.ok(ui.includes('60px で .64'), 'ドキュメントに 60px で .64 とある');
-  assert.ok(ui.includes('110px で .3'), 'ドキュメントに 110px で .3 とある');
+  assert.ok(ui.includes('96px で .3'), 'ドキュメントに 96px で .3 とある');
   assert.ok(ui.includes('下 82%'), 'ドキュメントに下 82% とある');
   assert.ok(ui.includes('#319'), 'ドキュメントに #319 への言及がある');
 });
@@ -1358,8 +1359,8 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+本変更): フックのキャッシュ版数は feed.js?v=32 / feed.css?v=26 に上がっている(TC-29。#318 とのマージで合体内容のため最大値+1 だった main 合体版 ?v=31/?v=25 から、本変更の取り込みで内容が変わったためさらに再版上げ)', () => {
+test('index.html(#323+#330+#334 マージ): フックのキャッシュ版数は feed.js?v=32 / feed.css?v=27 に上がっている(TC-29。feed.js は #334 の ?v=32 を採用、feed.css は #330 と #334 が共に ?v=26 を名乗ったため合体内容に対して最大値+1 の 27)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
   assert.ok(hook.includes('/feed.js?v=32'), 'feed.js は v=32');
-  assert.ok(hook.includes('/feed.css?v=26'), 'feed.css は v=26');
+  assert.ok(hook.includes('/feed.css?v=27'), 'feed.css は v=27');
 });
