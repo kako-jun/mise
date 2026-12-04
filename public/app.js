@@ -32,7 +32,8 @@ const t = key => words[language][key];
 // サイト名: 画面の言語の名前（name_ja / name_en）があればそれ、無ければ言語共通の name（#167。どの言語でも名前は消えない）
 const siteName = site => (language === 'ja' ? site.name_ja : site.name_en) || site.name;
 const siteDescription = site => language === 'en' && site.description_en ? site.description_en : site.description_ja + t('fallback');
-const name = category => category[language === 'ja' ? 'name_ja' : 'name_en'];
+// カテゴリ名: 画面の言語の名前が空（空白のみ含む）なら他言語の名前で代替する（#328。サイト名 #167 と同型。カテゴリには言語共通名が無いので、両方空なら空文字になる＝呼び出し側が空リンクにしないよう扱う）
+const name = category => [category[language === 'ja' ? 'name_ja' : 'name_en'], category[language === 'ja' ? 'name_en' : 'name_ja']].find(v => v && v.trim()) || '';
 const activity = [];
 const ACTIVITY_MAX_LINES = 5;
 function activityLine(entry) { const line=document.createElement('div'); line.textContent=`> ${entry}`; return line; }
@@ -140,8 +141,11 @@ function link(label, path, callback) {
   return a;
 }
 function categoryPath(id) {
-  const path=[]; let node=categories.find(c=>c.id===id);
-  while(node) { path.unshift(node.id); node=categories.find(c=>c.id===node.parent_id); }
+  // 親参照が循環しているデータでも無限ループしないよう、訪問済みの id で打ち切る（#327。feed.js の categoryPath / rootCat と同じ方式）。
+  // 1 回の反復で未訪問のカテゴリを 1 つ消費するので、深さ上限なしでもカテゴリ総数以下の反復で必ず終わる。
+  // 循環時は辿れたところまで（重複なし・根→自身の順）を返す。
+  const path=[]; const seen=new Set(); let node=categories.find(c=>c.id===id);
+  while(node && !seen.has(node.id)) { seen.add(node.id); path.unshift(node.id); node=categories.find(c=>c.id===node.parent_id); }
   return path;
 }
 // 国旗（SVG。絵文字は Windows で国コード文字になるため使わない）。国コードが無い/表に無いサイトは出さない。
@@ -322,7 +326,10 @@ function renderSite(target, site, showCategories=false, position=null) {
       path.forEach((part,i)=>{
         if(i) row.append(' › ');
         const sub=path.slice(0,i+1);
-        row.append(link(name(categories.find(c=>c.id===part)),sub,()=>{logActivity(`cd /${sub.join('/')}`);openCategory(sub);}));
+        const label=name(categories.find(c=>c.id===part));
+        // 両言語とも名前が無いカテゴリは空リンクにせず、id をテキストで出す（#328。名前が引けないときは id を出す、feed.js のカテゴリ別内訳と同じ流儀。階層の段数と区切りも保つ）
+        if(label) row.append(link(label,sub,()=>{logActivity(`cd /${sub.join('/')}`);openCategory(sub);}));
+        else row.append(part);
       });
     });
     content.append(row);
