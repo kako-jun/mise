@@ -565,7 +565,7 @@
     const hint = mk('p', 'f-hint'); hint.setAttribute('aria-hidden', 'true'); hint.textContent = t('hint');
     const panel = mk('div', 'f-panel', { id: 'f-panel', role: 'region', 'aria-label': t('seen'), hidden: '' });
     path = requestedPath;
-    loadSeen(); // バーを組み立てる前に累計を読んでおき、renderBar() の updateSeenBadge() が初回描画から実値を出す(API の到着を待つと数字が遅れて出て、隣の猫がずれる。#332)
+    loadSeen(); // バーを組み立てる前に累計を読んでおき、renderBar() の updateSeenBadge() が初回描画から実値を出す。loadSeen 自体は端末内保存の同期読みで API は待たない。前倒しが要るのは、以前は loadSeen の後にバッジを再描画する経路が fetch 完了後の renderList() まで無く、数字がそれまで空のまま遅れて出て、隣の猫がずれていたため(#332)
     root.append(bar, scroller, nav, hint, panel, progress); renderBar(); new ResizeObserver(() => root.style.setProperty('--bar-h', bar.offsetHeight + 'px')).observe(bar); new ResizeObserver(() => { clearIdlePan(); panFit(activeHeroes()); }).observe(scroller); document.body.append(root);
     scroller.addEventListener('scroll', () => { lastScrollAt = performance.now(); kick(); window.dispatchEvent(new Event('mise-globe-busy')); scheduleWindow(); }, { passive: true }); bindSettle();
     scroller.addEventListener('scrollend', () => { lastScrollAt = -1e9; seenIfSettled(); }); // スクロール中は背面の地球の描画を休ませる(#196)
