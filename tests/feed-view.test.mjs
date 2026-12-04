@@ -11,6 +11,13 @@ const feedCss = read('feed.css');
 const html = read('index.html'), appJs = read('feed.js'), libJs = read('feed-lib.js'), css = read('feed.css');
 const js = appJs + '\n' + libJs;
 const lib = (() => { const ctx = { globalThis: null, URL, Date, Math, Number, Object, JSON, Array, String, Map }; ctx.globalThis = ctx; vm.runInNewContext(libJs, ctx); return ctx.MiseFeedLib; })();
+// markSeen 本体の切り出し(開始・終端 index の有効性を assert してから本体の文字列を返す)
+const sliceMarkSeen = () => {
+  const markSeenStart = appJs.indexOf('function markSeen(site)');
+  const markSeenEnd = appJs.indexOf('function updateSeenBadge');
+  assert.ok(markSeenStart >= 0 && markSeenEnd > markSeenStart, 'markSeen の抽出境界(function markSeen(site) 〜 function updateSeenBadge)が有効');
+  return appJs.slice(markSeenStart, markSeenEnd);
+};
 
 test('index.html: 試作ビューの読み込みフックは ?view=feed のときだけ feed.css / feed.js を足す', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
@@ -752,10 +759,7 @@ test('feed.css(#315): bob は 0→50% で rotate・translateY とも隣接ごと
 test('feed.js(#315): 猫の跳ねと数字のふくらみは契機が別で、それぞれ定義1回+呼び出し1回だけ', () => {
   assert.equal((appJs.match(/surfHopRig\(\)/g) || []).length, 2, 'surfHopRig は定義1回+呼び出し1回');
   assert.equal((appJs.match(/surfNumPop\(\)/g) || []).length, 2, 'surfNumPop は定義1回+呼び出し1回');
-  const markSeenStart = appJs.indexOf('function markSeen(site)');
-  const markSeenEnd = appJs.indexOf('function updateSeenBadge');
-  assert.ok(markSeenStart >= 0 && markSeenEnd > markSeenStart, 'markSeen の抽出境界(function markSeen(site) 〜 function updateSeenBadge)が有効');
-  const markSeen = appJs.slice(markSeenStart, markSeenEnd);
+  const markSeen = sliceMarkSeen();
   assert.ok(markSeen.includes('surfNumPop()'), 'markSeen 本体は surfNumPop() を呼ぶ');
   assert.ok(!markSeen.includes('surfHopRig'), 'markSeen 本体は surfHopRig を含まない');
   const observer = appJs.slice(appJs.indexOf('new IntersectionObserver'), appJs.indexOf('threshold: IN_VIEW_THRESHOLD'));
@@ -767,10 +771,7 @@ test('feed.js(#315): surfHopRig() は current が変わった分岐の中だけ�
   const seenIfSettled = appJs.slice(appJs.indexOf('function seenIfSettled()'), appJs.indexOf('function scheduleSeen()'));
   const scheduleSeen = appJs.slice(appJs.indexOf('function scheduleSeen()'), appJs.indexOf('function markSeen(site)'));
   const countSeen = appJs.match(/const countSeen = [^\n]*/)?.[0] || '';
-  const markSeenStart = appJs.indexOf('function markSeen(site)');
-  const markSeenEnd = appJs.indexOf('function updateSeenBadge');
-  assert.ok(markSeenStart >= 0 && markSeenEnd > markSeenStart, 'markSeen の抽出境界(function markSeen(site) 〜 function updateSeenBadge)が有効');
-  const markSeen = appJs.slice(markSeenStart, markSeenEnd);
+  const markSeen = sliceMarkSeen();
   for (const [name, body] of [['seenIfSettled', seenIfSettled], ['scheduleSeen', scheduleSeen], ['countSeen', countSeen], ['markSeen', markSeen]]) {
     assert.ok(!body.includes('surfHopRig'), `${name} の本体に surfHopRig は現れない`);
   }
@@ -1384,19 +1385,13 @@ test('feed.css(#331): 子猫の CSS(f-kitten / f-kittens)は feed.css に残っ�
 });
 
 test('feed.js(#331): markSeen 本体は節目条件(MILESTONES)も子猫(kitten)も参照しない', () => {
-  const markSeenStart = appJs.indexOf('function markSeen(site)');
-  const markSeenEnd = appJs.indexOf('function updateSeenBadge');
-  assert.ok(markSeenStart >= 0 && markSeenEnd > markSeenStart, 'markSeen の抽出境界(function markSeen(site) 〜 function updateSeenBadge)が有効');
-  const markSeen = appJs.slice(markSeenStart, markSeenEnd);
+  const markSeen = sliceMarkSeen();
   assert.ok(!markSeen.includes('MILESTONES'), 'markSeen 本体は MILESTONES を参照しない');
-  assert.ok(!markSeen.includes('kitten'), 'markSeen 本体は kitten を含まない');
+  assert.ok(!/kitten/i.test(markSeen), 'markSeen 本体は kitten を含まない(大小を問わない)');
 });
 
 test('feed.js(#331): markSeen 本体には残置フロー(保存・バッジ・数字のふくらみ・パネル再描画)がすべて残っている', () => {
-  const markSeenStart = appJs.indexOf('function markSeen(site)');
-  const markSeenEnd = appJs.indexOf('function updateSeenBadge');
-  assert.ok(markSeenStart >= 0 && markSeenEnd > markSeenStart, 'markSeen の抽出境界(function markSeen(site) 〜 function updateSeenBadge)が有効');
-  const markSeen = appJs.slice(markSeenStart, markSeenEnd);
+  const markSeen = sliceMarkSeen();
   assert.ok(markSeen.includes('storage.set(SEEN_KEY'), 'markSeen 本体は storage.set(SEEN_KEY で保存する');
   assert.ok(markSeen.includes('updateSeenBadge()'), 'markSeen 本体は updateSeenBadge() を呼ぶ');
   assert.ok(markSeen.includes('surfNumPop()'), 'markSeen 本体は surfNumPop() を呼ぶ');
