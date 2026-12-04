@@ -455,7 +455,7 @@ test('surfSvg(#315): 波 path は 60px 周期でタイルしている(flow の -
   });
 });
 
-test('feed.css(#315): f-surf-bob と f-surf-flow は同じ 3.3s 周期で、bob のピークは 49.2% の右上がり', () => {
+test('feed.css(#315): f-surf-bob と f-surf-flow は同じ 3.3s 周期で、bob のピークは 50% の右上がり', () => {
   const bobAnim = css.match(/#feed \.f-surf-rig \{[^}]*animation: f-surf-bob ([\d.]+)s/)?.[1];
   const flowAnim = css.match(/#feed \.f-surf-wave \{[^}]*animation: f-surf-flow ([\d.]+)s/)?.[1];
   assert.equal(bobAnim, '3.3', 'bob は 3.3s');
@@ -464,10 +464,11 @@ test('feed.css(#315): f-surf-bob と f-surf-flow は同じ 3.3s 周期で、bob 
   assert.ok(frames.length >= 5, 'bob のキーフレームが複数ある');
   // ピークは rotate の最小(最も負=右上がり最大)で判定する
   const peak = frames.reduce((a, b) => (b.rot < a.rot ? b : a));
-  assert.equal(peak.at, 49.2, 'ピークは 49.2% 時点');
+  assert.equal(peak.at, 50, 'ピークは 50% 時点');
   assert.equal(peak.rot, -5, 'ピークは rotate(-5deg)');
-  assert.equal(peak.ty, -3.5, '49.2% で translateY(-3.5px) rotate(-5deg) = 右上がりのピーク');
-  for (const f of frames) assert.ok(f.rot <= 0, `${f.at}% の rotate ${f.rot} は正(左上がり)にならない`);
+  assert.equal(peak.ty, -3.5, '50% で translateY(-3.5px) rotate(-5deg) = 右上がりのピーク');
+  // ピークまでは右上がり側(rotate <= 0)。ピーク後の背面通過区間では正回転になる(単調性テストで固定)
+  for (const f of frames.filter(f => f.at <= peak.at)) assert.ok(f.rot <= 0, `${f.at}% の rotate ${f.rot} はピークまでは正にならない`);
 });
 
 test('surfSvg(#315): 波しぶき .f-surf-splash が存在し、bob と同じ 3.3s でアニメーションする', () => {
@@ -475,7 +476,7 @@ test('surfSvg(#315): 波しぶき .f-surf-splash が存在し、bob と同じ 3.
   assert.match(css, /#feed \.f-surf-splash \{[^}]*animation: f-surf-splash 3\.3s/, 'splash も 3.3s 周期');
 });
 
-test('feed.css(#315): しぶき f-surf-splash は 0%・51% で opacity 0、62% で 1、78%・100% で 0(出るのは 51〜78% 区間の内側だけ)', () => {
+test('feed.css(#315): しぶき f-surf-splash は 0%・52% で opacity 0、63% で 1、80%・100% で 0(出るのは 52〜80% 区間の内側だけ)', () => {
   const line = css.split('\n').find(l => l.includes('@keyframes f-surf-splash'));
   assert.ok(line, '@keyframes f-surf-splash がある');
   // 「0%, 51% { opacity: 0; … }」形式も展開して パーセント→opacity の対応を作る
@@ -484,11 +485,11 @@ test('feed.css(#315): しぶき f-surf-splash は 0%・51% で opacity 0、62% �
     for (const p of m[1].split(',').map(s => Number(s.trim().replace('%', '')))) frames.set(p, Number(m[2]));
   }
   assert.equal(frames.get(0), 0, '0% は opacity 0');
-  assert.equal(frames.get(51), 0, '51% は opacity 0');
-  assert.equal(frames.get(62), 1, '62% は opacity 1');
-  assert.equal(frames.get(78), 0, '78% は opacity 0');
+  assert.equal(frames.get(52), 0, '52% は opacity 0');
+  assert.equal(frames.get(63), 1, '63% は opacity 1');
+  assert.equal(frames.get(80), 0, '80% は opacity 0');
   assert.equal(frames.get(100), 0, '100% は opacity 0');
-  for (const [at, op] of frames) assert.ok(op === 0 || (at > 51 && at < 78), `${at}% の opacity ${op} は 51〜78% 区間の内側でのみ非 0`);
+  for (const [at, op] of frames) assert.ok(op === 0 || (at > 52 && at < 80), `${at}% の opacity ${op} は 52〜80% 区間の内側でのみ非 0`);
 });
 
 test('feed.css(#315): f-surf-hop の 30% は rotate(-8deg)(右上がり。旧 +10deg からの符号反転を固定する回帰テスト)', () => {
@@ -503,9 +504,9 @@ test('surfSvg(#315): クレスト中心がボード中心の下を通過する�
   // クレスト中心は泡キャップの中心で定義する（本体最上段ランの中心ではない）
   const foam = surfNorm(surfWavePaths().find(p => p.fill === '#dff7ff').cells);
   const cap = [...foam].filter(c => c.endsWith(',19')).map(c => Number(c.split(',')[0])).sort((a, b) => a - b);
-  assert.deepEqual(cap, Array.from({ length: 8 }, (_, i) => 46 + i), '泡キャップは y=19 の u=46〜53 の連続ラン');
+  assert.deepEqual(cap, Array.from({ length: 7 }, (_, i) => 47 + i), '泡キャップは y=19 の u=47〜53 の連続ラン');
   const crest = (cap[0] + cap[cap.length - 1]) / 2;
-  assert.equal(crest, 49.5, 'クレスト中心は 49.5');
+  assert.equal(crest, 50, 'クレスト中心は 50');
   const rig = surfSvg.slice(surfSvg.indexOf('<g class="f-surf-rig">'));
   const boardD = rig.match(/<path fill="#e8b44a" d="([^"]+)"\/>/)?.[1];
   assert.ok(boardD, 'rig 内にボード path(#e8b44a)がある');
@@ -519,21 +520,23 @@ test('surfSvg(#315): クレスト中心がボード中心の下を通過する�
   assert.ok(Math.abs(phase - peak.at) <= 0.05, `通過位相 ${phase}% と bob ピーク ${peak.at}% の差は 0.05 ポイント以内`);
 });
 
-test('surfSvg(#315): 本体の最上段(クレスト)は u=48〜51 にあり、谷区間 u=0〜19 には現れない', () => {
+test('surfSvg(#315): 本体の最上段(クレスト)は u=49〜51 の plateau にあり、谷区間 u=16〜36 には現れない', () => {
   const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
   const min = Math.min(...Array.from({ length: 60 }, (_, u) => topY(u)));
+  assert.equal(min, 20, 'クレストの topY は 20');
   const cols = Array.from({ length: 60 }, (_, u) => u).filter(u => topY(u) === min);
-  for (const u of [48, 49, 50, 51]) assert.ok(cols.includes(u), `クレスト列に u=${u} を含む`);
-  for (const u of cols) assert.ok(u < 0 || u > 19, `クレスト列 u=${u} は谷区間 u=0〜19 に現れない`);
-  assert.ok(!cols.some(u => u >= 0 && u <= 19), '谷区間にクレスト列はない');
+  assert.deepEqual(cols, [49, 50, 51], 'クレスト plateau はちょうど u=49〜51 の 3 列');
+  assert.ok(!cols.some(u => u >= 16 && u <= 36), '谷区間 u=16〜36 にクレスト列はない');
 });
 
-test('surfSvg(#315): フェイスは u=28〜47 で単調に浅くなり、u=20〜27 はまだクレスト高さに届かない', () => {
+test('surfSvg(#315): フェイスは u=37〜48 で単調に浅くなり、谷区間 u=16〜36 はまだクレスト高さに届かない', () => {
   const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
-  for (let u = 28; u < 47; u++) assert.ok(topY(u + 1) <= topY(u), `topY(${u + 1})=${topY(u + 1)} <= topY(${u})=${topY(u)}`);
-  for (let u = 20; u <= 27; u++) assert.ok(topY(u) >= 23, `u=${u} の topY ${topY(u)} は 23 以上(クレスト高さ 20〜22 に未達)`);
-  assert.equal(topY(28), 23, 'フェイスの始点 topY(28)=23');
-  assert.equal(topY(47), 20, 'フェイスの終点 topY(47)=20');
+  for (let u = 37; u < 48; u++) assert.ok(topY(u + 1) <= topY(u), `topY(${u + 1})=${topY(u + 1)} <= topY(${u})=${topY(u)}`);
+  // 谷はドット表現で topY が 24〜26 にばらつくが、どの列もクレスト高さ(20〜23)には届かない
+  for (let u = 16; u <= 36; u++) assert.ok(topY(u) >= 24, `u=${u} の topY ${topY(u)} は 24 以上(名目水位 y24 の谷)`);
+  assert.equal(topY(37), 23, 'フェイスの始点 topY(37)=23');
+  assert.equal(topY(48), 21, 'フェイスの終点 topY(48)=21');
+  assert.equal(topY(49), 20, 'フェイスの先はクレスト plateau topY(49)=20');
 });
 
 test('surfSvg(#315): 背面は u=52〜59 で単調に深くなり、u=59 でも topY は 23 以下', () => {
@@ -542,17 +545,56 @@ test('surfSvg(#315): 背面は u=52〜59 で単調に深くなり、u=59 でも 
   assert.ok(topY(59) <= 23, `topY(59)=${topY(59)} は 23 以下`);
 });
 
+test('surfSvg(#315): フェイスの平均勾配は背面の平均勾配より急である(レビュー M-1 の再発防止)', () => {
+  const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
+  // 谷はドット表現で列ごとの topY が 24〜26 にばらつくため、谷の水位は名目 y24 として端点で計算する
+  const nominalTroughY = 24, crestY = 20;
+  // 端点は実データから導出する(固定値だと波形を変えても勾配が追随せず、変異を検出できない)
+  const plateau = Array.from({ length: 60 }, (_, u) => u).filter(u => topY(u) === crestY);
+  const crestCentre = (plateau[0] + plateau[plateau.length - 1]) / 2, plateauEnd = plateau[plateau.length - 1];
+  // フェイス: 名目谷 y24 → クレスト y20 を、谷(u16〜)から最初に topY が 24 未満へ落ちる列から plateau 中心までの列数で登る
+  let faceStart = 16; while (topY(faceStart) >= nominalTroughY) faceStart++;
+  assert.equal(faceStart, 37, 'フェイス始点は u37');
+  assert.equal(crestCentre, 50, 'クレスト plateau 中心は u50');
+  const faceGradient = (nominalTroughY - crestY) / (crestCentre - faceStart);
+  assert.ok(Math.abs(faceGradient - 4 / 13) < 1e-9, `フェイス勾配 ${faceGradient} ≒ 4/13 ≒ 0.31/列`);
+  // 背面: クレスト y20 → 次の名目谷 y24 を、plateau 末尾から周期をまたいで最初に topY が 24 以上へ戻る列までの列数で下る
+  let nextTroughStart = plateauEnd + 1; while (topY(nextTroughStart % 60) < nominalTroughY) nextTroughStart++;
+  assert.equal(nextTroughStart, 76, '次の谷始点は次周期の u16(相対 76)');
+  const backGradient = (nominalTroughY - crestY) / (nextTroughStart - plateauEnd);
+  assert.ok(Math.abs(backGradient - 4 / 25) < 1e-9, `背面勾配 ${backGradient} = 4/25 = 0.16/列`);
+  assert.ok(faceGradient > backGradient, `フェイス勾配 ${faceGradient} > 背面勾配 ${backGradient}`);
+});
+
+test('surfSvg(#315): フェイスの各段ランは単調減少(5→4→3)し、背面の各段ラン(8)はフェイスの全ランより広い', () => {
+  const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
+  const runWidth = (y, us) => us.filter(u => topY(u) === y).length;
+  const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+  // フェイス区間 u37〜48 の段ごとラン幅(topY 23・22・21)
+  const faceRuns = [23, 22, 21].map(y => runWidth(y, range(37, 48)));
+  assert.deepEqual(faceRuns, [5, 4, 3], 'フェイスのランは 5→4→3');
+  for (let i = 1; i < faceRuns.length; i++) assert.ok(faceRuns[i] < faceRuns[i - 1], 'フェイスのランは単調減少');
+  // 背面区間(クレスト右 u52〜59 + 周期をまたいだ u0〜15)の段ごとラン幅(topY 21・22・23)
+  const backRuns = [21, 22, 23].map(y => runWidth(y, [...range(52, 59), ...range(0, 15)]));
+  assert.deepEqual(backRuns, [8, 8, 8], '背面のランは各段 8');
+  for (const w of backRuns) assert.ok(w > Math.max(...faceRuns), `背面ラン ${w} はフェイスの全ラン(最大 ${Math.max(...faceRuns)})より広い`);
+});
+
 test('surfSvg(#315): 泡はキャップ・唇・後方白波の配置で、谷区間 u=0〜35 には無い', () => {
   const foam = surfNorm(surfWavePaths().find(p => p.fill === '#dff7ff').cells);
-  // (a) キャップ: y=19 の連続ラン u=46〜53
+  // (a) キャップ: y=19 の連続ラン u=47〜53(中心 u=50 はクレスト plateau の中心と同心)
   const cap = [...foam].filter(c => c.endsWith(',19')).map(c => Number(c.split(',')[0])).sort((a, b) => a - b);
-  assert.deepEqual(cap, Array.from({ length: 8 }, (_, i) => 46 + i), 'キャップは u=46〜53');
-  // (b) 唇の点列: キャップ左端より左で、右へ進むほど浅くなる
-  for (const [u, y] of [[39, 23], [42, 22], [45, 21]]) {
-    assert.ok(u < cap[0], `唇の点 u=${u} はキャップ左端より左`);
-    assert.ok(foam.has(`${u},${y}`), `唇の点 (${u},${y}) がある`);
+  assert.deepEqual(cap, Array.from({ length: 7 }, (_, i) => 47 + i), 'キャップは u=47〜53');
+  assert.equal((cap[0] + cap[cap.length - 1]) / 2, 50, 'キャップ中心は u=50');
+  // (b) 唇のこぼれ点: フェイスの斜面に沿って右へ進むほど浅くなる点列
+  for (const [u, y] of [[38, 23], [39, 22], [44, 21], [47, 20]]) {
+    assert.ok(foam.has(`${u},${y}`), `唇のこぼれ点 (${u},${y}) がある`);
   }
-  // (c) 後方白波: キャップ右端より右 u=54〜58 に y>=21 の散点
+  // (c) 後方白波: キャップ右端より右の散点
+  for (const [u, y] of [[56, 21], [58, 22], [55, 23], [58, 23]]) {
+    assert.ok(u > cap[cap.length - 1], `後方白波の点 u=${u} はキャップ右端より右`);
+    assert.ok(foam.has(`${u},${y}`), `後方白波の点 (${u},${y}) がある`);
+  }
   const rear = [...foam].map(c => c.split(',').map(Number)).filter(([x, y]) => x > cap[cap.length - 1] && x >= 54 && x <= 58 && y >= 21);
   assert.ok(rear.length >= 3, `後方白波の散点が u=54〜58 にある(${rear.length} 点)`);
   // 谷区間には泡セルなし
@@ -571,20 +613,30 @@ test('surfSvg(#315): しぶきはボード後方(テール側)に多く、最大
   assert.ok(Math.max(...xs) >= 38, `しぶきの最大 x ${Math.max(...xs)} は 38 以上`);
 });
 
-test('feed.css(#315): bob は 0%→49.2% で rotate・translateY とも単調に深まり、49.2%→100% で単調に戻る', () => {
+test('feed.css(#315): bob は 0%→50% で rotate・translateY とも単調に深まり、背面通過区間では正回転して谷へ戻る', () => {
   const frames = surfBobFrames();
   const peak = frames.reduce((a, b) => (b.rot < a.rot ? b : a));
-  assert.equal(peak.at, 49.2, 'ピークは 49.2%');
+  assert.equal(peak.at, 50, 'ピークは 50%');
+  assert.equal(peak.rot, -5, 'ピークの rotate は -5deg');
   const up = frames.filter(f => f.at <= peak.at), down = frames.filter(f => f.at >= peak.at);
   for (let i = 1; i < up.length; i++) {
     assert.ok(up[i].rot <= up[i - 1].rot, `${up[i].at}% の rotate は単調非増加`);
     assert.ok(up[i].ty <= up[i - 1].ty, `${up[i].at}% の translateY は単調非増加(0→-3.5)`);
   }
+  // 背面通過区間は rotate が正へ振れる(背面のなだらかさに乗る傾き)ので、戻り側の rotate は単調ではない。
+  // translateY だけが単調に戻ることを固定し、rotate は正回転の値そのものを固定する
   for (let i = 1; i < down.length; i++) {
-    assert.ok(down[i].rot >= down[i - 1].rot, `${down[i].at}% の rotate は単調非減少`);
     assert.ok(down[i].ty >= down[i - 1].ty, `${down[i].at}% の translateY は単調非減少(-3.5→0)`);
   }
-  assert.equal(up[0].ty, 0); assert.equal(peak.ty, -3.5); assert.equal(down[down.length - 1].ty, 0);
+  const at = p => frames.find(f => f.at === p);
+  assert.equal(at(62).rot, 1.5, '背面通過 62% は rotate(+1.5deg)');
+  assert.equal(at(75).rot, 1.5, '背面通過 75% も rotate(+1.5deg)');
+  assert.equal(at(88).rot, 1, '谷へ近づく 88% は rotate(+1deg)');
+  assert.ok(at(62).rot > 0 && at(75).rot > 0 && at(88).rot > 0, '背面通過区間の rotate は正');
+  assert.equal(up[0].ty, 0); assert.equal(peak.ty, -3.5);
+  const last = down[down.length - 1];
+  assert.equal(last.at, 100); assert.equal(last.ty, 0, '100% で translateY は 0 に戻る');
+  assert.equal(last.rot, 0, '100% で rotate は 0 に戻る(谷の姿勢)');
 });
 
 test('feed.js(#315): 猫の跳ねと数字のふくらみは契機が別で、それぞれ定義1回+呼び出し1回だけ', () => {
