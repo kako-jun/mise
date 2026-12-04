@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 縦フィードの戻る矢印・スコアに枠が無いこと(#276)と、カードが切り替わった瞬間にスコアが増えること(#277)を、スマホ幅の実ブラウザで確認する。
-// あわせて #332: seen を仕込んで /api を遅延させても、数字の出現・ドット書体への差し替えで猫(.f-surf-cat)の x が変わらないことを確認する(この節は #332 のレビュー対応で追加。追加時点では実行環境(wrangler dev + ローカル D1)が用意できず未検証)。
+// あわせて #332: seen を仕込んで /api を遅延させ、ドット書体の要求を route で解放するまで止めてから測っても、数字の出現・ドット書体への差し替えで猫(.f-surf-cat)の x が変わらないことを確認する(この節は #332 のレビュー対応で追加。実行環境(wrangler dev + ローカル D1)が用意できず未検証のまま: 構文は node --check で確認済み)。
 // 前提: wrangler dev --local とローカル D1(サイト数件以上)。
 // 実行: PLAYWRIGHT_DIR=<node_modules/playwright> [CHROMIUM_PATH=...] node scripts/e2e-feed-score.mjs [baseUrl=http://localhost:8799]
 import { createRequire } from 'node:module';
@@ -88,18 +88,24 @@ try {
     }
   }
   // #332: 症状そのもの(猫の x 位置不変)を測る。seen を端末内保存に仕込み、/api 応答を 3 秒遅延させる。
+  // ドット書体(約 3KB のローカル woff2)は goto の load 待ちの間に swap 済みになりうるため、要求を route で止めて
+  // 解放するまで xDelayed を測る。これで「差し替え後 vs 差し替え後」の空転比較にならない。
   // 遅延中でも数字は初回描画から実値で、猫の x はフォント差し替え後・遅延解消後も変わらないこと
   const ctx332 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const p332 = await ctx332.newPage();
   let replaced332 = false; await p332.route('**/feed.js*', async r => { const res = await r.fetch(), src = await res.text(); replaced332 = src.includes('const AUTO_ADVANCE_MS = 12000;'); await r.fulfill({ response: res, body: src.replace('const AUTO_ADVANCE_MS = 12000;', 'const AUTO_ADVANCE_MS = 1e9;') }); }); // 最初の節と同じく自動送りを実質無限にする: /api 遅延(3 秒)が直列で最低 6 秒あり、フォント解放・描画待ちと合わせて 12 秒を超えると自動送り→countSeen の pop/hop が測定中に走りうる
   await p332.addInitScript(() => { const sites = {}; for (let i = 0; i < 42; i++) sites['seed-' + String(i).padStart(3, '0')] = '2026-11-01T00:00:00Z'; try { localStorage.setItem('mise-seen-v1', JSON.stringify({ v: 1, sites })); } catch (_) {} });
   await p332.route('**/api/**', async r => { await new Promise(res => setTimeout(res, 3000)); await r.continue(); });
+  let releaseFont; const fontGate = new Promise(res => { releaseFont = res; });
+  await p332.route('**/mise-dot-digits-v1.woff2*', async r => { await fontGate; await r.continue(); }); // フォント要求を解放するまで止める(差し替え前に xDelayed を測る担保)
   await p332.goto(BASE + '/all/?category=recent&view=feed');
   await p332.waitForSelector('.f-surf-cat'); assert.ok(replaced332, '#332: AUTO_ADVANCE_MS の置換が効いている(効かなければ自動送りが計測に混ざる)');
+  assert.equal(await p332.evaluate(() => document.fonts.check('12px "MISE Dot Digits"')), false, '#332: フォント要求を解放する前はドット書体は未適用(check が false)であること');
   const catX = async () => (await p332.locator('.f-surf-cat').boundingBox()).x;
   const xDelayed = await catX();
   assert.equal(await p332.locator('.f-surf-num').textContent(), '000042', '#332: /api 遅延中でも数字は初回描画から実値(仕込んだ 42 件)');
-  await p332.evaluate(() => document.fonts.load('12px "MISE Dot Digits"')); // font-display: swap の差し替えを済ませる
+  releaseFont(); await p332.evaluate(() => document.fonts.load('12px "MISE Dot Digits"')); // 止めていた要求を解放し、font-display: swap の差し替えを済ませる
+  assert.equal(await p332.evaluate(() => document.fonts.check('12px "MISE Dot Digits"')), true, '#332: 解放後はドット書体が適用済み(check が true)であること');
   const xFont = await catX();
   await p332.waitForSelector('.f-card.is-active'); await p332.waitForTimeout(600); // 遅延解消・一覧描画・数字のふくらみ(.38s)が終わるまで待つ
   const xAfter = await catX();
