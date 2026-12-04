@@ -723,3 +723,129 @@ test('surf(#315): 猫・波は左右反転していない(surfSvg 全体と feed
   const surfCss = css.split('\n').filter(l => /f-surf/.test(l)).join('\n');
   assert.ok(!/scaleX\(-1\)|scale\(-1|rotateY|flip/.test(surfCss), 'feed.css の surf 系ルールに反転指定なし');
 });
+
+// ---- #319: .f-scrim の2層化(上の影は px フェードで分離し、ストップのクランプによる段差を防ぐ) ----
+// 根本原因: CSS グラデーションでは前のストップより小さい位置のストップは前の位置までクランプされる。
+// 守るべき不変条件は「層ごとにストップ位置が単調増加」であり、核心は --scrim-top-fade > 第3ストップ(110px)(厳密に大きい)。
+const scrimRule = css.match(/#feed \.f-scrim \{([\s\S]*?)\}/)?.[1];
+assert.ok(scrimRule, '.f-scrim ルールがある');
+// 括弧の深さを数えてトップレベルのカンマで割る(rgba() 内のカンマでは割らない)
+const splitTop = s => {
+  const out = []; let d = 0, cur = '';
+  for (const ch of s) { if (ch === '(') d++; else if (ch === ')') d--; if (ch === ',' && d === 0) { out.push(cur.trim()); cur = ''; } else cur += ch; }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+};
+const scrimBg = scrimRule.match(/background:\s*([\s\S]*?);/)?.[1];
+assert.ok(scrimBg, '.f-scrim に background がある');
+const scrimLayers = splitTop(scrimBg);
+// 1層を「方向 + ストップ列」に分解し、各ストップを { alpha, pos } で返す
+const scrimStops = layer => {
+  const inner = layer.match(/^linear-gradient\(([\s\S]*)\)$/)?.[1];
+  assert.ok(inner, 'linear-gradient である');
+  const parts = splitTop(inner);
+  assert.equal(parts[0], 'to bottom', '縦方向(to bottom)');
+  return parts.slice(1).map(stop => {
+    const m = stop.match(/^rgba\(0,0,0,([^)]*)\)\s+(.+)$/);
+    assert.ok(m, `ストップは rgba(0,0,0,…) + 位置: ${stop}`);
+    return { alpha: Number(m[1]), pos: m[2].trim() };
+  });
+};
+
+test('feed.css(#319): .f-scrim の background はちょうど2つの linear-gradient からなる', () => {
+  assert.equal((scrimBg.match(/linear-gradient\(/g) || []).length, 2, 'グラデーションは2層');
+  assert.equal(scrimLayers.length, 2, 'トップレベルの層も2つ');
+  for (const layer of scrimLayers) assert.match(layer, /^linear-gradient\(to bottom, /, 'どちらの層も linear-gradient(to bottom, …)');
+});
+
+test('feed.css(#319): 層の順序は px ストップの上層が第1層、--scrim-height の下層が第2層', () => {
+  assert.ok(scrimLayers[0].includes('60px'), '第1層(上層)が px ストップを含む');
+  assert.ok(!scrimLayers[0].includes('--scrim-height'), '第1層は下層の変数を含まない');
+  assert.ok(scrimLayers[1].includes('var(--scrim-height)'), '第2層(下層)が --scrim-height を含む');
+});
+
+test('feed.css(#319): 上層に % ストップはなく、位置指定は 0 / 60px / 110px / var(--scrim-top-fade) のみ', () => {
+  assert.ok(!/%/.test(scrimLayers[0]), '上層に % 指定がない(% で下層の開始位置と重ねるとクランプされ段差になる)');
+  // 先頭の単位なし 0 は正常な書き方として許容する
+  assert.deepEqual(scrimStops(scrimLayers[0]).map(s => s.pos), ['0', '60px', '110px', 'var(--scrim-top-fade)'], '上層の位置指定はこの4つだけ');
+});
+
+test('feed.css(#319): 上層ストップの alpha 列は .72, .64, .3, 0 で単調減少する', () => {
+  const alphas = scrimStops(scrimLayers[0]).map(s => s.alpha);
+  assert.deepEqual(alphas, [.72, .64, .3, 0], '上層の alpha 列');
+  for (let i = 1; i < alphas.length; i++) assert.ok(alphas[i] < alphas[i - 1], `${i} 番目の alpha ${alphas[i]} は前より小さい`);
+});
+
+test('feed.css(#319): 上層ストップの位置は 0 < 60px < 110px で単調増加する(逆転するとクランプされ段差になる)', () => {
+  const px = scrimStops(scrimLayers[0]).slice(0, 3).map(s => parseFloat(s.pos));
+  assert.deepEqual(px, [0, 60, 110], '上層の px 位置列');
+  for (let i = 1; i < px.length; i++) assert.ok(px[i] > px[i - 1], `${px[i]}px は ${px[i - 1]}px より大きい`);
+});
+
+test('feed.css(#319): --scrim-top-fade の定義はちょうど1か所で、値は 168px(px 単位)', () => {
+  const defs = [...css.matchAll(/--scrim-top-fade\s*:\s*([^;]+);/g)];
+  assert.equal(defs.length, 1, '定義はちょうど1か所');
+  assert.equal(defs[0][1].trim(), '168px', '値は 168px');
+  assert.ok(/^\d+px$/.test(defs[0][1].trim()), '単位は px(% 値への変更を検出する)');
+});
+
+test('feed.css(#319): --scrim-top-fade は第3ストップ(110px)より厳密に大きい(110ちょうどでは .3 と 0 が同位置に並び急落する)', () => {
+  const fadePx = Number(css.match(/--scrim-top-fade\s*:\s*([\d.]+)px\s*;/)[1]);
+  const thirdPx = parseFloat(scrimStops(scrimLayers[0])[2].pos);
+  assert.equal(thirdPx, 110, '第3ストップは 110px');
+  assert.ok(fadePx > thirdPx, `--scrim-top-fade ${fadePx}px > 第3ストップ ${thirdPx}px(>= ではなく >)`);
+});
+
+test('feed.css(#319): 下層の宣言は旧来の下半分と完全一致する(--scrim-height 82% 相当・中間点 * .55 と * .8・末端 var(--scrim-alpha))', () => {
+  assert.equal(scrimLayers[1],
+    'linear-gradient(to bottom, rgba(0,0,0,0) calc(100% - var(--scrim-height)), rgba(0,0,0,calc(var(--scrim-alpha) * .8)) calc(100% - var(--scrim-height) * .55), rgba(0,0,0,var(--scrim-alpha)) 100%)',
+    '下層は1文字も変えない');
+});
+
+test('feed.css(#319): .f-scrim 内に旧単一層のシグネチャ(26%・rgba(0,0,0,.08))は残っていない', () => {
+  assert.ok(!scrimRule.includes('26%'), '旧 .08 の位置 26% がない');
+  assert.ok(!scrimRule.includes('rgba(0,0,0,.08)'), '旧 alpha .08 のストップがない');
+  assert.ok(!/rgba\(0,0,0,\.08\)/.test(scrimRule), '.08 のストップ自体がない');
+  assert.ok(!/100% - var\(--scrim-height\)\)[\s\S]*26%/.test(scrimRule), '単一層時代の並び(下層開始の後に 26%)がない');
+});
+
+test('feed.css(#319): var(--scrim-top-fade) の使用は .f-scrim 上層の最終ストップちょうど1か所だけ', () => {
+  assert.equal((css.match(/var\(--scrim-top-fade\)/g) || []).length, 1, '使用は CSS 全体でちょうど1か所');
+  const stops = scrimStops(scrimLayers[0]);
+  assert.equal(stops[stops.length - 1].pos, 'var(--scrim-top-fade)', '上層の最終ストップで使う');
+  assert.ok(!scrimLayers[1].includes('--scrim-top-fade'), '下層では使わない');
+});
+
+test('feed.css(#319): .f-scrim の background 以外の宣言(position: absolute; inset: 0; pointer-events: none)は不変', () => {
+  assert.match(scrimRule, /position: absolute; inset: 0; pointer-events: none;/, '配置とポインタ透過は従来どおり');
+});
+
+test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰色・backdrop-filter を使わない', () => {
+  const colors = [...scrimRule.matchAll(/rgba?\([^)]*\)/g)].map(m => m[0]);
+  assert.ok(colors.length > 0, '色指定がある');
+  for (const c of colors) assert.match(c, /^rgba\(0,0,0,/, `色は黒の rgba のみ: ${c}`);
+  assert.ok(!/#[0-9a-fA-F]{3,8}\b/.test(scrimRule), '16進カラー(灰色など)を使わない');
+  assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
+});
+
+test('index.html(#319): feed.css の参照は ?v=22 ちょうどで、?v=21 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=22'), 'feed.css?v=22 を参照する');
+  assert.ok(!html.includes('feed.css?v=21'), '旧版 ?v=21 が残っていない');
+  assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '22', '版数は 22');
+});
+
+test('index.html(#319): feed-lib.js / feed.js の版数は据え置き(lib ?v=11・本体 ?v=27)', () => {
+  assert.ok(html.includes('/feed-lib.js?v=11'), 'feed-lib.js?v=11 のまま');
+  assert.ok(html.includes('/feed.js?v=27'), 'feed.js?v=27 のまま');
+});
+
+test('docs/design/ui.md(#319): 設計ドキュメントの数値が CSS と一致する(--scrim-top-fade 168px・60px で .64・110px で .3・下 82%)', () => {
+  const ui = readFileSync(new URL('../docs/design/ui.md', import.meta.url), 'utf8');
+  const fadePx = css.match(/--scrim-top-fade\s*:\s*([\d.]+)px\s*;/)[1];
+  assert.ok(ui.includes(`--scrim-top-fade\`（${fadePx}px）`), `ドキュメントに --scrim-top-fade（${fadePx}px）とある`);
+  assert.ok(ui.includes('60px で .64'), 'ドキュメントに 60px で .64 とある');
+  assert.ok(ui.includes('110px で .3'), 'ドキュメントに 110px で .3 とある');
+  assert.ok(ui.includes('下 82%'), 'ドキュメントに下 82% とある');
+  assert.ok(ui.includes('#319'), 'ドキュメントに #319 への言及がある');
+});
