@@ -118,7 +118,7 @@ npx wrangler r2 bucket list
    バックアップはリポジトリにコミットしない。
    **0027（検索の全文索引）の適用後は仮想表ができるので `d1 export` は使えない**。そのときのバックアップは Time Travel の bookmark（`npx wrangler d1 time-travel info <DB>`）を主にする（[検索の全文索引（0027）](#検索の全文索引0027を本番へ適用する手順issue-126-第3段)）。
 2. 適用。本番は `npx wrangler d1 migrations apply mise --remote`（事前に `npx wrangler d1 migrations list mise --remote` で未適用の一覧を確認する）。プレビュー DB は「プレビュー DB を本番に追従させる手順」の 1・2・4（一時設定・未適用の確認・適用。バックアップは上の手順 1 で取得済み）。
-3. 検索用列の埋め直し（0015 の INSERT はトリガが ASCII の小文字化だけの暫定値を入れる。全角半角の検索がヒットするよう NFKC に直す）: 本番は `node scripts/refresh-search-text.mjs --remote --db mise`。プレビューは同手順の 5。
+3. 検索用列の埋め直し（0015 の INSERT はトリガが ASCII の小文字化だけの暫定値を入れる。全角半角の検索がヒットするよう、search_text を NFKC + 小文字化 + ひらがな→カタカナ寄せで埋め直す）: 本番は `node scripts/refresh-search-text.mjs --remote --db mise`。プレビューは同手順の 5。
 4. 確認（適用後、マージ前に本番 DB を直接読む）:
    ```sh
    npx wrangler d1 execute mise --remote --command "SELECT bulk_import, COUNT(*) FROM sites GROUP BY bulk_import"
