@@ -286,7 +286,7 @@ test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照す
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
   assert.ok(html.includes('/feed.css?v=27'), 'feed.css は ?v=27(#330 と #334 が共に ?v=26 を名乗ったため、合体内容に対して最大値+1)');
-  assert.ok(html.includes('/feed.js?v=32'), 'feed.js は ?v=32(main 合体版 31 から、本変更の取り込みで内容が変わったため再版上げ)');
+  assert.ok(html.includes('/feed.js?v=33'), 'feed.js は ?v=33(#331 の削除で内容が変わったため)');
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js は ?v=12(#318 の版上げ。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -752,7 +752,10 @@ test('feed.css(#315): bob は 0→50% で rotate・translateY とも隣接ごと
 test('feed.js(#315): 猫の跳ねと数字のふくらみは契機が別で、それぞれ定義1回+呼び出し1回だけ', () => {
   assert.equal((appJs.match(/surfHopRig\(\)/g) || []).length, 2, 'surfHopRig は定義1回+呼び出し1回');
   assert.equal((appJs.match(/surfNumPop\(\)/g) || []).length, 2, 'surfNumPop は定義1回+呼び出し1回');
-  const markSeen = appJs.slice(appJs.indexOf('function markSeen(site)'), appJs.indexOf('const kittenSvg'));
+  const markSeenStart = appJs.indexOf('function markSeen(site)');
+  const markSeenEnd = appJs.indexOf('function updateSeenBadge');
+  assert.ok(markSeenStart >= 0 && markSeenEnd > markSeenStart, 'markSeen の抽出境界(function markSeen(site) 〜 function updateSeenBadge)が有効');
+  const markSeen = appJs.slice(markSeenStart, markSeenEnd);
   assert.ok(markSeen.includes('surfNumPop()'), 'markSeen 本体は surfNumPop() を呼ぶ');
   assert.ok(!markSeen.includes('surfHopRig'), 'markSeen 本体は surfHopRig を含まない');
   const observer = appJs.slice(appJs.indexOf('new IntersectionObserver'), appJs.indexOf('threshold: IN_VIEW_THRESHOLD'));
@@ -764,7 +767,10 @@ test('feed.js(#315): surfHopRig() は current が変わった分岐の中だけ�
   const seenIfSettled = appJs.slice(appJs.indexOf('function seenIfSettled()'), appJs.indexOf('function scheduleSeen()'));
   const scheduleSeen = appJs.slice(appJs.indexOf('function scheduleSeen()'), appJs.indexOf('function markSeen(site)'));
   const countSeen = appJs.match(/const countSeen = [^\n]*/)?.[0] || '';
-  const markSeen = appJs.slice(appJs.indexOf('function markSeen(site)'), appJs.indexOf('const kittenSvg'));
+  const markSeenStart = appJs.indexOf('function markSeen(site)');
+  const markSeenEnd = appJs.indexOf('function updateSeenBadge');
+  assert.ok(markSeenStart >= 0 && markSeenEnd > markSeenStart, 'markSeen の抽出境界(function markSeen(site) 〜 function updateSeenBadge)が有効');
+  const markSeen = appJs.slice(markSeenStart, markSeenEnd);
   for (const [name, body] of [['seenIfSettled', seenIfSettled], ['scheduleSeen', scheduleSeen], ['countSeen', countSeen], ['markSeen', markSeen]]) {
     assert.ok(!body.includes('surfHopRig'), `${name} の本体に surfHopRig は現れない`);
   }
@@ -972,9 +978,10 @@ test('index.html(#330+#334 マージ): feed.css の参照は ?v=27 ちょうど�
   assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '27', '版数は 27(#330 と #334 が共に ?v=26 を名乗ったため合体内容に対して最大値+1)');
 });
 
-test('index.html(#318+#323 マージ+本変更): feed-lib.js は ?v=12(#318 の版上げ。本変更では lib の内容は変わらないため据え置き)、feed.js は ?v=32(本変更の取り込みで内容が変わったため再版上げ)', () => {
+test('index.html(#318+#323 マージ+本変更): feed-lib.js は ?v=12(#318 の版上げ。本変更では lib の内容は変わらないため据え置き)、feed.js は ?v=33(#331 の削除で内容が変わったため再版上げ)', () => {
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js?v=12 は #318 の版上げ(本変更では lib に手を入れていないため上げない)');
-  assert.ok(html.includes('/feed.js?v=32'), 'feed.js?v=32 は本変更(サーフィン波形)の取り込みで内容が変わったための再版上げ(main 合体版 #318+#323 の ?v=31 から)');
+  assert.ok(html.includes('/feed.js?v=33'), 'feed.js?v=33 は #331 の削除で内容が変わったための再版上げ');
+  assert.ok(!html.includes('/feed.js?v=32'), '#334 時点の ?v=32 が残っていない');
   assert.ok(!html.includes('/feed.js?v=31'), 'main 合体版の ?v=31 が残っていない');
   assert.ok(!html.includes('/feed.js?v=30'), '#323 時点の ?v=30 が残っていない');
   assert.ok(!html.includes('/feed.js?v=29'), '#318 時点・本変更単独時点の ?v=29 が残っていない');
@@ -1359,8 +1366,54 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ): フックのキャッシュ版数は feed.js?v=32 / feed.css?v=27 に上がっている(TC-29。feed.js は #334 の ?v=32 を採用、feed.css は #330 と #334 が共に ?v=26 を名乗ったため合体内容に対して最大値+1 の 27)', () => {
+test('index.html(#323+#330+#334 マージ+#331): フックのキャッシュ版数は feed.js?v=33 / feed.css?v=27 に上がっている(TC-29。feed.js は #331 の削除で ?v=33、feed.css は #330 と #334 が共に ?v=26 を名乗ったため合体内容に対して最大値+1 の 27)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=32'), 'feed.js は v=32');
+  assert.ok(hook.includes('/feed.js?v=33'), 'feed.js は v=33');
   assert.ok(hook.includes('/feed.css?v=27'), 'feed.css は v=27');
+});
+
+// ---- #331: 節目の子猫コードの削除(再混入防止と、節目まわりの残置フローの無傷の固定) ----
+
+test('feed.js(#331): 節目の子猫コード(kittenSvg / kittensHtml / f-kittens / f-kitten)は feed.js 全体に残っていない', () => {
+  for (const s of ['kittenSvg', 'kittensHtml', 'f-kittens', 'f-kitten']) assert.ok(!appJs.includes(s), `${s} が feed.js に残っていない`);
+});
+
+test('feed.css(#331): 子猫の CSS(f-kitten / f-kittens)は feed.css に残っていない', () => {
+  for (const s of ['f-kitten', 'f-kittens']) assert.ok(!css.includes(s), `${s} が feed.css に残っていない`);
+});
+
+test('feed.js(#331): markSeen 本体は節目条件(MILESTONES)も子猫(kitten)も参照しない', () => {
+  const markSeenStart = appJs.indexOf('function markSeen(site)');
+  const markSeenEnd = appJs.indexOf('function updateSeenBadge');
+  assert.ok(markSeenStart >= 0 && markSeenEnd > markSeenStart, 'markSeen の抽出境界(function markSeen(site) 〜 function updateSeenBadge)が有効');
+  const markSeen = appJs.slice(markSeenStart, markSeenEnd);
+  assert.ok(!markSeen.includes('MILESTONES'), 'markSeen 本体は MILESTONES を参照しない');
+  assert.ok(!markSeen.includes('kitten'), 'markSeen 本体は kitten を含まない');
+});
+
+test('feed.js(#331): markSeen 本体には残置フロー(保存・バッジ・数字のふくらみ・パネル再描画)がすべて残っている', () => {
+  const markSeenStart = appJs.indexOf('function markSeen(site)');
+  const markSeenEnd = appJs.indexOf('function updateSeenBadge');
+  assert.ok(markSeenStart >= 0 && markSeenEnd > markSeenStart, 'markSeen の抽出境界(function markSeen(site) 〜 function updateSeenBadge)が有効');
+  const markSeen = appJs.slice(markSeenStart, markSeenEnd);
+  assert.ok(markSeen.includes('storage.set(SEEN_KEY'), 'markSeen 本体は storage.set(SEEN_KEY で保存する');
+  assert.ok(markSeen.includes('updateSeenBadge()'), 'markSeen 本体は updateSeenBadge() を呼ぶ');
+  assert.ok(markSeen.includes('surfNumPop()'), 'markSeen 本体は surfNumPop() を呼ぶ');
+  assert.ok(markSeen.includes("if ($('.f-panel') && !$('.f-panel').hidden) renderPanel();"), 'markSeen 本体はパネル表示中だけ renderPanel() を呼ぶ');
+});
+
+test('feed.js(#331): 節目の定義 MILESTONES と nextMilestone の形は誤って消されていない', () => {
+  assert.ok(appJs.includes('const MILESTONES = [10, 50, 100, 300, 1000];'), 'MILESTONES = [10, 50, 100, 300, 1000] の定義が残っている');
+  assert.ok(appJs.includes('const nextMilestone = n => MILESTONES.find(m => m > n) || null;'), 'nextMilestone は MILESTONES.find(m => m > n) || null の形のまま');
+});
+
+test('feed.js(#331): renderPanel は nextMilestone(n) を使い、untilNext / topMilestone の2分岐で節目文言を出す', () => {
+  const renderPanelStart = appJs.indexOf('function renderPanel()');
+  const renderPanelEnd = appJs.indexOf('function openPanel');
+  assert.ok(renderPanelStart >= 0 && renderPanelEnd > renderPanelStart, 'renderPanel の抽出境界(function renderPanel() 〜 function openPanel)が有効');
+  const renderPanel = appJs.slice(renderPanelStart, renderPanelEnd);
+  assert.ok(renderPanel.includes('const n = seenCount(), m = nextMilestone(n);'), 'renderPanel は nextMilestone(n) で次の節目を求める');
+  assert.match(renderPanel, /note\.textContent = m \?/, '節目文言は m の有無で分岐する');
+  assert.ok(renderPanel.includes("t('untilNext')"), '次の節目がある分岐は untilNext を出す');
+  assert.ok(renderPanel.includes("t('topMilestone')"), 'すべての節目に到達した分岐は topMilestone を出す');
 });
