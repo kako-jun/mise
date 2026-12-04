@@ -6,6 +6,8 @@ import '../public/countries.js';
 import '../public/regions.js';
 // リンク先のホスト名の表示（ブラウザの app.js・feed.js と共有。読み込むと globalThis.MiseSiteHost が定義される）。
 import '../public/site-host.js';
+// サイト名の表示名の短縮（ブラウザの app.js・feed.js と共有。読み込むと globalThis.MiseSiteDisplayName が定義される）。
+import '../public/site-name.js';
 // 通常画面 → 縦フィードの入口リンクの href（ブラウザの app.js と共有。読み込むと globalThis.MiseFeedEntry が定義される）。
 import '../public/vertical-link.js';
 const { directoryHref, feedEntryHref, recentFolder, sitePositionId } = globalThis.MiseFeedEntry;
@@ -206,7 +208,7 @@ export async function renderIndex(c, assetResponse, scope, scopes) {
     siteItems = items.map((s, i) => {
       const host = globalThis.MiseSiteHost(s.url), place = /^[A-Z]{2}$/.test(s.country_code ?? '') ? ` [${/^[A-Z]{2}-[A-Z0-9]{1,3}$/.test(s.region_code ?? '') && s.region_code.startsWith(s.country_code) ? s.region_code : s.country_code}]` : '';
       const anchor = path.length && !isSearch ? ` id="${sitePositionId(offset + i + 1)}"` : '';
-      return `<li${anchor}><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-title"><a href="${esc(/^https?:\/\//i.test(s.url) ? s.url : '#')}">${esc(s.name_en || s.name)}</a>${place}${host ? ` <span class="site-host">${esc(host)}</span>` : ''}</span></div><p>${s.description_en ? esc(s.description_en) : esc(s.description_ja) + ' (Japanese)'}</p></li>`;
+      return `<li${anchor}><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-title"><a href="${esc(/^https?:\/\//i.test(s.url) ? s.url : '#')}">${esc(globalThis.MiseSiteDisplayName(s.name_en || s.name))}</a>${place}${host ? ` <span class="site-host">${esc(host)}</span>` : ''}</span></div><p>${s.description_en ? esc(s.description_en) : esc(s.description_ja) + ' (Japanese)'}</p></li>`;
     }).join('');
     if (isSearch) pages = 1; // 検索結果はページ番号なし（noindex。エンドレススクロールのみ）
     if (pages > 1) pagerBody = pagerHtml(path, scope, page, pages);

@@ -293,7 +293,7 @@ test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照す
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
   assert.ok(html.includes('/feed.css?v=30'), 'feed.css は ?v=30(タグの行間と直前の要素との間隔の逆転修正(row-gap 10px・margin-top 6px)で版上げ)');
-  assert.ok(html.includes('/feed.js?v=38'), 'feed.js は ?v=38(#327 の循環参照ガードと #328 のカテゴリ名フォールバックが合体したため両側より大きい値へ再解決)');
+  assert.ok(html.includes('/feed.js?v=39'), 'feed.js は ?v=39(#267 の表示名短縮と #327+#328 合体分が重なったため両側より大きい値へ再解決)');
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js は ?v=12(#318 の版上げ。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -982,10 +982,11 @@ test('index.html(#330+#334 マージ+#332+タグ行間修正): feed.css の参�
   assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '30', '版数は 30(タグの行間と直前の要素との間隔の逆転修正での版上げ)');
 });
 
-test('index.html(#318+#323 マージ+本変更+#332+#328+#327合体): feed-lib.js は ?v=12(#318 の版上げ。#332 でも lib は無変更のため据え置き)、feed.js は ?v=38(#332 で ?v=36、#328 のカテゴリ名変更と #327 の循環参照ガードが共に ?v=37 を名乗ったため、合体にあたり両側より大きい ?v=38 へ再解決)', () => {
+test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328合体): feed-lib.js は ?v=12(#318 の版上げ。#332 でも lib は無変更のため据え置き)、feed.js は ?v=39(#267 の表示名短縮と #327+#328 合体分が重なったため、両側より大きい ?v=39 へ再解決)', () => {
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js?v=12 は #318 の版上げ(#332 でも lib は無変更のため据え置き)');
-  assert.ok(html.includes('/feed.js?v=38'), 'feed.js?v=38 は #327+#328 合体による再版上げ');
-  assert.ok(!html.includes('/feed.js?v=37'), '#327/#328 がそれぞれ名乗った ?v=37 が残っていない');
+  assert.ok(html.includes('/feed.js?v=39'), 'feed.js?v=39 は #267+#327+#328 合体による再版上げ');
+  assert.ok(!html.includes('/feed.js?v=38'), '#327+#328 合体時点の ?v=38 が残っていない');
+  assert.ok(!html.includes('/feed.js?v=37'), '#267/#327/#328 がそれぞれ名乗った ?v=37 が残っていない');
   assert.ok(!html.includes('/feed.js?v=36'), '#332 のレビュー対応時点の ?v=36 が残っていない');
   assert.ok(!html.includes('/feed.js?v=35'), '#332 初版の ?v=35 が残っていない');
   assert.ok(!html.includes('/feed.js?v=34'), '#331 時点の ?v=34 が残っていない');
@@ -1375,9 +1376,9 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+#331+#332+タグ行間修正+#328+#327合体): フックのキャッシュ版数は feed.js?v=38 / feed.css?v=30 に上がっている(TC-29。feed.js は #332 の loadSeen 前倒しと updateSeenBadge の起点変更で ?v=35、レビュー対応のコメント訂正で ?v=36、#328 のカテゴリ名変更と #327 の循環参照ガードが共に ?v=37 を名乗ったため合体で ?v=38、feed.css は #332 のスコア数字の固定幅予約で ?v=28、レビュー対応の注記追加で ?v=29、タグの行間と直前の要素との間隔の逆転修正で ?v=30)', () => {
+test('index.html(#323+#330+#334 マージ+#331+#332+タグ行間修正+#267+#327+#328合体): フックのキャッシュ版数は feed.js?v=39 / feed.css?v=30 に上がっている(TC-29。feed.js は #332 の loadSeen 前倒しと updateSeenBadge の起点変更で ?v=35、レビュー対応のコメント訂正で ?v=36、#267 の表示名短縮・#327 の循環参照ガード・#328 のカテゴリ名変更が ?v=37 を名乗り合い、合体で ?v=38、さらに #267 合体で ?v=39、feed.css は #332 のスコア数字の固定幅予約で ?v=28、レビュー対応の注記追加で ?v=29、タグの行間と直前の要素との間隔の逆転修正で ?v=30)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=38'), 'feed.js は v=38');
+  assert.ok(hook.includes('/feed.js?v=39'), 'feed.js は v=39');
   assert.ok(hook.includes('/feed.css?v=30'), 'feed.css は v=30');
 });
 
@@ -1784,4 +1785,13 @@ test('docs/design/ui.md(#332): 設計ドキュメントの #332 の段落内に�
   assert.ok(para.includes('初回描画から実値'), '#332 の段落内に「初回描画から実値」とある');
   assert.ok(para.includes('計 6em'), '#332 の段落内に「計 6em」とある(6桁分の固定幅予約)');
   assert.ok(para.includes('7 桁以上'), '#332 の段落内に 7 桁以上の字形のはみ出しの注記がある');
+});
+
+// サイト名の表示短縮（#267）: 可視テキスト（.f-name 見出し）だけを短縮し、aria-label・title は正式名フルのままにする
+test('表示名(#267): .f-name 見出しは siteDisplayName 経由で短縮し、カード・開くリンク・別タブリンクの aria-label/title は正式名フルのまま（共有 JS が無い場合は正式名を出す）', () => {
+  assert.match(appJs, /const siteDisplayName = s => globalThis\.MiseSiteDisplayName \? globalThis\.MiseSiteDisplayName\(s, language\) : siteName\(s\);/);
+  assert.match(appJs, /h\.className = 'f-name'; h\.textContent = siteDisplayName\(s\);/); // 見出しの可視テキストだけ短縮
+  assert.match(appJs, /art\.setAttribute\('aria-label', siteName\(s\)\)/); // カードの aria-label は正式名フル
+  assert.match(appJs, /a\.setAttribute\('aria-label', `\$\{t\('open'\)\}: \$\{siteName\(s\)\}`\)/); // 開くリンクの aria-label は正式名フル
+  assert.match(appJs, /const label = `\$\{t\('openNew'\)\}: \$\{siteName\(s\)\}`; external\.setAttribute\('aria-label', label\); external\.title = label;/); // 別タブリンクの aria-label・title は正式名フル
 });
