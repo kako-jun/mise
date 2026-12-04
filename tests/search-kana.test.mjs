@@ -17,6 +17,7 @@ import { changedRows } from '../scripts/refresh-search-text.mjs';
 //   （tests/search-relevance.test.mjs の「完全一致ちょうど RELEVANCE_MAX 件 / +1 件」）で代替して省略。
 //   44 は全角英数・英字大小の正規化の維持で、既存の行列テスト（tests/search-fts.test.mjs の terms 行列の
 //   「全角英字（NFKC）」= ＰＲＯＧＲＡＭ・「英語・大小無視」= apple 等のケース）でカバー済みのため欠番。
+//   47 は再レビュー（2巡目）の指摘で追加した (F) のケースのため、(F) の末尾に置く（番号は追加順）。
 const MIG = new URL('../migrations/', import.meta.url);
 const mkDb = () => {
   const db = new DatabaseSync(':memory:');
