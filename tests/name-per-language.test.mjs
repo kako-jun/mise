@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readdirSync, readFileSync } from 'node:fs';
-import { querySites, searchText } from '../src/sites.js';
+import { querySites, searchText, normalizeSearch } from '../src/sites.js';
 import { changedRows } from '../scripts/refresh-search-text.mjs';
 
 // migration 0030（#167）: sites.name_ja / name_en。検索（search_text・FTS）が両列を含み、持たないサイトは従来と同じであること。
@@ -54,10 +54,10 @@ test('0030: 両列が NULL のサイトの search_text は migration 前と文�
     db.prepare("UPDATE site_tags SET label_en='Game' WHERE label_ja='ゲーム'").run();
   }
   assert.deepEqual(st(b), st(a));
-  // JS の searchText（refresh 用）とも、ASCII だけの行では暫定値と同じ
+  // JS の searchText（refresh 用）は、暫定値（lower のみ）に JS の正規化（NFKC + 小文字化 + ひらがな→カタカナ寄せ。#230）をかけたものと同じ
   for (const r of b.prepare('SELECT * FROM sites').all()) {
     r.tags = b.prepare('SELECT label_ja, label_en FROM site_tags WHERE site_id=? ORDER BY label_ja').all(r.id);
-    assert.equal(searchText(r).toLowerCase(), r.search_text.toLowerCase());
+    assert.equal(searchText(r), normalizeSearch(r.search_text));
   }
 });
 
@@ -105,8 +105,9 @@ test('0030: 検索の回帰 — 日本語名・英語名で見つかる。名前
   assert.deepEqual(await ids(b, ''), await ids(a, ''));
 });
 
-test('0030: refresh-search-text は name_ja / name_en を NFKC + 小文字化で含める（暫定値との差分で更新対象になる）', () => {
+test('0030: refresh-search-text は name_ja / name_en を NFKC + 小文字化 + ひらがな→カタカナ寄せで含める（暫定値との差分で更新対象になる）', () => {
   const db = mkDb(); seed(db);
+  db.exec("UPDATE sites SET description_ja='リンゴ紹介'"); // 紹介文のかなを畳み込み不変（カタカナのみ・「の」も含めない）にし、暫定値との差分を s1 の全角名だけにする（#230）
   db.prepare('UPDATE sites SET name_ja=?, name_en=? WHERE id=?').run('ＡＢＣ名', 'Ｔheo', 's1');
   const rows = db.prepare('SELECT id, name, name_ja, name_en, description_ja, description_en, url, search_text FROM sites').all();
   for (const r of rows) r.tags = db.prepare('SELECT label_ja, label_en FROM site_tags WHERE site_id=? ORDER BY label_ja').all(r.id);

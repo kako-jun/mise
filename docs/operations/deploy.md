@@ -57,12 +57,12 @@ npx wrangler d1 migrations apply mise --remote   # マージ前に実行
 **デプロイすると共有キャッシュが切り替わる**: 重い GET の共有キャッシュ（`caches.default`、TTL 60 秒。[architecture.md](../design/architecture.md#1-リクエストの読み取り行数の観測とキャッシュ157)）のキーにデプロイのバージョン ID（`wrangler.jsonc` の `version_metadata` バインディング `CF_VERSION_METADATA`）が入るので、デプロイ直後に旧バージョンの HTML/JSON が返ることは無い（旧バージョンの保存分は使われず TTL で消える）。
 
 - 本番 DB への適用は取り返しがつかないため、migration の内容とローカルでの確認結果を見てから行う。スキーマ変更は、適用後も旧 Worker が動き続けられる後方互換の形にする。
-- **0018（`sites.search_text`）を適用した後**は、検索用の列を NFKC + 小文字化で埋め直す。migration の暫定値は ASCII の小文字化だけで、全角半角や非 ASCII の大小は埋め直すまで合わない。サイトを migration で足した後も同じ。**0020（タグを `search_text` に含める）の適用後も同じ**（**`refresh-search-text.mjs` は 0020 を含むブランチ（マージ後は main）のものを使う。古い版を回すとタグが search_text から消える**。migration の暫定値は ASCII のみ。タグの追加・削除のたびにトリガが暫定値へ戻すので、まとめてタグを入れた後にも実行する）。本番 → プレビューの順に実行する（`--db` は `mise` / `mise-preview` のみ。`--local` は `mise` 専用）:
+- **0018（`sites.search_text`）を適用した後**は、検索用の列を NFKC + 小文字化 + ひらがな→カタカナ寄せで埋め直す。migration の暫定値は ASCII の小文字化だけで、全角半角や非 ASCII の大小・ひらがな/カタカナの違いは埋め直すまで合わない。サイトを migration で足した後も同じ。**0020（タグを `search_text` に含める）の適用後も同じ**（**`refresh-search-text.mjs` は 0020 を含むブランチ（マージ後は main）のものを使う。古い版を回すとタグが search_text から消える**。migration の暫定値は ASCII のみ。タグの追加・削除のたびにトリガが暫定値へ戻すので、まとめてタグを入れた後にも実行する）。本番 → プレビューの順に実行する（`--db` は `mise` / `mise-preview` のみ。`--local` は `mise` 専用）:
   ```
   node scripts/refresh-search-text.mjs --remote --db mise
   node scripts/refresh-search-text.mjs --remote --db mise-preview
   ```
-- **0030（サイト名を言語ごとに持つ。#167）**: `sites.name_ja` / `name_en`（NULL 可・全行 NULL で入る）を足し、`search_text` のトリガ（0018・0020）を作り直し、0027 の FTS 同期トリガも後ろで同定義に作り直す（発火順を保つため。順が逆だと INSERT で索引が壊れる）。手順: (1) migration（`wrangler d1 migrations apply`）→ (2) 名前を入れる `UPDATE sites SET name_ja=…, name_en=… WHERE id=…`（トリガが暫定値の `search_text` にし、`sites_fts` が追従する）→ (3) `node scripts/refresh-search-text.mjs --remote --db mise` で NFKC 版に直す（名前を入れるのは本番だけなので mise-preview は不要）（**0030 を含むブランチのものを使う**。古い版は name_ja/name_en を search_text から落とす）。確認: `SELECT COUNT(*) FROM sites WHERE name_ja IS NOT NULL`、`node scripts/build-search-fts.mjs --remote --db mise --check`、`/api/sites?q=<日本語名>`。戻し方は migration 冒頭のコメント。**前提: 0029（favicon_v）が先に適用済み**（番号順）。夜間の整合検査（`check-data-integrity.py --remote`）も name_ja/name_en を読むので、0030 適用前の DB では `no such column` になる。**migration → マージの順を守る**。新コードは列が無いと `/api/sites` が 500 になるので、**migration を先に**入れてからコードをデプロイする（旧コードは新しい列を読まないので migration だけ先でも壊れない）。
+- **0030（サイト名を言語ごとに持つ。#167）**: `sites.name_ja` / `name_en`（NULL 可・全行 NULL で入る）を足し、`search_text` のトリガ（0018・0020）を作り直し、0027 の FTS 同期トリガも後ろで同定義に作り直す（発火順を保つため。順が逆だと INSERT で索引が壊れる）。手順: (1) migration（`wrangler d1 migrations apply`）→ (2) 名前を入れる `UPDATE sites SET name_ja=…, name_en=… WHERE id=…`（トリガが暫定値の `search_text` にし、`sites_fts` が追従する）→ (3) `node scripts/refresh-search-text.mjs --remote --db mise` で NFKC + 小文字化 + ひらがな→カタカナ寄せに埋め直す（名前を入れるのは本番だけなので mise-preview は不要）（**0030 を含むブランチのものを使う**。古い版は name_ja/name_en を search_text から落とす）。確認: `SELECT COUNT(*) FROM sites WHERE name_ja IS NOT NULL`、`node scripts/build-search-fts.mjs --remote --db mise --check`、`/api/sites?q=<日本語名>`。戻し方は migration 冒頭のコメント。**前提: 0029（favicon_v）が先に適用済み**（番号順）。夜間の整合検査（`check-data-integrity.py --remote`）も name_ja/name_en を読むので、0030 適用前の DB では `no such column` になる。**migration → マージの順を守る**。新コードは列が無いと `/api/sites` が 500 になるので、**migration を先に**入れてからコードをデプロイする（旧コードは新しい列を読まないので migration だけ先でも壊れない）。
 - **連絡先の廃止（#88）のマージ後に 1 回だけ**、本番とプレビューの両方で、廃止前に保存された連絡先を消す（`contact` 列は未使用で常に NULL とする。定期の掃除からは外してある）:
 
   ```sh
@@ -118,7 +118,7 @@ npx wrangler r2 bucket list
    バックアップはリポジトリにコミットしない。
    **0027（検索の全文索引）の適用後は仮想表ができるので `d1 export` は使えない**。そのときのバックアップは Time Travel の bookmark（`npx wrangler d1 time-travel info <DB>`）を主にする（[検索の全文索引（0027）](#検索の全文索引0027を本番へ適用する手順issue-126-第3段)）。
 2. 適用。本番は `npx wrangler d1 migrations apply mise --remote`（事前に `npx wrangler d1 migrations list mise --remote` で未適用の一覧を確認する）。プレビュー DB は「プレビュー DB を本番に追従させる手順」の 1・2・4（一時設定・未適用の確認・適用。バックアップは上の手順 1 で取得済み）。
-3. 検索用列の埋め直し（0015 の INSERT はトリガが ASCII の小文字化だけの暫定値を入れる。全角半角の検索がヒットするよう NFKC に直す）: 本番は `node scripts/refresh-search-text.mjs --remote --db mise`。プレビューは同手順の 5。
+3. 検索用列の埋め直し（0015 の INSERT はトリガが ASCII の小文字化だけの暫定値を入れる。全角半角の検索がヒットするよう、search_text を NFKC + 小文字化 + ひらがな→カタカナ寄せで埋め直す）: 本番は `node scripts/refresh-search-text.mjs --remote --db mise`。プレビューは同手順の 5。
 4. 確認（適用後、マージ前に本番 DB を直接読む）:
    ```sh
    npx wrangler d1 execute mise --remote --command "SELECT bulk_import, COUNT(*) FROM sites GROUP BY bulk_import"
@@ -229,7 +229,7 @@ npx wrangler d1 migrations apply mise --remote -c /tmp/mise-step/wrangler.jsonc
 
 **書き込み量**: 構築 = 索引の行数（`sites` の件数ぶんの `INSERT`。内部表への書き込みが多く、ローカルの `total_changes()` で 1 サイトあたり数行〜十数行。D1 の課金がこれを数えるかは未検証）。Workers Paid 契約済み（書き込み 月 5,000 万行込み）なので、10 万件の構築（数十万〜百万行規模）でも込みの枠に収まる。無料プランに戻した場合（1 日 10 万行）は 1 日の枠を超えうるので、その場合は**件数が少ないうちに入れる**（構築のやり直しも同じ量を書く）。登録・紹介文の修正・タグの追加のたびに、索引の delete と insert が走る（タグ 3 つのサイトの登録で 17 → 約 47 行。夜間ジョブの 1 夜の書き込みの見積りにはこの増分を足す）。
 
-**構築の前に** `node scripts/refresh-search-text.mjs --remote --db <DB>` で `search_text` を NFKC + 小文字に埋め直しておく（0018・0020 の暫定値は ASCII の小文字化だけで、非 ASCII の大文字が残っているほど、索引（大小を畳む）と instr の該当件数の差が広がる。索引の行にも instr を重ねるので結果は同じだが、計画の判断が索引の件数に寄るぶん読み取りが増える）。
+**構築の前に** `node scripts/refresh-search-text.mjs --remote --db <DB>` で `search_text` を NFKC + 小文字化 + ひらがな→カタカナ寄せに埋め直しておく（0018・0020 の暫定値は ASCII の小文字化だけで、非 ASCII の大文字が残っているほど、索引（大小を畳む）と instr の該当件数の差が広がる。索引の行にも instr を重ねるので結果は同じだが、計画の判断が索引の件数に寄るぶん読み取りが増える）。
 
 **順序は 1 つ**: 0. 未適用が 0027 だけであること（`npx wrangler d1 migrations list mise --remote`）。→ 1. バックアップ（`d1 export` と Time Travel の bookmark。**適用前に**）。→ 2. **プレビュー DB で先に通す**（「プレビュー DB を本番に追従させる手順」の 1〜4 → `node scripts/build-search-fts.mjs --remote --db mise-preview` → 同 `--check`。代表クエリの確認はこの節の手順 4）。→ 3. 本番に適用: `npx wrangler d1 migrations apply mise --remote` → `node scripts/build-search-fts.mjs --remote --db mise`（構築中は夜間ジョブ・登録を止める。構築の最後に `ready = 1` にしてから件数の一致と `integrity-check` を検査する（以降の登録はトリガが拾う。検査に落ちたら `ready = 0` に戻って止まる）。落ちたら原因を直して同じコマンドを再実行する。何度流しても同じ結果）。→ 4. **新しい形のクエリを本番で読み取り実行する**（D1 本番は複合 SELECT の項数上限が低く、ローカルで通っても `too many terms in compound SELECT` で落ちた前例がある。第2段と同じ。下は `--remote` の SELECT だけで、エラーなく結果が返れば合格）:
    - 索引の該当数（`planQuery`）: `SELECT (SELECT ready FROM fts_state WHERE name = 'sites_fts') AS ready, (SELECT COUNT(*) FROM (SELECT rowid FROM sites_fts WHERE sites_fts MATCH '"tokyo"' LIMIT 1001)) AS n`

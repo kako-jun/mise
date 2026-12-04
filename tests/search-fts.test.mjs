@@ -51,6 +51,17 @@ for (let i = 0; i < N; i++) {
   if (i % 200 === 7) insT.run(id, 'rare', 'Rare');
 }
 db.exec('COMMIT');
+// タグの INSERT のトリガが search_text を暫定値（lower のみ）で作り直すので、refresh-search-text と同じ埋め直しをして正規化済みの状態に揃える
+// （暫定値のままでは、かなは #230 の畳み込みが効かず検索語と一致しない。全角英数などが埋め直しまで合わないのと同じ扱い）。
+{
+  const upd = db.prepare('UPDATE sites SET search_text = ? WHERE id = ?');
+  for (let i = 0; i < N; i++) {
+    const id = 'f' + String(i).padStart(4, '0');
+    const tags = [...(i % 11 !== 0 ? [{ label_ja: 'common', label_en: 'Common' }] : []), ...(i % 200 === 7 ? [{ label_ja: 'rare', label_en: 'Rare' }] : [])];
+    const r = db.prepare('SELECT name, description_ja, description_en, url FROM sites WHERE id = ?').get(id);
+    upd.run(searchText({ ...r, tags }), id);
+  }
+}
 // 構築前: 索引はトリガで入っているが ready = 0。構築スクリプトの SQL で作り直して ready = 1 にする。
 assert.equal(db.prepare("SELECT ready FROM fts_state WHERE name = 'sites_fts'").get().ready, 0);
 build(db);
@@ -151,7 +162,8 @@ test('計画: 3 文字以上で該当が TOTAL_CAP 以下なら索引、超え�
 });
 
 test('表が無い（ロールバック後）・未構築でも検索は instr で動く', async () => {
-  const db2 = mkDb(); db2.exec("INSERT INTO sites (id,url,name,description_ja) VALUES ('a','https://a.example/','n','りんごです')");
+  const db2 = mkDb(); // search_text は埋め直し後の値で入れる（トリガの暫定値ではかなの畳み込みが効かない。#230）
+  db2.prepare('INSERT INTO sites (id,url,name,description_ja,search_text) VALUES (?,?,?,?,?)').run('a', 'https://a.example/', 'n', 'りんごです', searchText({ name: 'n', description_ja: 'りんごです', url: 'https://a.example/' }));
   const d2 = wrap(db2);
   const before = await querySites(d2, { q: cleanQuery('りんご') });
   assert.deepEqual(before.items.map(i => i.id), ['a'], '未構築（ready = 0）');
@@ -265,7 +277,11 @@ const mkSmall = (n, desc = i => `りんご${i} 紹介サイト`) => {
   const db2 = mkDb(); db2.exec('DELETE FROM site_categories; DELETE FROM site_tags; DELETE FROM sites;'); build(db2);
   db2.exec('BEGIN'); const ins = db2.prepare('INSERT INTO sites (id,url,name,description_ja,registered_at) VALUES (?,?,?,?,?)');
   for (let i = 0; i < n; i++) ins.run('c' + String(i).padStart(4, '0'), `https://c${i}.example/`, 'n' + i, desc(i), `2026-01-${String(1 + (i % 28)).padStart(2, '0')}T00:00:00Z`);
-  db2.exec('COMMIT'); return db2;
+  db2.exec('COMMIT');
+  // INSERT のトリガが入れる search_text は暫定値（lower のみ）でかなの畳み込みが無いので、埋め直し後の状態に揃える（#230）
+  const upd = db2.prepare('UPDATE sites SET search_text = ? WHERE id = ?');
+  for (let i = 0; i < n; i++) { const id = 'c' + String(i).padStart(4, '0'); upd.run(searchText({ name: 'n' + i, description_ja: desc(i), url: `https://c${i}.example/` }), id); }
+  return db2;
 };
 const idsOf = async (d2, o) => { const ids = []; let cur = null, first; for (let g = 0; g < 50; g++) { const r = await querySites(d2, { ...o, cursor: cur ? decodeCursor(cur) : null }); if (g === 0) first = r; ids.push(...r.items.map(i => i.id)); cur = r.next_cursor; if (!cur) break; } return { ids, first }; };
 const instrIds = (db2, q) => db2.prepare(`SELECT s.id FROM sites s WHERE instr(s.search_text, ?) > 0 ${siteOrder()}`).all(q).map(r => r.id);
