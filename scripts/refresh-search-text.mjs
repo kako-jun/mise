@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// sites.search_text（検索用の正規化済みテキスト）を、NFKC + 小文字化で埋め直す。値が今と同じ行は UPDATE しない（全文索引 sites_fts があると同値の UPDATE でも書き込みが増える。#126 第3段）。
+// sites.search_text（検索用の正規化済みテキスト）を、NFKC + 小文字化 + ひらがな→カタカナ寄せ（normalizeSearch）で埋め直す。値が今と同じ行は UPDATE しない（全文索引 sites_fts があると同値の UPDATE でも書き込みが増える。#126 第3段）。
 // サイトを追加・名前（name / name_ja / name_en）・紹介文・タグを直した後に実行する（タグ ja/en も含める）（migration の暫定値は ASCII の小文字化だけ）。
 // 使い方: node scripts/refresh-search-text.mjs --local [--persist-to <dir>]        ローカル D1（DB は mise のみ）
 //         node scripts/refresh-search-text.mjs --remote [--db mise|mise-preview]   本番（既定 mise）/ プレビュー用 DB。意図して実行すること
