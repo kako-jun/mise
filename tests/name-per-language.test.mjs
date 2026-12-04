@@ -54,7 +54,7 @@ test('0030: 両列が NULL のサイトの search_text は migration 前と文�
     db.prepare("UPDATE site_tags SET label_en='Game' WHERE label_ja='ゲーム'").run();
   }
   assert.deepEqual(st(b), st(a));
-  // JS の searchText（refresh 用）は、暫定値（lower のみ）に JS の正規化（NFKC + 小文字 + かな寄せ。#230）をかけたものと同じ
+  // JS の searchText（refresh 用）は、暫定値（lower のみ）に JS の正規化（NFKC + 小文字化 + ひらがな→カタカナ寄せ。#230）をかけたものと同じ
   for (const r of b.prepare('SELECT * FROM sites').all()) {
     r.tags = b.prepare('SELECT label_ja, label_en FROM site_tags WHERE site_id=? ORDER BY label_ja').all(r.id);
     assert.equal(searchText(r), normalizeSearch(r.search_text));
