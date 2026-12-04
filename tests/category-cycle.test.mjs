@@ -79,7 +79,7 @@ const FIXTURES = [
   { name: '空', cats: [], ids: ['a'] },
 ];
 
-test('feed(#327): 2者循環 a→b, b→a では categoryPath は辿れた分だけを返す（両実装）', () => {
+test('(#327): 2者循環 a→b, b→a では categoryPath は辿れた分だけを返す（両実装）', () => {
   const cats = FIXTURES[0].cats;
   assertBothPaths(cats, 'a', ['b', 'a']);
   assertBothPaths(cats, 'b', ['a', 'b']);
@@ -91,32 +91,32 @@ test('feed(#327): 2者循環の rootCat は開始ノード自身を返す', () =
   assertRoot(cats, 'b', 'b');
 });
 
-test('feed(#327): 自己循環 a→a では path は [a]、rootCat は a（3関数）', () => {
+test('(#327): 自己循環 a→a では path は [a]、rootCat は a（3関数）', () => {
   const cats = FIXTURES[1].cats;
   assertBothPaths(cats, 'a', ['a']);
   assertRoot(cats, 'a', 'a');
 });
 
-test('feed(#327): 合流 x→a, a→b, b→a では path(x) は循環の辿れた分まで、rootCat(x) は循環の入口 a', () => {
+test('(#327): 合流 x→a, a→b, b→a では path(x) は循環の辿れた分まで、rootCat(x) は循環の入口 a', () => {
   const cats = FIXTURES[2].cats;
   assertBothPaths(cats, 'x', ['b', 'a', 'x']);
   assertRoot(cats, 'x', 'a');
 });
 
-test('feed(#327): 3者循環 a→b, b→c, c→a では path(a) は全員を1回ずつ、rootCat は開始ノード自身', () => {
+test('(#327): 3者循環 a→b, b→c, c→a では path(a) は全員を1回ずつ、rootCat は開始ノード自身', () => {
   const cats = FIXTURES[3].cats;
   assertBothPaths(cats, 'a', ['c', 'b', 'a']);
   assertRoot(cats, 'a', 'a');
   assertRoot(cats, 'b', 'b');
 });
 
-test('feed(#327): 自己循環が頂点 x→a, a→a では path(x) は [a, x]、rootCat(x) は a', () => {
+test('(#327): 自己循環が頂点 x→a, a→a では path(x) は [a, x]、rootCat(x) は a', () => {
   const cats = FIXTURES[4].cats;
   assertBothPaths(cats, 'x', ['a', 'x']);
   assertRoot(cats, 'x', 'a');
 });
 
-test('feed(#327): 長い非循環チェーン（深さ1000）でも path は根→自身の全要素、rootCat は根', () => {
+test('(#327): 長い非循環チェーン（深さ1000）でも path は根→自身の全要素、rootCat は根', () => {
   const depth = 1000;
   const cats = Array.from({ length: depth }, (_, i) => cat(`c${i}`, i === 0 ? null : `c${i - 1}`));
   const expected = Array.from({ length: depth }, (_, i) => `c${i}`);
@@ -124,14 +124,14 @@ test('feed(#327): 長い非循環チェーン（深さ1000）でも path は根�
   assertRoot(cats, `c${depth - 1}`, 'c0');
 });
 
-test('feed(#327): 通常データの回帰: path(root) は [root]、path(leaf) は根→自身、rootCat(leaf) は root', () => {
+test('(#327): 通常データの回帰: path(root) は [root]、path(leaf) は根→自身、rootCat(leaf) は root', () => {
   const cats = FIXTURES[5].cats;
   assertBothPaths(cats, 'root', ['root']);
   assertBothPaths(cats, 'leaf', ['root', 'child', 'leaf']);
   assertRoot(cats, 'leaf', 'root');
 });
 
-test('feed(#327): orphan m→gone, l→m では path は辿れた分だけを返す', () => {
+test('(#327): orphan m→gone, l→m では path は辿れた分だけを返す', () => {
   const cats = FIXTURES[6].cats;
   assertBothPaths(cats, 'l', ['m', 'l']);
   assertBothPaths(cats, 'm', ['m']);
@@ -143,7 +143,7 @@ test('feed(#327): orphan の rootCat は null（従来仕様）', () => {
   assertRoot(cats, 'm', null);
 });
 
-test('feed(#327): 存在しない id・空 categories では path は []、rootCat は null', () => {
+test('(#327): 存在しない id・空 categories では path は []、rootCat は null', () => {
   const cats = FIXTURES[5].cats;
   assertBothPaths(cats, 'missing', []);
   assertRoot(cats, 'missing', null);
@@ -151,7 +151,7 @@ test('feed(#327): 存在しない id・空 categories では path は []、rootC
   assertRoot([], 'a', null);
 });
 
-test('feed(#327): 一貫性: app.js と feed.js の categoryPath は全ケースで完全一致する', () => {
+test('(#327): 一貫性: app.js と feed.js の categoryPath は全ケースで完全一致する', () => {
   for (const f of FIXTURES) {
     const app = appEnv(f.cats), feed = feedEnv(f.cats);
     for (const id of f.ids) assert.deepEqual(pathIn(app, id), pathIn(feed, id), `${f.name}: categoryPath(${id})`);
@@ -178,7 +178,7 @@ test('feed(#327): 一貫性: 循環では rootCat と path 先頭が意図的に
   assert.notEqual(rootIn(feed, 'x'), path[0], '循環時は rootCat ≠ path[0] が仕様');
 });
 
-test('feed(#327): path の要素に重複はない（全ケース）', () => {
+test('(#327): path の要素に重複はない（全ケース）', () => {
   for (const f of FIXTURES) {
     for (const ctx of [appEnv(f.cats), feedEnv(f.cats)]) {
       for (const id of f.ids) {
@@ -189,7 +189,7 @@ test('feed(#327): path の要素に重複はない（全ケース）', () => {
   }
 });
 
-test('feed(#327): 呼び出し間で状態は漏れない: 同じ categories で複数 id を連続で呼んでも結果は同一', () => {
+test('(#327): 呼び出し間で状態は漏れない: 同じ categories で複数 id を連続で呼んでも結果は同一', () => {
   const cats = FIXTURES[2].cats;
   const app = appEnv(cats), feed = feedEnv(cats);
   const first = { ax: pathIn(app, 'x'), aa: pathIn(app, 'a'), fx: pathIn(feed, 'x'), rx: rootIn(feed, 'x'), ra: rootIn(feed, 'a') };
@@ -205,7 +205,7 @@ test('feed(#327): 呼び出し間で状態は漏れない: 同じ categories で
   assert.equal(rootIn(feedEnv(cats), 'x'), first.rx);
 });
 
-test('feed(#327): parent_id プロパティ自体が無いノードでは path は [solo]、rootCat は solo', () => {
+test('(#327): parent_id プロパティ自体が無いノードでは path は [solo]、rootCat は solo', () => {
   const cats = FIXTURES[7].cats;
   assertBothPaths(cats, 'solo', ['solo']);
   assertRoot(cats, 'solo', 'solo');
