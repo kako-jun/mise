@@ -1427,10 +1427,12 @@ test('feed.js(#332): start は loadSeen(); を root.append(bar…) と renderBar
   assert.ok(loadSeenAt < start.indexOf('root.append(bar'), 'loadSeen(); は root.append(bar…) より前にある(バー構築前に累計を読む)');
   assert.ok(loadSeenAt < start.indexOf('renderBar();'), 'loadSeen(); は renderBar(); より前にある(renderBar 内の updateSeenBadge が初回から実値を出す)');
   // 呼び出し回数は「行頭のインデント付きの実呼び出し」だけを数える。素の /loadSeen\(\);/ だと、将来コメント内に
-  // 同じ文字列が書かれたときに誤って fail するため、行頭(インデントの直後)に限定してコメントへ誤マッチしない形にする
+  // 同じ文字列が書かれたときに誤って fail するため、行頭(インデントの直後)に限定する。これで行コメント
+  // (行頭が // の行と、コード同行の末尾コメント)内の文字列は数えない。ただし /* */ ブロックコメント内側の
+  // インデント付き行までは防げず数えうるが、その場合は実呼び出しが増えた側に倒れる誤 fail(安全側)になるだけである
   const countCalls = src => (src.match(/^\s+loadSeen\(\);/gm) || []).length;
   assert.equal(countCalls(appJs), 1, 'loadSeen(); の実呼び出しは feed.js 全体でちょうど1回だけ');
-  assert.equal(countCalls(appJs + '\n  // 例: loadSeen(); とコメントに書いても数えない\n'), 1, 'コメント内の loadSeen(); は実呼び出しとして数えない');
+  assert.equal(countCalls(appJs + '\n  // 例: loadSeen(); とコメントに書いても数えない\n'), 1, '行コメント内の loadSeen(); は実呼び出しとして数えない');
 });
 
 test('feed.js(#332): updateSeenBadge は bar を起点に .f-surf を引き、単一引数の document 起点では引かない', () => {
