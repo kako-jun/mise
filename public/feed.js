@@ -477,7 +477,7 @@
     const panel = $('.f-panel'); if (panel && !panel.hidden) return true;
     const ae = document.activeElement, search = $('.f-search');
     if (search && ae && search.contains(ae)) return true;
-    const c = cards[current]; if (!c || !c.matches('.f-card:not(.f-end)')) return false;
+    const c = cards[current]; if (!c) return false; // 終了カード(.f-end)も通常カードと同じ保持判定に進む(#318 レビュー)。「最初に戻る」「並び替え」ボタンや「続き」リンクにフォーカス/hover している間は止まる
     if (c.querySelector('.f-cap.is-open')) return true;
     if (ae && ae !== c && c.contains(ae)) return true; // カード内のどこにフォーカスがあっても進めない(j/k で送った直後のカード自身は除く)。:focus-visible の条件は付けない
     return canHover.matches && !!c.querySelector('a:hover, button:hover');

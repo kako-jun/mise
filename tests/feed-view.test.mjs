@@ -1036,3 +1036,19 @@ test('feed.js(#318): 満了時は isEnd の分岐で navTarget=0 を立てて go
   assert.ok(!/\.focus\(/.test(endBranch), '終端からの自動復帰ではフォーカスを移さない(「最初に戻る」ボタンの手動操作と違う点)');
   assert.match(adv, /else step\(1\);/, '終端でない満了は従来どおり step(1)');
 });
+
+// autoHeld 本体だけを切り出す(次のコメント見出しまで)。判定は行コメントを除いたコード部分で行う(コメント中のクラス名に反応させない)
+const autoHeldBody = appJs.slice(appJs.indexOf('function autoHeld()'), appJs.indexOf('// 指が触れている'));
+const autoHeldCode = autoHeldBody.split('\n').map(l => l.replace(/\/\/.*$/, '')).join('\n');
+
+test('feed.js(#318 レビュー): autoHeld は終了カード(.f-end)で早期 return せず、通常カードと同じ保持判定に進む', () => {
+  assert.ok(autoHeldBody.includes('function autoHeld()'), '切り出し対象が autoHeld 本体である');
+  assert.ok(!/f-end/.test(autoHeldCode), 'autoHeld のコードに .f-end による分岐・早期 return が無い(終端でも展開・内包フォーカス・hover で保持が効く)');
+  assert.match(autoHeldCode, /const c = cards\[current\]; if \(!c\) return false;/, 'カードが無いときだけ false で、終端は通常の保持判定へ進む形');
+});
+
+test('feed.js(#318 レビュー): autoHeld の保持の優先順位は タブ非表示・パネル・検索フォーカス がカード判定より先', () => {
+  const order = ['document.hidden', "$('.f-panel')", 'search.contains(ae)', "'.f-cap.is-open'", 'c.contains(ae)', "'a:hover, button:hover'"];
+  let prev = -1;
+  for (const s of order) { const i = autoHeldCode.indexOf(s); assert.ok(i > prev, `保持判定の順序: ${s} が前の判定より後にある`); prev = i; }
+});
