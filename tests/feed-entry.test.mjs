@@ -124,3 +124,15 @@ test('最終チェック日: last_crawled_at だけを見て、無い・不正�
   assert.match(app, /checked:'最終チェック'/); assert.match(app, /checked:'Last checked'/);
   assert.doesNotMatch(feed, /registered_at|source_updated_at/);
 });
+
+test('feedEntryHref(#323): 祖先 id が 63/64 文字なら累積 href にそのまま残る(TC-19)', () => {
+  const a63 = 'a'.repeat(63), b64 = 'b'.repeat(64);
+  assert.equal(feedEntryHref('jp', [a63]), `/jp/?category=${a63}&view=feed`);
+  assert.equal(feedEntryHref('jp', [a63, b64]), `/jp/?category=${a63}&category=${b64}&view=feed`, '階層ごとの累積パスに両方残る');
+});
+
+test('feedEntryHref(#323): 65 文字の id では directoryHref が break し、それより浅い階層までの href になる現挙動(TC-20)', () => {
+  const tooLong = 'x'.repeat(65);
+  assert.equal(feedEntryHref('jp', [tooLong]), '/jp/?view=feed', '先頭が 65 文字ならカテゴリ無し');
+  assert.equal(feedEntryHref('jp', ['books', tooLong, 'other']), '/jp/?category=books&view=feed', '65 文字の手前で止まり、後続の有効な id も含めない');
+});

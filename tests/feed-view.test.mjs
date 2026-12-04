@@ -856,17 +856,17 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#319): feed.css の参照は ?v=23 ちょうどで、?v=22・?v=21 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=23'), 'feed.css?v=23 を参照する');
-  assert.ok(!html.includes('feed.css?v=22'), 'main と #319 が別々に付けた ?v=22 が残っていない(マージで内容が合体したため 23 へ)');
-  assert.ok(!html.includes('feed.css?v=21'), '旧版 ?v=21 が残っていない');
+test('index.html(#319): feed.css の参照は ?v=24 ちょうどで、?v=23・?v=22 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=24'), 'feed.css?v=24 を参照する');
+  assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない(#323 が内容変更に伴い 24 へ繰り上げ)');
+  assert.ok(!html.includes('feed.css?v=22'), 'main と #319 が別々に付けた ?v=22 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '23', '版数は 23');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '24', '版数は 24');
 });
 
-test('index.html(#319): feed-lib.js / feed.js の版数は #319 では上げない(lib ?v=11・本体 ?v=28 は main #324 の版上げ)', () => {
+test('index.html(#319): feed-lib.js は ?v=11 のまま、feed.js は後続 #323 の版上げで ?v=30(#319 自身はどちらの版数も上げていない)', () => {
   assert.ok(html.includes('/feed-lib.js?v=11'), 'feed-lib.js?v=11 のまま');
-  assert.ok(html.includes('/feed.js?v=28'), 'feed.js?v=28 は main 側の版上げ');
+  assert.ok(html.includes('/feed.js?v=30'), 'feed.js?v=30 は #323 の版上げ(main #324 の ?v=28 から繰り上げ)');
 });
 
 test('docs/design/ui.md(#319): 設計ドキュメントの数値が CSS と一致する(--scrim-top-fade 168px・60px で .64・110px で .3・下 82%)', () => {
@@ -996,4 +996,173 @@ test('feed.css(#320): .f-surf-tail は付け根(左下)を軸に、bob と同じ
 test('feed.js(#320): f-surf-tail は surfSvg の1箇所だけに現れる(JS ロジック側に tail 操作はない)', () => {
   assert.equal((appJs.match(/f-surf-tail/g) || []).length, 1, 'feed.js 内の f-surf-tail は1回だけ');
   assert.ok(surfSvg.includes('f-surf-tail'), 'その1回は surfSvg の中');
+});
+
+// ---- #323: 縦フィードのカードの所属カテゴリ(.f-cats) ----
+// DOM ハーネスは無いので、表示の組み立ては (a) feed.js から抜いた純粋な式・関数を node:vm で実行する、
+// (b) 組み立ての文(区切り・接頭辞・挿入位置・宛先)は静的に固定する、の2段で守る。
+// DOM 実挙動そのもの(実際のリンク個数・折り返しの見え方など)は未カバーのまま残す。
+const listJs323 = read('app.js');
+const catsBlock323 = (() => {
+  const at = appJs.indexOf("cats.className = 'f-cats'");
+  assert.ok(at >= 0, '.f-cats の組み立てがある');
+  const start = appJs.lastIndexOf("const cats = document.createElement('p');", at);
+  const endMark = 'body.append(cats);';
+  return appJs.slice(start, appJs.indexOf(endMark, at) + endMark.length);
+})();
+// feed.js の categoryPath(一覧 app.js の同名関数と同じ実装)を、categories を差し替えて実行する
+const catPathOf323 = categories => {
+  const src = appJs.match(/function categoryPath\(id\) \{[^\n]*\}/)[0];
+  const ctx = { categories };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(src + '\nglobalThis.__f = categoryPath;', ctx);
+  return id => Array.from(ctx.__f(id)); // vm 側で作った配列をこちらの realm に移す(deepEqual のプロトタイプ差を避ける)
+};
+// feed.js の catIds の式(所属の絞り込み)そのものを、s.category_ids と categories を差し替えて実行する
+const catIdsOf323 = (categories, value) => {
+  const expr = appJs.match(/const catIds = (.+);/)[1];
+  const ctx = { categories, s: { category_ids: value }, Array, MiseFeedEntry: { RECENT_CATEGORY: 'recent' } };
+  ctx.globalThis = ctx;
+  return Array.from(vm.runInNewContext(expr, ctx)); // vm 側の配列リテラル([])もこちらの realm に移す
+};
+const catNameOf323 = (language, c) => {
+  const src = appJs.match(/const catName = [^\n;]+;/)[0];
+  const ctx = { language };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(src + '\nglobalThis.__f = catName;', ctx);
+  return ctx.__f(c);
+};
+const CATS323 = [
+  { id: 'root', parent_id: null, name_ja: '根', name_en: 'Root' },
+  { id: 'child', parent_id: 'root', name_ja: '子', name_en: 'Child' },
+  { id: 'leaf', parent_id: 'child', name_ja: '葉', name_en: 'Leaf' },
+  { id: 'other', parent_id: null, name_ja: '他', name_en: 'Other' },
+];
+
+test('feed(#323): 所属が空配列のとき catIds は空で、空なら「未分類」を出す分岐がある(R1/R2, TC-06)', () => {
+  assert.deepEqual(catIdsOf323(CATS323, []), []);
+  assert.match(catsBlock323, /if \(!catIds\.length\) cats\.append\(t\('uncategorized'\)\);/, '有効な所属が無ければ uncategorized を追加する');
+  assert.match(catsBlock323, /cats\.append\(`\$\{t\('belongs'\)\}: `\);/, '先頭に「カテゴリ: / Categories: 」の接頭辞を置く');
+});
+
+test('feed(#323): category_ids が undefined / null のときも例外なく空扱いになる(TC-07)', () => {
+  assert.deepEqual(catIdsOf323(CATS323, undefined), []);
+  assert.deepEqual(catIdsOf323(CATS323, null), []);
+});
+
+test('feed(#323): category_ids が非配列(文字列・数値)のときは Array.isArray で空扱いになる(TC-14)', () => {
+  assert.deepEqual(catIdsOf323(CATS323, 'leaf'), []);
+  assert.deepEqual(catIdsOf323(CATS323, 3), []);
+  assert.match(catsBlock323, /Array\.isArray\(s\.category_ids\) \? s\.category_ids : \[\]/, '非配列を空配列に落とすガードがある');
+});
+
+test('feed(#323): 実在しない id だけの所属はすべて落ちて空になる(TC-08)', () => {
+  assert.deepEqual(catIdsOf323(CATS323, ['nope', 'missing']), []);
+});
+
+test('feed(#323): 有効・無効が混在したら無効だけが落ち、有効分は元の順で残る(先頭・末尾の無効を含む)(TC-09, TC-13)', () => {
+  assert.deepEqual(catIdsOf323(CATS323, ['nope', 'leaf', 'missing', 'other', 'gone']), ['leaf', 'other']);
+  assert.match(catsBlock323, /\.filter\(id => id !== globalThis\.MiseFeedEntry\.RECENT_CATEGORY && categories\.some\(c => c\.id === id\)\)/, '仮想フォルダを除き、実在するカテゴリだけに絞る');
+});
+
+test('feed(#323): 仮想フォルダ(新着 recent)は categories に含まれていても所属として数えない(一覧 app.js と同規則)', () => {
+  const withRecent = [{ id: 'recent', parent_id: null, name_ja: '新着', name_en: 'New arrivals' }, ...CATS323];
+  assert.deepEqual(catIdsOf323(withRecent, ['recent', 'leaf']), ['leaf'], 'recent は落ちて実在カテゴリだけが残る');
+  assert.deepEqual(catIdsOf323(withRecent, ['recent']), [], 'recent だけなら空(未分類になる)');
+});
+
+test('feed(#323): 重複した所属 id は重複したまま残る現挙動を固定する(一覧 app.js と同じ)(TC-10)', () => {
+  assert.deepEqual(catIdsOf323(CATS323, ['leaf', 'leaf']), ['leaf', 'leaf']);
+});
+
+test('feed(#323): categoryPath は深さ1で自身だけ、深さ≥2で根→自身の順に全階層を返す(R3, R5)', () => {
+  const path = catPathOf323(CATS323);
+  assert.deepEqual(path('root'), ['root']);
+  assert.deepEqual(path('leaf'), ['root', 'child', 'leaf']);
+});
+
+test('feed(#323): 親参照が壊れているときは、辿れた所までのパスを返す現挙動を固定する(TC-11)', () => {
+  const broken = [
+    { id: 'mid', parent_id: 'gone', name_ja: '中', name_en: 'Mid' },
+    { id: 'leaf', parent_id: 'mid', name_ja: '葉', name_en: 'Leaf' },
+  ];
+  assert.deepEqual(catPathOf323(broken)('leaf'), ['mid', 'leaf'], '見つからない親の手前で止まる');
+  assert.deepEqual(catPathOf323(broken)('missing'), [], '自身が無ければ空');
+});
+
+test('feed(#323): カテゴリ名は表示言語の側(name_ja / name_en)を選ぶ(R3/R4)', () => {
+  const c = CATS323[2];
+  assert.equal(catNameOf323('ja', c), '葉');
+  assert.equal(catNameOf323('en', c), 'Leaf');
+});
+
+test('feed(#323): 区切りは階層間が「 › 」・所属間が「 / 」で、どちらもリンクの外にテキストで足す(R5, R6/R7)', () => {
+  assert.match(catsBlock323, /catIds\.forEach\(\(id, index\) => \{\s*if \(index\) cats\.append\(' \/ '\);/, '所属の2件目以降の前に「 / 」');
+  assert.match(catsBlock323, /pth\.forEach\(\(part, i\) => \{\s*if \(i\) cats\.append\(' › '\);/, '階層の2段目以降の前に「 › 」');
+});
+
+test('feed(#323): 各階層のリンク先はその階層までの累積パスの縦フィードで、名前は textContent で入れる(R5, TC-16)', () => {
+  assert.match(catsBlock323, /a\.href = globalThis\.MiseFeedEntry\.feedEntryHref\(scope, pth\.slice\(0, i \+ 1\)\)/, 'href は pth.slice(0, i + 1) の累積パス');
+  assert.match(catsBlock323, /a\.className = 'f-cat'; a\.textContent = catName\(categories\.find\(c => c\.id === part\)\)/, '名前は textContent 経由');
+  assert.ok(!/innerHTML/.test(catsBlock323), '新規ブロックに innerHTML は無い');
+});
+
+test('feed(#323): i18n の belongs / uncategorized は feed.js と一覧 app.js で ja/en とも同値(TC-15)', () => {
+  const pick = src => [...src.matchAll(/(belongs|uncategorized):\s*'([^']*)'/g)].map(m => `${m[1]}=${m[2]}`);
+  assert.deepEqual(pick(appJs), pick(listJs323), 'feed.js と app.js の辞書値が一致する');
+  assert.deepEqual(pick(appJs), ['belongs=カテゴリ', 'uncategorized=未分類', 'belongs=Categories', 'uncategorized=Uncategorized'], 'ja/en の値そのもの');
+});
+
+test('feed.css(#323): .f-cats は 12px・行間 1.55・余白なし(TC-05)', () => {
+  const rule = css.match(/#feed \.f-cats \{[^}]*\}/)[0];
+  assert.match(rule, /margin: 0;/);
+  assert.match(rule, /font-size: 12px;/);
+  assert.match(rule, /line-height: 1\.55;/);
+});
+
+test('feed.css(#323): .f-cat の色・下線・hover は .f-tag と同じ値(TC-05)', () => {
+  const decl = prefix => { const at = css.indexOf(prefix); assert.ok(at >= 0, prefix); return Object.fromEntries([...css.slice(at, css.indexOf('}', at)).matchAll(/([\w-]+): ([^;]+);/g)].map(m => [m[1], m[2]])); };
+  const cat = decl('#feed .f-cat, #feed .f-cat:visited {');
+  const tag = decl('#feed .f-tag, #feed .f-tag:visited {');
+  for (const k of ['color', 'text-decoration', 'text-underline-offset']) assert.equal(cat[k], tag[k], k);
+  assert.equal(cat.color, '#ffcfa5');
+  assert.match(css, /#feed \.f-cat:hover \{ color: #fff3df; \}/);
+  assert.match(css, /#feed \.f-tag:hover \{ color: #fff3df; \}/);
+});
+
+test('feed.css(#323): .f-cats は折り返しを妨げず、.f-cat にタップ範囲の拡張を持たない現値を固定する(TC-27/28)', () => {
+  const cats = css.match(/#feed \.f-cats \{[^}]*\}/)[0];
+  assert.ok(!/white-space:\s*nowrap|overflow:/.test(cats) && !/[{;]\s*height:/.test(cats), 'nowrap や固定高さで折り返しを妨げない');
+  const cat = css.match(/#feed \.f-cat, #feed \.f-cat:visited \{[^}]*\}/)[0];
+  assert.ok(!/padding|margin/.test(cat), '.f-tag のような 36px 拡張は付けない(現値)');
+});
+
+test('feed(#323): .f-cats は場所(.f-place)の直後・長文キャプションの前に、無条件で1個だけ作る', () => {
+  const atCats = appJs.indexOf("cats.className = 'f-cats'");
+  assert.ok(appJs.indexOf('const pl = place(s); if (pl) body.append(pl);') < atCats, '場所の後');
+  assert.ok(appJs.indexOf('body.append(cats);') < appJs.indexOf('const lt = longText(s);'), '長文の前');
+  assert.equal((appJs.match(/className = 'f-cats'/g) || []).length, 1, '.f-cats の生成は1か所だけ');
+  assert.ok(!/if \([^\n]*\) \{\s*const cats =/.test(appJs.slice(appJs.lastIndexOf('\n', appJs.lastIndexOf("const cats = document.createElement('p');", atCats) - 1), atCats)), '絞り込み中でも常時出す(条件で囲まない)');
+});
+
+test('feed(#323): dropCard→再 fillCard で .f-cats が二重に残らない前提を固定する(TC-22〜24)', () => {
+  assert.match(appJs, /function dropCard\(art\) \{ if \(!art\.dataset\.filled\) return; art\.replaceChildren\(\); delete art\.dataset\.filled;/, 'dropCard が中身を全て捨てて filled を消す');
+  assert.match(appJs, /art\.append\(pic, scrim, body\); art\.dataset\.filled = '1';/, 'fillCard は最後に filled を立てる');
+  assert.match(appJs, /!cards\[i\]\.dataset\.filled\) fillCard\(cards\[i\]\)/, '窓の再計算は filled でないカードだけ fillCard する');
+});
+
+test('feed(#323): /api/categories が失敗したらエラー表示になり、成功したら新着フォルダを先頭に足して categories にする(TC-25)', () => {
+  assert.match(appJs, /fetch\('\/api\/categories'\)\.then\(async response => \{\s*if \(!response\.ok\) throw Error\('API'\);\s*categories = \[globalThis\.MiseFeedEntry\.recentFolder, \.\.\.await response\.json\(\)\];/);
+  assert.match(appJs, /\)\.catch\(\(\) => \{ scroller\.className = 'f-scroll f-error'; scroller\.textContent = t\('error'\); \}\);/, '失敗時はカードを作らずエラー表示');
+});
+
+test('feed(#323): /api/categories が空配列なら実在カテゴリは無く、所属はすべて落ちて未分類になる(TC-26)', () => {
+  const onlyRecent = [{ id: 'recent', parent_id: null, name_ja: '新着', name_en: 'New arrivals' }];
+  assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
+});
+
+test('index.html(#323): フックのキャッシュ版数は feed.js?v=30 / feed.css?v=24 に上がっている(TC-29)', () => {
+  const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
+  assert.ok(hook.includes('/feed.js?v=30'), 'feed.js は v=30');
+  assert.ok(hook.includes('/feed.css?v=24'), 'feed.css は v=24');
 });
