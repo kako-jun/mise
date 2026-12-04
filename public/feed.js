@@ -488,7 +488,7 @@
   let lastScrollAt = -1e9;
   const autoMoving = now => !!touch || !!settleRaf || now - lastScrollAt < 150 || (navTarget !== null && navTarget !== current);
   let autoRaf = 0, autoFrame = null;
-  // rAF ループはオンかつ終了カードでないときだけ回す(オフ・末尾・0件では止めてバッテリーを使わない)。再開は kick()
+  // rAF ループはオンのときだけ回す(オフ・0件では止めてバッテリーを使わない)。終了カードでも回し、満了で先頭へ戻る(#318)。再開は kick()
   function kick() { if (!autoRaf && autoFrame) autoRaf = requestAnimationFrame(autoFrame); }
   function setPaused(p) { autoPaused = p; const b = $('.f-progress'); if (b) { b.setAttribute('aria-pressed', String(p)); b.title = t('autoPauseTitle')(p); } kick(); }
   function startAuto() {
@@ -507,12 +507,16 @@
     barEl.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); setPaused(!autoPaused); } });
     reduced.addEventListener('change', kick); // 動きを減らす設定の切り替えを即時に反映する
     const frame = now => {
-      const atEnd = !list.length || current >= list.length || reduced.matches; // 動きを減らす設定のあいだは自動送りしない(旧版も既定オフ)
+      const isEnd = list.length > 0 && current >= list.length; // 終了カード(#318): 止まらずバーを出し、満了したら先頭へ戻る
+      const atEnd = !list.length || reduced.matches; // 0 件と、動きを減らす設定のあいだは自動送りしない(旧版も既定オフ)。終了カードは含めない
       const r = auto.tick(now, { paused: autoPaused, held: !atEnd && autoHeld(), moving: !atEnd && autoMoving(now), atEnd });
       const st = r.state;
       if (st !== shown) { shown = st; barEl.dataset.state = st; barEl.inert = st === 'off'; }
       fill.style.transform = `scaleX(${r.progress.toFixed(4)})`;
-      if (r.advance) step(1);
+      if (r.advance) {
+        if (isEnd) { navTarget = 0; clearTimeout(navTimer); navTimer = setTimeout(() => { navTarget = null; }, 900); go(0); } // 「最初に戻る」ボタンと同じ送り方(フォーカスは移さない)
+        else step(1);
+      }
       autoRaf = st === 'off' ? 0 : requestAnimationFrame(frame); // off になったら(バーを隠した後)止める
     };
     autoFrame = now => { autoRaf = 0; frame(now); };

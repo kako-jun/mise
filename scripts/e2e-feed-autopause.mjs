@@ -76,10 +76,10 @@ try {
     await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); }); await page.waitForTimeout(300); const bv = await bar(page); log('tab visible +0.3s', bv); assert.ok(bv.state === 'running' && bv.p < 0.2, '復帰したら待たず 0 から');
     // 向き
     await page.setViewportSize({ width: 844, height: 390 }); await page.waitForTimeout(800); const bo = await bar(page); log('landscape', bo); assert.equal(bo.state, 'running'); await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(800);
-    // 最後のカード: 自動送りで終了カードへ進んだら止まり、巻き戻さない
+    // 最後のカード(#318): 終了カードでもバーが出て自動送りが回り、満了で先頭へ戻る
     const total = await page.evaluate(() => document.querySelectorAll('.f-card:not(.f-end)').length);
     for (let i = 0; i < total + 2; i++) { await page.keyboard.press('j'); await page.waitForTimeout(40); } await page.waitForTimeout(1200);
-    const be = await bar(page), ie = await page.evaluate(() => [...document.querySelectorAll('.f-card')].findIndex(c => c.classList.contains('is-active'))); log('end card', { ...be, ie, total }); assert.equal(be.state, 'off');
-    await page.waitForTimeout(INTERVAL * 2); assert.equal(await page.evaluate(() => [...document.querySelectorAll('.f-card')].findIndex(c => c.classList.contains('is-active'))), ie, '巻き戻さない'); await ctx.close(); }
+    const be = await bar(page); log('end card', { ...be, total }); assert.notEqual(be.state, 'off', '終了カードでもバーが出る'); assert.equal(be.inert, false, '終了カードでもバーは押せる');
+    await page.waitForFunction(() => document.querySelector('.f-card.is-active')?.dataset.index === '0', null, { timeout: INTERVAL + 4000 }); assert.equal(await idx(page), 0, '満了で先頭へ戻る'); await ctx.close(); }
   console.log('e2e-feed-autopause: OK');
 } finally { await browser.close(); }

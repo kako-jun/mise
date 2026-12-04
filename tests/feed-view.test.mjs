@@ -308,7 +308,7 @@ test('makeAutoAdvance: 間隔で進み、停止・手動操作・終了で止ま
   // held: 進めず進行を保つ。解けたら resumeDelay 待って最初から
   adv = 0; frames(500); const p = last.progress; frames(5000, { ...run, held: true }); assert.equal(adv, 0); assert.equal(last.state, 'held'); assert.equal(last.progress, p);
   frames(250); assert.equal(last.state, 'quiet'); frames(950); assert.equal(adv, 0); frames(350); assert.equal(adv, 1);
-  // オフ・終了カードでは進まず 0。巻き戻しの合図も出さない
+  // オフ(atEnd: 0件・動きを減らす設定)では進まず 0。進む合図も出さない(終了カードは atEnd に含めない。#318)
   adv = 0; frames(5000, { ...run, atEnd: true }); assert.equal(adv, 0); assert.equal(last.state, 'off');
   // reset(カード切替)で進行だけ 0 に
   frames(500); a.reset(); frames(600); assert.equal(adv, 0);
