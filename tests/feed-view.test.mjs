@@ -285,8 +285,8 @@ test('縦フィードの位置表示は押せない・読み上げ控えめ・�
 test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照する(キャッシュ版の上げ忘れ防止は変更時に手で上げる)', () => {
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
-  assert.ok(html.includes('/feed.css?v=28'), 'feed.css は ?v=28(サーフィン波形・傾きの再設計で内容が変わったため、?v=27 から再版上げ)');
-  assert.ok(html.includes('/feed.js?v=33'), 'feed.js は ?v=33(サーフィン波形の再設計で内容が変わったため、?v=32 から再版上げ)');
+  assert.ok(html.includes('/feed.css?v=29'), 'feed.css は ?v=29(レビュー指摘修正でコメント内容が変わったため、?v=28 から再版上げ)');
+  assert.ok(html.includes('/feed.js?v=34'), 'feed.js は ?v=34(レビュー指摘修正で泡の配置が変わったため、?v=33 から再版上げ)');
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js は ?v=12(#318 の版上げ。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -1014,20 +1014,22 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#330+#334 マージ+サーフィン再設計): feed.css の参照は ?v=28 ちょうどで、?v=27・?v=26・?v=25・?v=24・?v=23 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=28'), 'feed.css?v=28 を参照する(サーフィン波形・傾きの再設計で内容が変わったため再版上げ)');
+test('index.html(#330+#334 マージ+サーフィン再設計+レビュー指摘修正): feed.css の参照は ?v=29 ちょうどで、?v=28・?v=27・?v=26・?v=25・?v=24・?v=23 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=29'), 'feed.css?v=29 を参照する(レビュー指摘修正でコメント内容が変わったため再版上げ)');
+  assert.ok(!html.includes('feed.css?v=28'), 'サーフィン再設計時点の ?v=28 が残っていない');
   assert.ok(!html.includes('feed.css?v=27'), '#330+#334 マージ時点の ?v=27 が残っていない');
   assert.ok(!html.includes('feed.css?v=26'), '#330・#334 がそれぞれ付けた ?v=26 が残っていない');
   assert.ok(!html.includes('feed.css?v=25'), 'main 合体版(#318+#323)の ?v=25 が残っていない');
   assert.ok(!html.includes('feed.css?v=24'), '#318・#323・#319 側がそれぞれ付けた ?v=24 が残っていない');
   assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '28', '版数は 28(サーフィン再設計の再版上げ)');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '29', '版数は 29(レビュー指摘修正の再版上げ)');
 });
 
-test('index.html(#318+#323 マージ+本変更): feed-lib.js は ?v=12(#318 の版上げ。本変更では lib の内容は変わらないため据え置き)、feed.js は ?v=33(サーフィン再設計の取り込みで内容が変わったため再版上げ)', () => {
+test('index.html(#318+#323 マージ+本変更): feed-lib.js は ?v=12(#318 の版上げ。本変更では lib の内容は変わらないため据え置き)、feed.js は ?v=34(レビュー指摘修正で泡の配置が変わったため再版上げ)', () => {
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js?v=12 は #318 の版上げ(本変更では lib に手を入れていないため上げない)');
-  assert.ok(html.includes('/feed.js?v=33'), 'feed.js?v=33 はサーフィン再設計の取り込みで内容が変わったための再版上げ(?v=32 から)');
+  assert.ok(html.includes('/feed.js?v=34'), 'feed.js?v=34 はレビュー指摘修正で泡の配置が変わったための再版上げ(?v=33 から)');
+  assert.ok(!html.includes('/feed.js?v=33'), 'サーフィン再設計時点の ?v=33 が残っていない');
   assert.ok(!html.includes('/feed.js?v=32'), '#334 時点の ?v=32 が残っていない');
   assert.ok(!html.includes('/feed.js?v=31'), 'main 合体版の ?v=31 が残っていない');
   assert.ok(!html.includes('/feed.js?v=30'), '#323 時点の ?v=30 が残っていない');
@@ -1414,8 +1416,8 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計): フックのキャッシュ版数は feed.js?v=33 / feed.css?v=28 に上がっている(TC-29。サーフィン再設計で feed.js・feed.css とも内容が変わったため再版上げ)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+レビュー指摘修正): フックのキャッシュ版数は feed.js?v=34 / feed.css?v=29 に上がっている(TC-29。レビュー指摘修正で feed.js・feed.css とも内容が変わったため再版上げ)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=33'), 'feed.js は v=33');
-  assert.ok(hook.includes('/feed.css?v=28'), 'feed.css は v=28');
+  assert.ok(hook.includes('/feed.js?v=34'), 'feed.js は v=34');
+  assert.ok(hook.includes('/feed.css?v=29'), 'feed.css は v=29');
 });
