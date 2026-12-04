@@ -64,8 +64,14 @@ export function decodeCursor(raw, recent = false) {
     return ok && vals.at(-1) !== null ? (rel ? { vals: [vals[0], ...rest], rel: true, T: n === 2 ? vals[1] : 0 } : { vals }) : null;
   } catch (_) { return null; }
 }
-// 全角半角・大文字小文字をそろえる（検索語と sites.search_text の両方に同じ処理を使う）
-export const normalizeSearch = s => String(s ?? '').normalize('NFKC').toLowerCase();
+// 全角半角・大文字小文字・ひらがな/カタカナをそろえる（検索語と sites.search_text の両方に同じ処理を使う。片側だけ変えると一致しなくなる）
+// かなの畳み込み（#230）: ひらがな U+3041（ぁ）〜 U+3096（ゖ）を +0x60 ずらしてカタカナにする。この範囲には ゔ（U+3094 → ヴ）・
+// ゕゖ（U+3095/3096 → ヵヶ）も含む。寄せ先をカタカナにしたのは、半角カナが NFKC でカタカナになることと合わせるため。
+// 畳まないもの: 繰返し記号 ゝゞ（U+309D/309E。ヽヾとは寄せない）・長音符 ー（U+30FC。ひらがな/カタカナ共通なので元から同一視される）。
+// 濁点・半濁点は落とさない（が と か は別の語として扱う）。分解形（か + 結合濁点など）は NFKC の合成で通常の形になる。
+export const normalizeSearch = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\u3041-\u3096]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0x60));
+// カタカナ → ひらがな（normalizeSearch の逆向き。関連度の鍵の候補を両形で出すためだけに使う。範囲は ァ U+30A1 〜 ヶ U+30F6 で、ヷ〜ヺ・ーは対象外）
+const toHiragana = s => s.replace(/[\u30A1-\u30F6]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
 // 名前・日英の紹介文・URL の後ろにタグ（日本語名 英語名）を空白区切りで続ける（migration 0020 の暫定値と同じ並び。タグは label_ja 昇順の BINARY 順で渡す呼び出し側の責任で、ここでは並べ替えない）。s.tags は [{label_ja,label_en}]（省略可）。
 export const searchText = s => normalizeSearch(`${s.name}${s.name_ja ? ` ${s.name_ja}` : ''}${s.name_en ? ` ${s.name_en}` : ''} ${s.description_ja} ${s.description_en ?? ''} ${s.url}${(s.tags ?? []).map(t => ` ${t.label_ja} ${t.label_en ?? ''}`).join('')}`);
 // instr で比較するので、LIKE のメタ文字のエスケープも長さの制限（D1 は LIKE のパターンが約50バイトを超えると too complex）も要らない。
@@ -128,7 +134,8 @@ const ftsTerms = q => queryTerms(q).filter(t => [...t].length >= FTS_MIN_CHARS).
 // ---- 検索の関連度（#301。migration 0041 の site_search_keys）----
 // 検索語があるときだけ、検索語と「完全に一致する」サイトを段として先に出す（完全一致の段 > その他。同じ段の中は今の並び = 段は bulk_import より前）。
 // 完全一致の段の中の順（rank。小さいほど上）: 0 ホスト名（www. を除く）が一致・トップ / 1 ホスト名が一致・パスあり / 2・3 ドメインの主要部（x.com の x）が一致・トップ / パスあり / 4 サイト名（name・name_ja・name_en）が一致。
-// 鍵は sites のトリガが作る（定義は 0041 の先頭のコメント）。検索語との比較は「鍵 = 検索語（cleanQuery 済み = NFKC + 小文字）」の等値（URL の形の語は下の relevanceKeys の候補も）で、索引（主キー key, site_id）で引く。
+// 鍵は sites のトリガが作る（定義は 0041 の先頭のコメント）。検索語との比較は「鍵 = 検索語（cleanQuery 済み = NFKC + 小文字 + かなはカタカナ寄せ）」の等値で、索引（主キー key, site_id）で引く。
+// ただし鍵側のかなはトリガの lower() では寄らないので、候補（relevanceKeys）はひらがな形も足して両形の鍵に当てる（#230）。
 // 前方一致の段（完全一致の段の次。githu → github.com、yaho → Yahoo! JAPAN）: 候補の最後の語（URL の形なら除いた語）で始まり、それより長い鍵を持つサイト。
 //   段の中の順は日付でなく「語に近い順」: 一致した鍵の長さの短い順 → rank（ドメインのトップ > パスあり > 名前）→ 今の並び（score = 鍵の長さ × 8 + rank。サイトごとに最小）。
 //   段に入るのは「長さ T 以下の前方一致の鍵を持つサイト」（サイトごとに決まる条件）。T は先頭ページで、長さ T 以下の前方一致の鍵が PREFIX_MAX 行以下に
@@ -152,12 +159,24 @@ const ftsTerms = q => queryTerms(q).filter(t => [...t].length >= FTS_MIN_CHARS).
 //   入らないことがある（x.com の search_text に www.x.com は無い）。そのため候補が 2 つのときは、完全一致の段を部分一致で絞らず（範囲・カテゴリ・タグでは絞る）、
 //   部分一致に入らない段のサイトの数を総件数に足す（数え方は runQuery の total）。一覧は「完全一致の段 + （部分一致 − 段）」で重複・欠落はない。
 //   候補が検索語だけのときは、段も部分一致で絞る（鍵 = 検索語のサイトは部分一致に必ず入るので集合は今と同じ。総件数の読み足しもしない）。
-export const relevanceKeys = q => {
+//   かなの両形を足した候補も loose になるが、かな違いのサイトは部分一致に必ず入るので同じく集合・総件数は変わらない（relevanceKeys のコメント参照）。
+const relevanceBase = q => {
   const s = q.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/+$/, ''), t = /^www\..*\./.test(s) ? s.slice(4) : s;
   return t && t !== q ? [q, t] : [q];
 };
+// 鍵はトリガが lower(trim()) だけで作るので、名前のかなは元の形（ひらがな/カタカナ）のまま残る。一方、検索語は normalizeSearch で
+// カタカナに寄るため、そのままだとひらがな表記の名前の鍵と等値で一致しない（#230）。そこで候補ごとにひらがな形も足し、両形の鍵に当てる。
+// 候補が増えると loose（段を部分一致で絞らない扱い）になるが、かな違いのサイトは search_text 側もカタカナに寄っているので部分一致には
+// 必ず入り、outsideHits の足し込みは 0 のまま（集合・総件数は変わらない）。
+export const relevanceKeys = q => {
+  const out = [];
+  for (const k of relevanceBase(q)) { out.push(k); const h = toHiragana(k); if (h !== k && !out.includes(h)) out.push(h); }
+  return out;
+};
 // 前方一致の段の語: 候補の最後の語から、さらに先頭の www. を除く（打っている途中の www.githu でも github.com に届くように。残りが空なら除かない）。
-export const prefixWord = q => { const t = relevanceKeys(q).at(-1); return t.startsWith('www.') && t.length > 4 ? t.slice(4) : t; };
+// かなはカタカナ形（検索語そのまま）で引くので、ひらがな表記の名前の鍵は前方一致の段には入らない（部分一致の「その他」には出る。
+// 両形で前方一致を引くには鍵側のかな畳み込み＝ migration が必要。#230 の報告参照）。
+export const prefixWord = q => { const t = relevanceBase(q).at(-1); return t.startsWith('www.') && t.length > 4 ? t.slice(4) : t; };
 export const RELEVANCE_MAX = 100;
 export const RANK_REST = 5; // カーソルの段の値で「その他」を表す（完全一致の段の rank は 0〜4、前方一致の段は PREFIX_BASE + score）
 export const PREFIX_MAX = 100, PREFIX_HARD = 1000, PREFIX_BASE = 6, KEY_LEN_MAX = 200; // T を決める鍵の行数・段の一覧で読む鍵の上限・カーソルの段の値の起点・鍵の長さの上限
