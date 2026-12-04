@@ -228,7 +228,6 @@
         : filtered ? filteredContinueHref() : directoryHref();
       const more = mk('a', 'f-continue', { href }); more.textContent = t('moreInList'); row.append(more);
     }
-    row.append(seenButton());
     body.append(row); sec.append(body);
     return sec;
   }
@@ -322,15 +321,6 @@
 
   // ---- 骨格 ----
   function mk(tag, cls, attrs = {}) { const e = document.createElement(tag); if (cls) e.className = cls; for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
-  function seenButton() {
-    const button = mk('button', 'f-seen', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'f-panel' });
-    button.innerHTML = '<span class="f-seen-label"></span> <span class="f-seen-num"></span><span class="f-seen-bar" aria-hidden="true"><i></i></span><span class="f-kittens" aria-hidden="true"></span>';
-    $('.f-seen-label', button).textContent = t('seen');
-    $('.f-kittens', button).innerHTML = kittensHtml();
-    button.addEventListener('click', () => ($('.f-panel').hidden ? openPanel(button) : closePanel()));
-    return button;
-  }
-
   const directoryHref = () => {
     const url = new URL(globalThis.MiseFeedEntry.directoryHref(scope, path, startPage), location.origin);
     if (filterQuery) url.searchParams.set('q', filterQuery);
