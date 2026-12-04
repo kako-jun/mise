@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // 縦フィードの戻る矢印・スコアに枠が無いこと(#276)と、カードが切り替わった瞬間にスコアが増えること(#277)を、スマホ幅の実ブラウザで確認する。
+// あわせて #332: seen を仕込んで /api を遅延させても、数字の出現・ドット書体への差し替えで猫(.f-surf-cat)の x が変わらないことを確認する(この節は #332 のレビュー対応で追加。追加時点では実行環境(wrangler dev + ローカル D1)が用意できず未検証)。
 // 前提: wrangler dev --local とローカル D1(サイト数件以上)。
 // 実行: PLAYWRIGHT_DIR=<node_modules/playwright> [CHROMIUM_PATH=...] node scripts/e2e-feed-score.mjs [baseUrl=http://localhost:8799]
 import { createRequire } from 'node:module';
@@ -86,5 +87,24 @@ try {
       console.log(w, bg || 'page', scheme, sel, 'bg', px.join(','), 'ratio', ratio.toFixed(2)); assert.ok(ratio >= 4.5, `${w} ${bg} ${scheme} ${sel} ${ratio}`);
     }
   }
+  // #332: 症状そのもの(猫の x 位置不変)を測る。seen を端末内保存に仕込み、/api 応答を 3 秒遅延させる。
+  // 遅延中でも数字は初回描画から実値で、猫の x はフォント差し替え後・遅延解消後も変わらないこと
+  const ctx332 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const p332 = await ctx332.newPage();
+  await p332.addInitScript(() => { const sites = {}; for (let i = 0; i < 42; i++) sites['seed-' + String(i).padStart(3, '0')] = '2026-11-01T00:00:00Z'; try { localStorage.setItem('mise-seen-v1', JSON.stringify({ v: 1, sites })); } catch (_) {} });
+  await p332.route('**/api/**', async r => { await new Promise(res => setTimeout(res, 3000)); await r.continue(); });
+  await p332.goto(BASE + '/all/?category=recent&view=feed');
+  await p332.waitForSelector('.f-surf-cat');
+  const catX = async () => (await p332.locator('.f-surf-cat').boundingBox()).x;
+  const xDelayed = await catX();
+  assert.equal(await p332.locator('.f-surf-num').textContent(), '000042', '#332: /api 遅延中でも数字は初回描画から実値(仕込んだ 42 件)');
+  await p332.evaluate(() => document.fonts.load('12px "MISE Dot Digits"')); // font-display: swap の差し替えを済ませる
+  const xFont = await catX();
+  await p332.waitForSelector('.f-card.is-active'); await p332.waitForTimeout(600); // 遅延解消・一覧描画・数字のふくらみ(.38s)が終わるまで待つ
+  const xAfter = await catX();
+  console.log('#332 cat x', JSON.stringify({ xDelayed, xFont, xAfter }));
+  assert.ok(Math.abs(xFont - xDelayed) < 1, '#332: フォント差し替えで猫の x が変わらない: ' + xDelayed + ' -> ' + xFont);
+  assert.ok(Math.abs(xAfter - xDelayed) < 1, '#332: /api 到着(数字の確定)で猫の x が変わらない: ' + xDelayed + ' -> ' + xAfter);
+  await ctx332.close();
   console.log('ok', JSON.stringify(styles));
 } finally { await browser.close(); }
