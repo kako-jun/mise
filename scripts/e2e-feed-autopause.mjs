@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 縦フィードの自動送りの停止(#292 レビュー対応): 動きを減らす設定で止まる・バー(.f-progress)のタップと Space で一時停止/再開・カード内フォーカスと指が触れている間は進めない・
-// 別のカードへ移ると一時停止が解ける・検索を閉じる/タブ復帰/向きの変更/最後のカードの挙動を、スマホ幅の実ブラウザで確認する。間隔は route で 3 秒に縮める(置換できなければ落とす)。
+// 別のカードへ移ると一時停止が解ける・検索を閉じる/タブ復帰/向きの変更/最後のカードの挙動(到達の確認・満了で先頭へ戻る・終端で一時停止したら戻らない #318)を、スマホ幅の実ブラウザで確認する。間隔は route で 3 秒に縮める(置換できなければ落とす)。
 // 前提: wrangler dev --local とローカル D1(サイト数件以上)。
 // 実行: PLAYWRIGHT_DIR=<node_modules/playwright> [CHROMIUM_PATH=...] node scripts/e2e-feed-autopause.mjs [baseUrl=http://localhost:8799]
 import { createRequire } from 'node:module';
@@ -76,10 +76,26 @@ try {
     await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => false }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); }); await page.waitForTimeout(300); const bv = await bar(page); log('tab visible +0.3s', bv); assert.ok(bv.state === 'running' && bv.p < 0.2, '復帰したら待たず 0 から');
     // 向き
     await page.setViewportSize({ width: 844, height: 390 }); await page.waitForTimeout(800); const bo = await bar(page); log('landscape', bo); assert.equal(bo.state, 'running'); await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(800);
-    // 最後のカード: 自動送りで終了カードへ進んだら止まり、巻き戻さない
+    // 最後のカード(#318): 終了カードでもバーが出て自動送りが回り、満了で先頭へ戻る
     const total = await page.evaluate(() => document.querySelectorAll('.f-card:not(.f-end)').length);
     for (let i = 0; i < total + 2; i++) { await page.keyboard.press('j'); await page.waitForTimeout(40); } await page.waitForTimeout(1200);
-    const be = await bar(page), ie = await page.evaluate(() => [...document.querySelectorAll('.f-card')].findIndex(c => c.classList.contains('is-active'))); log('end card', { ...be, ie, total }); assert.equal(be.state, 'off');
-    await page.waitForTimeout(INTERVAL * 2); assert.equal(await page.evaluate(() => [...document.querySelectorAll('.f-card')].findIndex(c => c.classList.contains('is-active'))), ie, '巻き戻さない'); await ctx.close(); }
+    // 到達自体を固定する(到達できていないのに別カードのバー状態で pass してしまう余地を塞ぐ)
+    const reachedEnd = await page.evaluate(() => document.querySelector('.f-card.is-active')?.classList.contains('f-end') === true);
+    log('end card reached', reachedEnd); assert.ok(reachedEnd, 'j を total+2 回で終了カードに到達している');
+    // 終端バーの状態は「off でない」だけでは進行中を固定できないので、到達直後の moving(スクロールの寄せ)を抜けて running になるまでポーリングで待って固定する
+    await page.waitForFunction(() => document.querySelector('.f-progress').dataset.state === 'running', null, { timeout: INTERVAL + 4000 });
+    const be = await bar(page); log('end card', { ...be, total }); assert.equal(be.state, 'running', '終了カードでもバーが進行中(running)である'); assert.equal(be.inert, false, '終了カードでもバーは押せる');
+    await page.waitForFunction(() => document.querySelector('.f-card.is-active')?.dataset.index === '0', null, { timeout: INTERVAL + 4000 }); assert.equal(await idx(page), 0, '満了で先頭へ戻る'); await ctx.close(); }
+  // 5. 終了カードで一時停止(#318 R7): 終端でバーをタップして止めたら、満了しても先頭へ戻らない
+  { const { ctx, page } = await open();
+    const total = await page.evaluate(() => document.querySelectorAll('.f-card:not(.f-end)').length);
+    for (let i = 0; i < total + 2; i++) { await page.keyboard.press('j'); await page.waitForTimeout(40); } await page.waitForTimeout(1200);
+    const atEndCard = () => page.evaluate(() => document.querySelector('.f-card.is-active')?.classList.contains('f-end') === true);
+    assert.ok(await atEndCard(), '終了カードに到達している');
+    await page.touchscreen.tap(195, 835); await page.waitForTimeout(100); const bp = await bar(page);
+    log('end card tap pause', bp); assert.equal(bp.pressed, 'true', '終端でもバーのタップで一時停止できる'); assert.equal(bp.state, 'paused');
+    await page.waitForTimeout(INTERVAL * 2 + 500);
+    const bq = await bar(page); log('end card paused +2 intervals', bq); assert.equal(bq.state, 'paused', '一時停止のまま凍る');
+    assert.ok(await atEndCard(), '満了しても先頭へ戻らず終了カードに留まる'); await ctx.close(); }
   console.log('e2e-feed-autopause: OK');
 } finally { await browser.close(); }

@@ -245,7 +245,6 @@
         : filtered ? filteredContinueHref() : directoryHref();
       const more = mk('a', 'f-continue', { href }); more.textContent = t('moreInList'); row.append(more);
     }
-    row.append(seenButton());
     body.append(row); sec.append(body);
     return sec;
   }
@@ -278,19 +277,19 @@
     if (!site || seen.sites[site.id]) return;
     seen.sites[site.id] = new Date().toISOString(); storage.set(SEEN_KEY, JSON.stringify(seen));
     const n = seenCount(); updateSeenBadge(); surfNumPop();
-    if (!reduced.matches) { const num = $('.f-seen-num'); num && num.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 380, easing: 'ease-out' }); }
+    // 節目の子猫: 残置の理由は kittensHtml 定義部のコメント参照
     if (MILESTONES.includes(n)) { const kit = $('.f-kittens'); if (kit) { kit.innerHTML = kittensHtml(); const last = kit.lastElementChild;
       if (last && !reduced.matches) { const a = last.animate([{ opacity: 0, transform: 'translateY(-14px) rotate(-20deg)' }, { opacity: 1, transform: 'translateY(2px)' }, { transform: 'translateY(0)' }], { duration: 700, easing: 'ease-out' }); addEventListener('pointerdown', () => a.finish(), { once: true }); } } }
     if ($('.f-panel') && !$('.f-panel').hidden) renderPanel();
   }
   const kittenSvg = i => `<svg class="f-kitten" viewBox="0 0 16 16" width="14" height="14"><path fill="${i % 2 ? '#252c30' : '#df7f3e'}" d="M2 1.5 6 4 3 6.5z"/><path fill="${i % 2 ? '#df7f3e' : '#252c30'}" d="M14 1.5 10 4l3 2.5z"/><path d="M3 5.5h10v6.5c0 1.5-1.6 2.5-5 2.5s-5-1-5-2.5z" fill="#fff3df"/><path d="M3 5.5h4.5l-1 4H3z" fill="${i % 2 ? '#252c30' : '#df7f3e'}"/><circle cx="6" cy="9.5" r=".9" fill="#17252b"/><circle cx="10" cy="9.5" r=".9" fill="#17252b"/></svg>`;
-  // 節目に届いた数だけ子猫が並ぶ(10件で1匹、50件で2匹…)。保存データからの導出なので別管理しない
+  // 節目に届いた数だけ子猫が並ぶ(10件で1匹、50件で2匹…)。保存データからの導出なので別管理しない。
+  // 表示先(.f-kittens)は #318 で終了カードの「見たサイト」ボタンごと削除済み。節目の子猫表示の移設は kako の判断待ちのため、
+  // 生成側(kittenSvg / kittensHtml)と markSeen の節目分岐は残置する(表示先が無い間は kit が null で無害)。
+  // 将来移設する場合は、#318 で削除した .f-kittens / .f-kitten の CSS も戻すこと
   const kittensHtml = () => MILESTONES.filter(m => m <= seenCount()).map((m, i) => kittenSvg(i)).join('');
   function updateSeenBadge() {
     const surf = $('.f-surf'); if (surf) { const sn = seenCount(); $('.f-surf-num', surf).textContent = String(sn).padStart(6, '0'); surf.title = surf.ariaLabel = t('seenTitle')(fmt(sn)); }
-    const btn = $('.f-seen'); if (!btn) return; const n = seenCount(), m = nextMilestone(n);
-    $('.f-seen-num', btn).textContent = String(n).padStart(6, '0'); btn.title = btn.ariaLabel = t('seenTitle')(fmt(n));
-    const bar = $('.f-seen-bar i', btn); if (bar) { const prev = [0, ...MILESTONES].filter(x => x <= n).pop(); bar.style.width = m ? `${Math.round((n - prev) / (m - prev) * 100)}%` : '100%'; }
   }
   function monthKey(iso) { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
   function breakdown(list, label) {
@@ -339,15 +338,6 @@
 
   // ---- 骨格 ----
   function mk(tag, cls, attrs = {}) { const e = document.createElement(tag); if (cls) e.className = cls; for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
-  function seenButton() {
-    const button = mk('button', 'f-seen', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'f-panel' });
-    button.innerHTML = '<span class="f-seen-label"></span> <span class="f-seen-num"></span><span class="f-seen-bar" aria-hidden="true"><i></i></span><span class="f-kittens" aria-hidden="true"></span>';
-    $('.f-seen-label', button).textContent = t('seen');
-    $('.f-kittens', button).innerHTML = kittensHtml();
-    button.addEventListener('click', () => ($('.f-panel').hidden ? openPanel(button) : closePanel()));
-    return button;
-  }
-
   const directoryHref = () => {
     const url = new URL(globalThis.MiseFeedEntry.directoryHref(scope, path, startPage), location.origin);
     if (filterQuery) url.searchParams.set('q', filterQuery);
@@ -504,7 +494,7 @@
     const panel = $('.f-panel'); if (panel && !panel.hidden) return true;
     const ae = document.activeElement, search = $('.f-search');
     if (search && ae && search.contains(ae)) return true;
-    const c = cards[current]; if (!c || !c.matches('.f-card:not(.f-end)')) return false;
+    const c = cards[current]; if (!c) return false; // 終了カード(.f-end)も通常カードと同じ保持判定に進む(#318 レビュー)。「最初に戻る」「並び替え」ボタンや「続き」リンクにフォーカス/hover している間は止まる
     if (c.querySelector('.f-cap.is-open')) return true;
     if (ae && ae !== c && c.contains(ae)) return true; // カード内のどこにフォーカスがあっても進めない(j/k で送った直後のカード自身は除く)。:focus-visible の条件は付けない
     return canHover.matches && !!c.querySelector('a:hover, button:hover');
@@ -515,7 +505,7 @@
   let lastScrollAt = -1e9;
   const autoMoving = now => !!touch || !!settleRaf || now - lastScrollAt < 150 || (navTarget !== null && navTarget !== current);
   let autoRaf = 0, autoFrame = null;
-  // rAF ループはオンかつ終了カードでないときだけ回す(オフ・末尾・0件では止めてバッテリーを使わない)。再開は kick()
+  // rAF ループはオンのときだけ回す(オフ・0件では止めてバッテリーを使わない)。終了カードでも回し、満了で先頭へ戻る(#318)。再開は kick()
   function kick() { if (!autoRaf && autoFrame) autoRaf = requestAnimationFrame(autoFrame); }
   function setPaused(p) { autoPaused = p; const b = $('.f-progress'); if (b) { b.setAttribute('aria-pressed', String(p)); b.title = t('autoPauseTitle')(p); } kick(); }
   function startAuto() {
@@ -534,12 +524,16 @@
     barEl.addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); setPaused(!autoPaused); } });
     reduced.addEventListener('change', kick); // 動きを減らす設定の切り替えを即時に反映する
     const frame = now => {
-      const atEnd = !list.length || current >= list.length || reduced.matches; // 動きを減らす設定のあいだは自動送りしない(旧版も既定オフ)
+      const isEnd = list.length > 0 && current >= list.length; // 終了カード(#318): 止まらずバーを出し、満了したら先頭へ戻る
+      const atEnd = !list.length || reduced.matches; // 0 件と、動きを減らす設定のあいだは自動送りしない(旧版も既定オフ)。終了カードは含めない
       const r = auto.tick(now, { paused: autoPaused, held: !atEnd && autoHeld(), moving: !atEnd && autoMoving(now), atEnd });
       const st = r.state;
       if (st !== shown) { shown = st; barEl.dataset.state = st; barEl.inert = st === 'off'; }
       fill.style.transform = `scaleX(${r.progress.toFixed(4)})`;
-      if (r.advance) step(1);
+      if (r.advance) {
+        if (isEnd) { navTarget = 0; clearTimeout(navTimer); navTimer = setTimeout(() => { navTarget = null; }, 900); go(0); } // 「最初に戻る」ボタンと同じ送り方(フォーカスは移さない)
+        else step(1);
+      }
       autoRaf = st === 'off' ? 0 : requestAnimationFrame(frame); // off になったら(バーを隠した後)止める
     };
     autoFrame = now => { autoRaf = 0; frame(now); };

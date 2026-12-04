@@ -83,7 +83,7 @@ const collectAll = (scene) => {
     all('#feed .f-search input').forEach((b) => add({ group: 'feed/search', label: b.getAttribute('aria-label'), strict: true, box: b, minH: 44 }));
     all('#feed .f-nav button').forEach((b) => add({ group: 'feed/nav', label: b.id, strict: true, box: b }));
     all('#feed .f-open').forEach((b) => add({ group: 'feed/open', label: txtOf(b), strict: strictOf(txtOf(b)), box: b }));
-    all('#feed .f-seen').forEach((b) => add({ group: 'feed/seen-label', label: txtOf(b).slice(0, 10), strict: false, box: b }));
+    all('#feed .f-surf').forEach((b) => add({ group: 'feed/surf-label', label: txtOf(b).slice(0, 10), strict: false, box: b }));
     all('#feed .f-place').slice(0, 2).forEach((p) => pair('feed/place', null, p.querySelector('img'), p.querySelector('span') || [...p.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim()), { label: 'place' }));
   }
   if (scene === 'feed-panel') {
@@ -169,7 +169,7 @@ const SCENES = [
   ['banner', '/jp/', '#query', async (p) => { await p.evaluate(() => { const b = document.getElementById('install-banner'); if (b) b.hidden = false; }); }],
   ['feed', '/jp/?view=feed', '#feed .f-card'],
   // パネルは開いたときに中身が描かれ、スクロールで閉じる。別の場面にして、クリックで開いた直後に（スクロールせずに）測る
-  ['feed-panel', '/jp/?view=feed', '#feed .f-seen', async (p) => { if (await p.$('#feed .f-panel[hidden]')) await p.click('#feed .f-seen'); await p.waitForSelector('#feed .f-panel:not([hidden]) .f-panel-acts button'); }],
+  ['feed-panel', '/jp/?view=feed', '#feed .f-surf', async (p) => { if (await p.$('#feed .f-panel[hidden]')) await p.click('#feed .f-surf'); await p.waitForSelector('#feed .f-panel:not([hidden]) .f-panel-acts button'); }],
   ['about', '/about/', '.about-logo'],
 ];
 // テーマ: 既定はライトだけ。測定は対象を白地・黒に固定して描くので、ライトとダークで値は同じ（色は幾何に効かない）。INK_BOTH_THEMES=1 で両方。
@@ -253,7 +253,7 @@ const EXPECT = {
   folder: ['link/feed-entry'],
   request: ['form/select', 'form/input', 'form/button'],
   banner: ['btn/install'],
-  feed: ['feed/directory', 'feed/search', 'feed/nav', 'feed/open', 'feed/seen-label', 'feed/place', 'feed/end-btn'],
+  feed: ['feed/directory', 'feed/search', 'feed/nav', 'feed/open', 'feed/surf-label', 'feed/place', 'feed/end-btn'],
   'feed-panel': ['feed/panel-x', 'feed/panel-btn'],
   about: ['btn/preferences', 'about/logo'],
 };
