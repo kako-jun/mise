@@ -39,11 +39,13 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
 #feed .f-surf-text { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
 #feed .f-surf-label { font-size: 10px; line-height: 1; letter-spacing: .04em; color: #ffe9c4; text-shadow: 0 0 3px rgba(0,0,0,.9), 0 1px 2px rgba(0,0,0,.9); white-space: nowrap; }
 #feed .f-surf-num { display: block; font: 12px/1 "MISE Dot Digits", ui-monospace, monospace; letter-spacing: 0; color: #ffd24a; text-shadow: 0 1px 0 #7a3c00, 0 0 8px rgba(255,170,40,.45); font-variant-numeric: tabular-nums; transform-origin: right center; }
-/* 波(周期60px・山あり)とボードの上下・傾きは 3.3s で同期。山がボード左寄りの下に来たとき、右斜面に乗って左上がりに傾く */
-@keyframes f-surf-bob { 0%, 100% { transform: translateY(-.5px) rotate(.5deg); } 25% { transform: translateY(0) rotate(0); } 45% { transform: translateY(-1px) rotate(.5deg); } 62% { transform: translateY(-2.5px) rotate(2deg); } 78% { transform: translateY(-3.5px) rotate(5deg); } 90% { transform: translateY(-2.5px) rotate(3.5deg); } }
+/* 波(周期60px・左へ進む崩れる波の断面)とボードの上下・傾きは 3.3s で同期。タイル内位相 u(0〜59): 0〜19 は谷、20〜47 はクレストへ近づくほど急になるフェイス、48〜51 がクレスト(中心 49.5)、52〜59 は沖側へなだらかな背面。
+   クレスト中心がボード中心(x=20)の下を通過するのは flow の変位が 29.5px のとき = 29.5/60 = 49.2%。bob のピーク(最大の持ち上げ・右上がり最大 -5°)を 49.2% に合わせた。
+   谷ではほぼ水平、フェイスがボード下に来るにつれ右上がり(負の回転)が強まり、クレスト通過後に背面→谷で落ち着く */
+@keyframes f-surf-bob { 0%, 100% { transform: translateY(0) rotate(0); } 12% { transform: translateY(-.5px) rotate(-1deg); } 25% { transform: translateY(-1px) rotate(-2.5deg); } 37% { transform: translateY(-2px) rotate(-4deg); } 49.2% { transform: translateY(-3.5px) rotate(-5deg); } 62% { transform: translateY(-1.5px) rotate(-2deg); } 75% { transform: translateY(-.5px) rotate(-.5deg); } 88% { transform: translateY(0) rotate(0); } }
 @keyframes f-surf-flow { from { transform: translateX(0); } to { transform: translateX(-60px); } }
-@keyframes f-surf-splash { 0%, 84% { opacity: 0; transform: translateY(2px); } 93% { opacity: 1; transform: translateY(-1px); } 100% { opacity: 0; transform: translateY(-3px); } }
-@keyframes f-surf-hop { 0% { transform: translateY(0) rotate(0); } 30% { transform: translateY(-9px) rotate(10deg); } 60% { transform: translateY(1px) rotate(4deg); } 100% { transform: translateY(0) rotate(0); } }
+@keyframes f-surf-splash { 0%, 51% { opacity: 0; transform: translateY(2px); } 62% { opacity: 1; transform: translateY(-1px); } 78%, 100% { opacity: 0; transform: translateY(-3px); } }
+@keyframes f-surf-hop { 0% { transform: translateY(0) rotate(0); } 30% { transform: translateY(-9px) rotate(-8deg); } 60% { transform: translateY(1px) rotate(-3deg); } 100% { transform: translateY(0) rotate(0); } }
 @keyframes f-surf-pop { 0% { transform: scale(1); } 35% { transform: scale(1.3); } 100% { transform: scale(1); } }
 @media (prefers-reduced-motion: no-preference) {
   #feed .f-surf-rig { transform-box: fill-box; transform-origin: center bottom; animation: f-surf-bob 3.3s ease-in-out infinite; }
