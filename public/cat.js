@@ -77,8 +77,9 @@ function loop(now) {
     if(e>=duration) { pose=''; phase('wait',now,random(300,1100)); }
   } else if(state==='walk') {
     pose='';
-    const t=Math.min(1,(now-started)/duration); x=from.x+(walkEnd-from.x)*t; y=from.y; cat.dataset.platformTop=String(from.y); draw();
+    const t=Math.min(1,(now-started)/duration); x=from.x+(walkEnd-from.x)*t; y=from.y; cat.dataset.platformTop=String(from.y);
     if(now-stepAt>=140) { step^=1; stepAt=now; cat.dataset.step=String(step); }
+    draw();
     if(t>=1) { step=0; cat.dataset.step='0'; phase('jump',now,random(1000,1400)); }
   } else if(state==='jump') {
     const t=Math.min(1,(now-started)/duration);
