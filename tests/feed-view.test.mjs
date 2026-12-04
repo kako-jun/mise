@@ -393,3 +393,71 @@ test('settleTarget: ゴムバンドで範囲外でも先頭〜末尾の中へ丸
   assert.match(appJs, /art\.inert = true/); assert.match(appJs, /art\.inert = false/);
   assert.match(appJs, /reduced\.matches\) \{ scroller\.scrollTop = to; let n = 0/);
 });
+
+// ---- #312: サーフィン猫の波タイルとボード同期 ----
+const surfSvg = appJs.match(/const surfSvg = '([^']*)'/)?.[1];
+assert.ok(surfSvg, 'feed.js に surfSvg がある');
+
+test('surfSvg(#312): 波 path は 60px 周期でタイルしている(flow の -60px ループが継ぎ目なく繋がる)', () => {
+  const wave = surfSvg.match(/<g class="f-surf-wave">([\s\S]*?)<\/g>/)?.[1];
+  assert.ok(wave, '.f-surf-wave がある');
+  const paths = [...wave.matchAll(/<path fill="[^"]+" d="([^"]+)"\/>/g)].map(m => m[1]);
+  assert.equal(paths.length, 2, '波は本体+泡の 2 path');
+  paths.forEach((d, i) => {
+    const cells = new Set();
+    for (const m of d.matchAll(/M(-?\d+) (-?\d+)h(\d+)v(\d+)/g)) {
+      const [x, y, w, h] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+      for (let dx = 0; dx < w; dx++) for (let dy = 0; dy < h; dy++) cells.add(`${x + dx},${y + dy}`);
+    }
+    assert.ok(cells.size > (i === 0 ? 100 : 0), '波のセルが描かれている');
+    // 可視範囲(0..40)を含む窓で、60px ずらした模様が一致すること
+    for (let x = -5; x < 45; x++) {
+      for (let y = 19; y < 28; y++) {
+        assert.equal(cells.has(`${x},${y}`), cells.has(`${x + 60},${y}`), `(${x},${y}) と (${x + 60},${y}) が一致する`);
+      }
+    }
+  });
+});
+
+test('feed.css(#312): f-surf-bob と f-surf-flow は同じ 3.3s 周期で、bob の最大傾きは 78% の左上がり', () => {
+  const bobAnim = css.match(/#feed \.f-surf-rig \{[^}]*animation: f-surf-bob ([\d.]+)s/)?.[1];
+  const flowAnim = css.match(/#feed \.f-surf-wave \{[^}]*animation: f-surf-flow ([\d.]+)s/)?.[1];
+  assert.equal(bobAnim, '3.3', 'bob は 3.3s');
+  assert.equal(flowAnim, '3.3', 'flow も 3.3s で波とボードが同期する');
+  const bobBlock = css.slice(css.indexOf('@keyframes f-surf-bob'), css.indexOf('@keyframes f-surf-flow'));
+  const frames = [...bobBlock.matchAll(/([\d.]+)% \{ transform: translateY\((-?[\d.]+)(?:px)?\) rotate\((-?[\d.]+)(?:deg)?\); \}/g)]
+    .map(m => ({ at: Number(m[1]), ty: Number(m[2]), rot: Number(m[3]) }));
+  assert.ok(frames.length >= 5, 'bob のキーフレームが複数ある');
+  const peak = frames.reduce((a, b) => (b.rot > a.rot ? b : a));
+  assert.equal(peak.at, 78, '最大傾きは 78% 時点');
+  assert.equal(peak.rot, 5, '最大傾きは rotate(5deg)');
+  assert.equal(peak.ty, -3.5, '78% で translateY(-3.5px) rotate(5deg) = 左上がりのピーク');
+});
+
+test('surfSvg(#312): 波しぶき .f-surf-splash が存在し、bob と同じ 3.3s でアニメーションする', () => {
+  assert.ok(surfSvg.includes('class="f-surf-splash"'), 'surfSvg に .f-surf-splash がある');
+  assert.match(css, /#feed \.f-surf-splash \{[^}]*animation: f-surf-splash 3\.3s/, 'splash も 3.3s 周期');
+});
+
+test('feed.css(#312): しぶき f-surf-splash は 0%〜84% で opacity 0、93% で 1、100% で 0(出るのは 84〜100% 区間だけ)', () => {
+  const line = css.split('\n').find(l => l.includes('@keyframes f-surf-splash'));
+  assert.ok(line, '@keyframes f-surf-splash がある');
+  // 「0%, 84% { opacity: 0; … }」形式も展開して パーセント→opacity の対応を作る
+  const frames = new Map();
+  for (const m of line.matchAll(/((?:\d+(?:\.\d+)?%\s*,\s*)*\d+(?:\.\d+)?%)\s*\{[^}]*opacity:\s*([\d.]+)/g)) {
+    for (const p of m[1].split(',').map(s => Number(s.trim().replace('%', '')))) frames.set(p, Number(m[2]));
+  }
+  assert.equal(frames.get(0), 0, '0% は opacity 0');
+  assert.equal(frames.get(84), 0, '84% は opacity 0');
+  assert.equal(frames.get(93), 1, '93% は opacity 1');
+  assert.equal(frames.get(100), 0, '100% は opacity 0');
+  for (const [at, op] of frames) assert.ok(op === 0 || (at > 84 && at < 100), `${at}% の opacity ${op} は 84〜100% 区間でのみ非 0`);
+});
+
+test('feed.css(#312): f-surf-hop の 30% は rotate(10deg)(左上がり。旧 -10deg からの符号反転を固定する回帰テスト)', () => {
+  const line = css.split('\n').find(l => l.includes('@keyframes f-surf-hop'));
+  assert.ok(line, '@keyframes f-surf-hop がある');
+  const at30 = line.match(/30% \{[^}]*rotate\((-?[\d.]+)deg\)/)?.[1];
+  assert.equal(Number(at30), 10, '30% の傾きは rotate(10deg)');
+  assert.ok(Number(at30) > 0, '符号は正(左上がり)。-10deg への逆戻りを検出する');
+});

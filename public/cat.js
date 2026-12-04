@@ -1,9 +1,9 @@
-// Temporary, pixel-like calico cat; detailed character design remains undecided.
+// Side-profile calico cat (16x16 pixel art; walk 2-frame + crouch/air/fall jump poses, plus front-facing grooming poses and a back-turned tail-swaying pose it sometimes stops for); detailed character design remains undecided.
 const cat = document.querySelector('#walking-cat');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const metricsContext = document.createElement('canvas').getContext('2d');
 const selectors = '.logo-caption, .category a, .category .sub, #breadcrumbs, .site-content a, .site-content p, #result-title, .picks h2';
-let platforms=[], from=null, target=null, state='hidden', started=0, duration=0, animation=0, dirty=true, x=0, y=0, walkEnd=0;
+let platforms=[], from=null, target=null, state='hidden', started=0, duration=0, animation=0, dirty=true, x=0, y=0, walkEnd=0, step=0, stepAt=0, pose='', landedAt=-1, groomFlip=1, groomKind='';
 const random=(min,max)=>min+Math.random()*(max-min);
 function measure() {
   const found=[];
@@ -32,12 +32,17 @@ function chooseTarget() {
 }
 function draw(opacity=1) {
   cat.removeAttribute('hidden'); cat.style.opacity=String(opacity);
-  cat.style.transform=`translate(${Math.round(x-10)}px, ${Math.floor(y-21)}px) scaleX(${target && target.x<x ? -1 : 1})`;
+  if(cat.dataset.pose!==pose) cat.dataset.pose=pose;
+  const bob=state==='walk' && step===1 ? -1 : 0; // lift 1px on the alternate leg frame
+  const sink=pose==='crouch' ? 1 : 0; // crouch sits 1px lower against the platform
+  const flip=state==='groom' ? groomFlip : (target && target.x<x ? -1 : 1); // grooming mirrors at random, so either paw/leg takes a turn
+  cat.style.transform=`translate(${Math.round(x-10)}px, ${Math.floor(y-21)+bob+sink}px) scaleX(${flip})`;
 }
 function loop(now) {
   animation=0;
   if(document.hidden || motion.matches) { cat.setAttribute('hidden',''); state='hidden'; dirty=true; return; }
   if(state==='retire') {
+    pose='';
     const t=Math.min(1,(now-started)/duration); draw(1-t);
     if(t>=1) { cat.setAttribute('hidden',''); phase('dormant',now,500); from=null; target=null; }
   } else if(state==='dormant') {
@@ -47,25 +52,49 @@ function loop(now) {
     const viable=platforms.filter(p=>platforms.some(q=>q!==p && Math.abs(q.y-p.y)>4 && Math.abs(q.y-p.y)<110 && Math.abs(q.x-p.x)<120));
     if(viable.length) { from=viable[Math.floor(Math.random()*viable.length)]; x=from.x; y=from.y; phase('appear',now,300); draw(0); }
   } else if(state==='appear') {
+    pose='';
     const t=Math.min(1,(now-started)/duration); draw(t);
     if(t>=1) phase('wait',now,random(300,1100));
   } else if(state==='wait') {
+    pose=(landedAt>0 && now-landedAt<150) ? 'crouch' : ''; // brief landing crouch right after a jump
     draw();
     if(now-started>=duration) {
-      target=chooseTarget();
-      if(!target) phase('retire',now,300);
-      else { const direction=target.x<x?-1:1; walkEnd=x+Math.min(random(3,10),from.width/4)*direction; phase('walk',now,random(400,1000)); }
+      if(Math.random()<0.25) { // sometimes it stops to groom itself, front-facing, before wandering on
+        const roll=Math.random(); groomKind=roll<0.28 ? 'sniff' : roll<0.78 ? 'wash' : 'back'; groomFlip=Math.random()<0.5 ? -1 : 1; pose='groom-sit';
+        phase('groom',now,groomKind==='sniff' ? random(2400,3200) : random(2800,3600));
+      } else {
+        target=chooseTarget();
+        if(!target) phase('retire',now,300);
+        else { const direction=target.x<x?-1:1; walkEnd=x+Math.min(random(3,10),from.width/4)*direction; step=0; stepAt=now; cat.dataset.step='0'; phase('walk',now,random(400,1000)); }
+      }
     }
+  } else if(state==='groom') {
+    const e=now-started;
+    if(groomKind==='wash') pose=e<450||e>duration-300 ? 'groom-sit' : (Math.floor((e-450)/380)%2 ? 'groom-wash2' : 'groom-wash'); // paw rubs the cheek back and forth
+    else if(groomKind==='back') pose=e<450||e>duration-300 ? 'groom-sit' : (Math.floor((e-450)/550)%2 ? 'groom-back2' : 'groom-back'); // turns its back to you, tail swaying side to side
+    else pose=e<450||e>duration-400 ? 'groom-sit' : 'groom-sniff'; // hind leg held up beside the face
+    draw();
+    if(e>=duration) { pose=''; phase('wait',now,random(300,1100)); }
   } else if(state==='walk') {
-    const t=Math.min(1,(now-started)/duration); x=from.x+(walkEnd-from.x)*t; y=from.y; cat.dataset.platformTop=String(from.y); draw();
-    if(t>=1) phase('jump',now,random(2200,3000));
+    pose='';
+    const t=Math.min(1,(now-started)/duration); x=from.x+(walkEnd-from.x)*t; y=from.y; cat.dataset.platformTop=String(from.y);
+    if(now-stepAt>=140) { step^=1; stepAt=now; cat.dataset.step=String(step); }
+    draw();
+    if(t>=1) { step=0; cat.dataset.step='0'; phase('jump',now,random(1000,1400)); }
   } else if(state==='jump') {
-    const t=Math.min(1,(now-started)/duration); x=walkEnd+(target.x-walkEnd)*t; y=from.y+(target.y-from.y)*t-Math.sin(Math.PI*t)*randomArc; draw();
-    if(t>=1) { from=target; target=null; x=from.x; y=from.y; phase('wait',now,random(300,1100)); randomArc=random(18,32); }
+    const t=Math.min(1,(now-started)/duration);
+    if(t<0.14) { pose='crouch'; x=walkEnd; y=from.y; } // anticipation: crouch in place before takeoff
+    else {
+      const u=(t-0.14)/0.86;
+      pose=u<0.55 ? 'air' : 'fall'; // legs tucked while rising, reaching down while falling
+      x=walkEnd+(target.x-walkEnd)*u; y=from.y+(target.y-from.y)*u-Math.sin(Math.PI*u)*randomArc;
+    }
+    draw();
+    if(t>=1) { from=target; target=null; x=from.x; y=from.y; landedAt=now; pose='crouch'; phase('wait',now,random(300,1100)); randomArc=random(26,44); }
   }
   animation=requestAnimationFrame(loop);
 }
-let randomArc=random(18,32);
+let randomArc=random(26,44);
 function start() { if(!animation && !document.hidden && !motion.matches) animation=requestAnimationFrame(loop); else if(motion.matches) cat.setAttribute('hidden',''); }
 window.addEventListener('scroll',reset,{passive:true}); window.addEventListener('resize',reset);
 document.addEventListener('visibilitychange',()=>{reset();if(!document.hidden)start();});
