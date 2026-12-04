@@ -766,6 +766,8 @@ test('surfSvg(#320): ボードは緑2色(デッキ #2bb673 が y=21・レール 
   assert.equal(deckDs.length, 1, 'rig 内にデッキ path(#2bb673)がちょうど1つ');
   assert.equal(railDs.length, 1, 'rig 内にレール path(#0d7a4a)がちょうど1つ');
   assert.ok(!surfSvg.includes('#e8b44a'), '旧ボード色 #e8b44a は surfSvg 内に現れない');
+  assert.ok(!appJs.includes('#e8b44a'), '旧ボード色 #e8b44a は feed.js 全文に現れない');
+  assert.ok(!css.includes('#e8b44a'), '旧ボード色 #e8b44a は feed.css 全文に現れない');
   const deck = surfCells(deckDs[0][1]), rail = surfCells(railDs[0][1]);
   const xsOf = cells => [...cells].map(c => Number(c.split(',')[0]));
   const ysOf = cells => [...new Set([...cells].map(c => Number(c.split(',')[1])))];
