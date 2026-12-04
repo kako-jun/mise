@@ -35,7 +35,7 @@ function draw(opacity=1) {
   if(cat.dataset.pose!==pose) cat.dataset.pose=pose;
   const bob=state==='walk' && step===1 ? -1 : 0; // lift 1px on the alternate leg frame
   const sink=pose==='crouch' ? 1 : 0; // crouch sits 1px lower against the platform
-  const flip=state==='groom' ? groomFlip : target ? (target.x>=from.x ? -1 : 1) : (state==='wait' && pose==='crouch' ? landedFlip : 1); // sprite faces left unflipped; flip follows the from.x -> target.x direction, landing crouch keeps landedFlip, grooming mirrors at random
+  const flip=state==='groom' ? groomFlip : target ? (target.x>=from.x ? -1 : 1) : ((state==='retire' && landedAt>0 && started-landedAt<150) || (state==='wait' && pose==='crouch') ? landedFlip : 1); // sprite faces left unflipped; flip follows the from.x -> target.x direction, landing crouch and a retire interrupting it keep landedFlip, grooming mirrors at random
   cat.style.transform=`translate(${Math.round(x-10)}px, ${Math.floor(y-21)+bob+sink}px) scaleX(${flip})`;
 }
 function loop(now) {
