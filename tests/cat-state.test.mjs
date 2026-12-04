@@ -287,6 +287,251 @@ test('jump ポーズの境界(t=0.14 ちょうど): その時刻で crouch で�
   assert.equal(h.cat.dataset.pose, 'air', 't=0.14 ちょうどで crouch でなく air 側に入る');
 });
 
+// ---- #314: 猫が進行方向を向くことの回帰テスト ----
+// 横向きスプライトは素で左向きなので、右移動では scaleX(-1)、左移動では scaleX(1) が要る。
+// 反転は「出発点 from.x → target.x の移動方向」で決まる(その瞬間の x との比較ではない)。
+// 特に着地フレーム(t=1)では x=target.x になるため、現在 x 比較だと左移動の着地だけ
+// 向きが崩れる。以下は from.x 基準であることをフレーム単位で固定する。
+const scaleXOf = h => h.cat.style.transform.match(/scaleX\((-?\d+)\)/)[1];
+
+// 右移動 A(140,100)→B(200,160): frame(1000) walk 開始(700ms)、frame(1700) jump 開始(1200ms)
+function toRightWalk() {
+  const h = toFirstDecision([0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+  h.frame(1000);
+  assert.equal(h.cat.dataset.phase, 'walk');
+  return h;
+}
+function toRightJump() {
+  const h = toRightWalk();
+  h.frame(1700);
+  assert.equal(h.cat.dataset.phase, 'jump');
+  return h;
+}
+// 左移動 B→A: A→B 着地(frame 2900)後の wait が終わる frame(3600) の第2回行動抽選で始まる。
+// 乱数列は右移動分(7個)に続けて [行動, 移動先, 歩幅, 歩行長, 跳躍長] を足す。
+function toLeftWalk() {
+  const h = toFirstDecision([0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.9, 0.5, 0.5, 0.5, 0.5]);
+  h.frame(1000); // walk(A→B) 開始
+  h.frame(1700); // jump(A→B) 開始
+  h.frame(2900); // 着地して wait
+  h.frame(3600); // 第2回行動抽選 → walk(B→A) 開始
+  assert.equal(h.cat.dataset.phase, 'walk');
+  return h;
+}
+function toLeftJump() {
+  const h = toLeftWalk();
+  h.frame(4300); // walk(700ms)終了 → jump(B→A) 開始(1200ms)
+  assert.equal(h.cat.dataset.phase, 'jump');
+  return h;
+}
+
+test('向き(#314): 右移動の walk 開始フレームで scaleX(-1)', () => {
+  // 行動抽選フレーム(frame 1000)の draw は target 設定より前に走るため、
+  // walk として描かれる最初のフレームは次の frame(1001)。
+  const h = toRightWalk();
+  h.frame(1001);
+  assert.equal(h.cat.dataset.phase, 'walk');
+  assert.equal(scaleXOf(h), '-1', '右へ歩き出す最初の描画フレームから右向き');
+});
+
+test('向き(#314): 右移動の walk 中盤フレームでも scaleX(-1) が維持される', () => {
+  const h = toRightWalk();
+  h.frame(1350); // walk 経過 350ms(t=0.5)
+  assert.equal(h.cat.dataset.phase, 'walk');
+  assert.equal(scaleXOf(h), '-1');
+});
+
+test('向き(#314): 右移動 jump の crouch 局面(助走)で scaleX(-1)', () => {
+  const h = toRightJump();
+  h.frame(1800); // t=0.083 < 0.14: 助走の屈み
+  assert.equal(h.cat.dataset.pose, 'crouch');
+  assert.equal(scaleXOf(h), '-1');
+});
+
+test('向き(#314): 右移動 jump の空中局面(air, u=0.5)で scaleX(-1)', () => {
+  const h = toRightJump();
+  h.frame(2384); // u=0.5(既存の弧テストと同じ中盤フレーム)
+  assert.equal(h.cat.dataset.pose, 'air');
+  assert.equal(scaleXOf(h), '-1');
+});
+
+test('向き(#314): 右移動 jump の下降局面(fall)で scaleX(-1)', () => {
+  const h = toRightJump();
+  h.frame(2694); // u=0.8: 下降
+  assert.equal(h.cat.dataset.pose, 'fall');
+  assert.equal(scaleXOf(h), '-1');
+});
+
+test('向き(#314): 左移動の walk 開始フレームで scaleX(1)', () => {
+  // 右移動ケースと同様、walk として描かれる最初のフレームは抽選の次の frame(3601)。
+  const h = toLeftWalk();
+  h.frame(3601);
+  assert.equal(h.cat.dataset.phase, 'walk');
+  assert.equal(scaleXOf(h), '1', '左へ歩き出す最初の描画フレームから左向き(素の向き)');
+});
+
+test('向き(#314): 左移動の walk 中盤フレームでも scaleX(1) が維持される', () => {
+  const h = toLeftWalk();
+  h.frame(3950); // walk 経過 350ms(t=0.5)
+  assert.equal(h.cat.dataset.phase, 'walk');
+  assert.equal(scaleXOf(h), '1');
+});
+
+test('向き(#314): 左移動 jump の crouch 局面(助走)で scaleX(1)', () => {
+  const h = toLeftJump();
+  h.frame(4400); // t=0.083 < 0.14: 助走の屈み
+  assert.equal(h.cat.dataset.pose, 'crouch');
+  assert.equal(scaleXOf(h), '1');
+});
+
+test('向き(#314): 左移動 jump の空中局面(air, u=0.5)で scaleX(1)', () => {
+  const h = toLeftJump();
+  h.frame(4984); // 経過 684ms → u=0.5
+  assert.equal(h.cat.dataset.pose, 'air');
+  assert.equal(scaleXOf(h), '1');
+});
+
+test('向き(#314): 左移動 jump の下降局面(fall)で scaleX(1)', () => {
+  const h = toLeftJump();
+  h.frame(5294); // 経過 994ms → u=0.8: 下降
+  assert.equal(h.cat.dataset.pose, 'fall');
+  assert.equal(scaleXOf(h), '1');
+});
+
+test('向き(#314): 右移動 jump で x が target.x 直前(約199.5)のフレームでも scaleX(-1)', () => {
+  const h = toRightJump();
+  h.frame(2890); // 経過 1190ms → u≈0.99、x≈199.48(target.x=200 の直前)
+  assert.equal(h.cat.dataset.phase, 'jump');
+  const tx = Number(h.cat.style.transform.match(/translate\((-?\d+)px,/)[1]);
+  assert.equal(tx, 189, 'translate X から x≈199.5(target.x 直前)であることを確認');
+  assert.equal(scaleXOf(h), '-1', 'target.x の直前でも右向きのまま');
+});
+
+test('向き(#314): 右移動 jump の着地フレーム(t=1)で scaleX(-1)', () => {
+  const h = toRightJump();
+  h.frame(2900); // t=1: このフレームの draw は着地処理(from/target 入替)より前に走る
+  assert.equal(scaleXOf(h), '-1', '着地フレームでも右向き');
+});
+
+test('向き(#314): 左移動 jump の着地フレーム(t=1)で scaleX(1)(from.x 基準の固定)', () => {
+  // 着地フレームでは x=target.x ちょうどになるため、「その瞬間の x との比較」では
+  // 左移動の着地だけ scaleX(-1) に化ける。出発点 from.x 基準であることをここで固定する。
+  const h = toLeftJump();
+  h.frame(5500); // t=1: 着地フレーム
+  assert.equal(scaleXOf(h), '1', '着地フレームでも左向きのまま');
+});
+
+test('向き(#314): appear 中(target なし)は scaleX(1) で従来どおり', () => {
+  const h = loadCat({ randoms: [...PREFIX] });
+  h.frame(0);
+  assert.equal(h.cat.dataset.phase, 'appear');
+  assert.equal(scaleXOf(h), '1');
+});
+
+test('向き(#314): 右移動の着地後の wait で、着地 crouch の窓内(150ms未満)は scaleX(-1)(着地時の向き保持)', () => {
+  const h = toRightJump();
+  h.frame(2900); // 着地 → wait(target は null に戻り、landedFlip=-1 が記録される)
+  h.frame(2950); // 着地後 50ms: crouch の窓内
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, 'crouch', '着地 crouch の窓内であることを確認');
+  assert.equal(scaleXOf(h), '-1', '窓内は着地時の向き(右向き)が保持される');
+});
+
+test('向き(#314): 右移動の着地後の wait で、着地 crouch の窓を過ぎたら scaleX(1) に戻る', () => {
+  const h = toRightJump();
+  h.frame(2900); // 着地 → wait
+  h.frame(3050); // 着地後 150ms ちょうど: 窓を過ぎる(< 150 で判定)
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, '', '着地 crouch が解除されていることを確認');
+  assert.equal(scaleXOf(h), '1', '窓を過ぎたら静止時の従来どおり scaleX(1)');
+});
+
+test('向き(#314): 左移動の着地後の wait では、着地 crouch の窓内でも scaleX(1)', () => {
+  const h = toLeftJump();
+  h.frame(5500); // 着地 → wait(target は null に戻り、landedFlip=1 が記録される)
+  h.frame(5550); // 着地後 50ms: crouch の窓内
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, 'crouch', '着地 crouch の窓内であることを確認');
+  assert.equal(scaleXOf(h), '1', '左移動の landedFlip=1 のため窓内でも左向きのまま');
+});
+
+test('向き(#314): 右移動の着地 crouch 窓内(着地後50ms)に reset 割り込みが入っても、retire 中は scaleX(-1) が保持される', () => {
+  const h = toRightJump();
+  h.frame(2900); // 着地 → wait(landedFlip=-1 が記録される)
+  h.frame(2950); // 着地後 50ms: crouch の窓内
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, 'crouch', '割り込みが着地 crouch の窓内であることを確認');
+  assert.equal(scaleXOf(h), '-1');
+  h.setNow(2950); // scroll 発火時点のフレーム時刻に performance.now() を合わせる
+  h.fireWindow('scroll'); // reset 割り込み → retire(started=2950、landedAt=2900 との差は 50ms < 150ms)
+  assert.equal(h.cat.dataset.phase, 'retire');
+  h.frame(3016); // retire 経過 66ms
+  assert.equal(h.cat.dataset.phase, 'retire');
+  assert.equal(scaleXOf(h), '-1', '着地 crouch 窓の最中に割り込まれた retire でも着地時の向き(右向き)が保持される');
+});
+
+test('向き(#314): 右移動の着地後の wait で、着地後 149ms のフレーム自体の flip が scaleX(-1)(窓境界の直接固定)', () => {
+  const h = toRightJump();
+  h.frame(2900); // 着地 → wait
+  h.frame(3049); // 着地後 149ms: 窓(< 150)の内側の最終フレーム
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, 'crouch', '着地後 149ms でもまだ crouch の窓内であることを確認');
+  assert.equal(scaleXOf(h), '-1', '窓境界の内側では flip 自体が右向きのまま(150ms で scaleX(1) に戻る既存ケースと対)');
+});
+
+test('向き(#314): 連続移動では landedFlip が2回目の着地で上書きされる(右移動で -1 → 左移動の着地 crouch 窓内では scaleX(1))', () => {
+  // 左移動単独では landedFlip の期待値 1 がデフォルトと同値で機構を区別できないため、
+  // 先に右移動で landedFlip=-1 を記録させ、続く左移動の着地で上書きされたことを窓内の flip で固定する。
+  const h = toFirstDecision([0.9, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.9, 0.5, 0.5, 0.5, 0.5]);
+  h.frame(1000); // walk(A→B) 開始
+  h.frame(1700); // jump(A→B) 開始
+  h.frame(2900); // 1回目の着地 → wait(landedFlip=-1)
+  h.frame(2950); // 着地後 50ms: crouch の窓内
+  assert.equal(h.cat.dataset.pose, 'crouch');
+  assert.equal(scaleXOf(h), '-1', '1回目の着地では landedFlip=-1 が記録されている');
+  h.frame(3600); // 第2回行動抽選 → walk(B→A) 開始
+  assert.equal(h.cat.dataset.phase, 'walk');
+  h.frame(4300); // jump(B→A) 開始
+  assert.equal(h.cat.dataset.phase, 'jump');
+  h.frame(5500); // 2回目の着地 → wait(landedFlip が 1 に上書きされるはず)
+  h.frame(5550); // 着地後 50ms: crouch の窓内
+  assert.equal(h.cat.dataset.phase, 'wait');
+  assert.equal(h.cat.dataset.pose, 'crouch', '2回目の着地 crouch の窓内であることを確認');
+  assert.equal(scaleXOf(h), '1', 'landedFlip が2回目の着地で上書きされ、窓内でも左向きになる(上書きされなければ -1 のままになる)');
+});
+
+test('向き(#314): 右移動 jump 中盤の translate は従来計算どおり(反転変更の副作用なし)', () => {
+  const h = toRightJump();
+  h.frame(2384); // u=0.5: x=173.25、y=95(弧 35px) → translate(163px, 74px)
+  const translate = h.cat.style.transform.match(/translate\(-?\d+px, -?\d+px\)/)[0];
+  assert.equal(translate, 'translate(163px, 74px)', '反転は scaleX のみで位置計算は不変');
+});
+
+test('向き(#314): 右移動 jump 中に reset 割り込みが入っても retire 中は scaleX(-1) が保たれる', () => {
+  const h = toRightJump();
+  h.frame(2384); // air(u=0.5)、右向きに飛行中
+  assert.equal(scaleXOf(h), '-1');
+  h.setNow(2384);
+  h.fireWindow('scroll'); // reset 割り込み → retire(from/target は retire 完了まで保持される)
+  assert.equal(h.cat.dataset.phase, 'retire');
+  h.frame(2450); // retire 経過 66ms
+  assert.equal(h.cat.dataset.phase, 'retire');
+  assert.equal(scaleXOf(h), '-1', '割り込み時点の移動方向(右向き)が retire 中も保たれる');
+});
+
+test('向き(#314): 左移動 jump 中に reset 割り込みが入っても retire 中は scaleX(1) が保たれる', () => {
+  const h = toLeftJump();
+  h.frame(4984); // air(u=0.5)、左向きに飛行中
+  assert.equal(h.cat.dataset.pose, 'air');
+  assert.equal(scaleXOf(h), '1');
+  h.setNow(4984);
+  h.fireWindow('scroll'); // reset 割り込み → retire(from/target は retire 完了まで保持される)
+  assert.equal(h.cat.dataset.phase, 'retire');
+  h.frame(5050); // retire 経過 66ms
+  assert.equal(h.cat.dataset.phase, 'retire');
+  assert.equal(scaleXOf(h), '1', '割り込み時点の移動方向(左向き)が retire 中も保たれる');
+});
+
 test('jump ポーズの境界(u=0.55): 境界時刻を跨ぐ 1ms で air から fall になる', () => {
   // u=0.55 になる時刻は jump 開始+0.613*1200=2435.6ms。整数 ms のフレームでは 2435(air)→2436(fall)で跨ぐ。
   // 注: (0.613-0.14)/0.86 は二進浮動小数点で 0.5499999999999999 になり、u=0.55 ちょうどの値は
