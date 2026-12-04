@@ -508,9 +508,13 @@ test('surfSvg(#315): クレスト中心がボード中心の下を通過する�
   const crest = (cap[0] + cap[cap.length - 1]) / 2;
   assert.equal(crest, 50, 'クレスト中心は 50');
   const rig = surfSvg.slice(surfSvg.indexOf('<g class="f-surf-rig">'));
-  const boardD = rig.match(/<path fill="#e8b44a" d="([^"]+)"\/>/)?.[1];
-  assert.ok(boardD, 'rig 内にボード path(#e8b44a)がある');
-  const bxs = [...surfCells(boardD)].map(c => Number(c.split(',')[0]));
+  // ボードは #320 でデッキ(#2bb673)+レール(#0d7a4a)の 2 path に分かれた。中心は 2 path の合算で見る
+  // (デッキ単独でも中心が偶然 20 になるため、2 path の存在は個別に固定する)
+  const deckD = rig.match(/<path fill="#2bb673" d="([^"]+)"\/>/)?.[1];
+  const railD = rig.match(/<path fill="#0d7a4a" d="([^"]+)"\/>/)?.[1];
+  assert.ok(deckD, 'rig 内にデッキ path(#2bb673)がある');
+  assert.ok(railD, 'rig 内にレール path(#0d7a4a)がある');
+  const bxs = [...surfCells(deckD), ...surfCells(railD)].map(c => Number(c.split(',')[0]));
   assert.equal(Math.min(...bxs), 3, 'ボード左端は x=3');
   assert.equal(Math.max(...bxs), 37, 'ボード右端は x=37');
   const boardCx = (Math.min(...bxs) + Math.max(...bxs)) / 2;
@@ -695,7 +699,7 @@ test('feed.css(#315): surf 系の animation はすべて prefers-reduced-motion:
   const close = (() => { let d = 0; for (let i = open; i < css.length; i++) { if (css[i] === '{') d++; else if (css[i] === '}' && --d === 0) return i; } return -1; })();
   assert.ok(media >= 0 && rigAt > open && rigAt < close, '.f-surf-rig は @media の中');
   assert.match(css.slice(media, open), /prefers-reduced-motion:\s*no-preference/);
-  for (const sel of ['#feed .f-surf-rig {', '#feed .f-surf-wave {', '#feed .f-surf-splash {', '#feed .f-surf-rig.is-hop {', '#feed .f-surf-num.is-hop {']) {
+  for (const sel of ['#feed .f-surf-rig {', '#feed .f-surf-wave {', '#feed .f-surf-splash {', '#feed .f-surf-rig.is-hop {', '#feed .f-surf-num.is-hop {', '#feed .f-surf-tail {']) {
     const at = css.indexOf(sel);
     assert.ok(at > open && at < close, `${sel} は no-preference ブロック内にある`);
     assert.match(css.slice(at, css.indexOf('}', at)), /animation\s*:/, `${sel} に animation 指定がある`);
@@ -722,4 +726,120 @@ test('surf(#315): 猫・波は左右反転していない(surfSvg 全体と feed
   assert.ok(!/scaleX\(-1\)|scale\(-1|rotateY|flip/.test(surfSvg), 'surfSvg に反転指定なし');
   const surfCss = css.split('\n').filter(l => /f-surf/.test(l)).join('\n');
   assert.ok(!/scaleX\(-1\)|scale\(-1|rotateY|flip/.test(surfCss), 'feed.css の surf 系ルールに反転指定なし');
+});
+
+// ---- #320: bob の傾き持続・板の緑2色・ピークで反応するしっぽ ----
+// tail 専用パーサ: surfBobFrames() の切り出し区間(f-surf-bob〜f-surf-flow)には f-surf-tail も含まれるが、
+// bob 側の正規表現は translateY+rotate の併記フレームしか拾わないため既存テストには影響しない。
+// ここでは tail だけを切り出す(@keyframes f-surf-tail から次の @keyframes まで)
+const surfTailFrames = () => {
+  const start = css.indexOf('@keyframes f-surf-tail');
+  assert.ok(start >= 0, '@keyframes f-surf-tail がある');
+  const rest = css.slice(start);
+  const block = rest.slice(0, rest.indexOf('@keyframes', 1));
+  const frames = [];
+  for (const m of block.matchAll(/((?:[\d.]+%\s*,\s*)*[\d.]+%)\s*\{ transform: rotate\((-?[\d.]+)(?:deg)?\); \}/g)) {
+    for (const p of m[1].split(',').map(s => Number(s.trim().replace('%', '')))) frames.push({ at: p, rot: Number(m[2]) });
+  }
+  return frames.sort((a, b) => a.at - b.at);
+};
+
+test('feed.css(#320): bob は 12% フレームを持ち、登り区間(0<at<50)は rotate <= -2 に滞留せず傾き続ける', () => {
+  const frames = surfBobFrames();
+  assert.deepEqual(frames.map(f => f.at), [0, 12, 25, 37, 50, 62, 75, 88, 100], 'フレーム位相集合は {0,12,25,37,50,62,75,88,100}(12% は新規)');
+  const at = p => frames.find(f => f.at === p);
+  assert.equal(at(12).rot, -2, '12% は rotate(-2deg)');
+  assert.equal(at(12).ty, -1, '12% は translateY(-1px)');
+  assert.equal(at(25).rot, -3, '25% は rotate(-3deg)');
+  assert.equal(at(25).ty, -1.5, '25% は translateY(-1.5px)');
+  assert.equal(at(37).rot, -4, '37% は rotate(-4deg)');
+  assert.equal(at(37).ty, -2.5, '37% は translateY(-2.5px)');
+  // 滞留削減の目的そのもの: 登り区間の全フレームが -2deg 以下まで傾いている(水平付近で止まらない)
+  for (const f of frames.filter(f => f.at > 0 && f.at < 50)) assert.ok(f.rot <= -2, `${f.at}% の rotate ${f.rot} は -2 以下`);
+  assert.equal(at(62).ty, -2, '背面通過 62% の translateY は -2px');
+});
+
+test('surfSvg(#320): ボードは緑2色(デッキ #2bb673 が y=21・レール #0d7a4a が y=22)で、旧色 #e8b44a は残らない', () => {
+  const rig = surfSvg.slice(surfSvg.indexOf('<g class="f-surf-rig">'));
+  const deckDs = [...rig.matchAll(/<path fill="#2bb673" d="([^"]+)"\/>/g)];
+  const railDs = [...rig.matchAll(/<path fill="#0d7a4a" d="([^"]+)"\/>/g)];
+  assert.equal(deckDs.length, 1, 'rig 内にデッキ path(#2bb673)がちょうど1つ');
+  assert.equal(railDs.length, 1, 'rig 内にレール path(#0d7a4a)がちょうど1つ');
+  assert.ok(!surfSvg.includes('#e8b44a'), '旧ボード色 #e8b44a は surfSvg 内に現れない');
+  const deck = surfCells(deckDs[0][1]), rail = surfCells(railDs[0][1]);
+  const xsOf = cells => [...cells].map(c => Number(c.split(',')[0]));
+  const ysOf = cells => [...new Set([...cells].map(c => Number(c.split(',')[1])))];
+  assert.deepEqual(ysOf(deck), [21], 'デッキは y=21 のみ');
+  assert.equal(Math.min(...xsOf(deck)), 4, 'デッキ左端は x=4');
+  assert.equal(Math.max(...xsOf(deck)), 36, 'デッキ右端は x=36');
+  assert.equal(deck.size, 33, 'デッキは 33 セル');
+  assert.deepEqual(ysOf(rail), [22], 'レールは y=22 のみ');
+  assert.equal(Math.min(...xsOf(rail)), 3, 'レール左端は x=3');
+  assert.equal(Math.max(...xsOf(rail)), 37, 'レール右端は x=37');
+  assert.equal(rail.size, 35, 'レールは 35 セル');
+  const board = new Set([...deck, ...rail]);
+  assert.equal(board.size, 68, '合算は 68 セル');
+  assert.equal(Math.min(...xsOf(board)), 3, '合算の左端は x=3');
+  assert.equal(Math.max(...xsOf(board)), 37, '合算の右端は x=37');
+  assert.equal((Math.min(...xsOf(board)) + Math.max(...xsOf(board))) / 2, 20, '合算の中心は x=20');
+});
+
+test('surfSvg(#320): しっぽは .f-surf-tail に分離された 8 セルで、本体 #333a42(23 セル)と重ならない', () => {
+  assert.equal((surfSvg.match(/class="f-surf-tail"/g) || []).length, 1, 'class="f-surf-tail" の出現は1回だけ');
+  const rig = surfSvg.slice(surfSvg.indexOf('<g class="f-surf-rig">'));
+  const tail = rig.match(/<g class="f-surf-tail">([\s\S]*?)<\/g>/)?.[1];
+  assert.ok(tail, '.f-surf-tail は rig の内側にある');
+  const tailCells = new Set();
+  for (const m of tail.matchAll(/<path fill="[^"]+" d="([^"]+)"\/>/g)) for (const c of surfCells(m[1])) tailCells.add(c);
+  const expected = ['25,10', '26,9', '26,10', '27,8', '27,9', '28,5', '28,6', '28,7'];
+  assert.deepEqual([...tailCells].sort(), [...expected].sort(), 'しっぽはちょうどこの 8 セル');
+  // 本体側 #333a42 は tail グループを取り除いた残りから集める
+  const withoutTail = surfSvg.replace(/<g class="f-surf-tail">[\s\S]*?<\/g>/, '');
+  const bodyCells = new Set(), allCells = new Set();
+  for (const m of withoutTail.matchAll(/<path fill="#333a42" d="([^"]+)"\/>/g)) for (const c of surfCells(m[1])) bodyCells.add(c);
+  for (const m of surfSvg.matchAll(/<path fill="#333a42" d="([^"]+)"\/>/g)) for (const c of surfCells(m[1])) allCells.add(c);
+  assert.equal(allCells.size, 31, 'surfSvg 内の #333a42 は合算 31 セル');
+  assert.equal(bodyCells.size, 23, '本体側 #333a42 は 23 セル');
+  assert.deepEqual([...tailCells].filter(c => bodyCells.has(c)), [], 'tail と本体の交わりは空');
+});
+
+test('feed.css(#320): f-surf-tail は 40% まで静止し、bob のピーク(50%)で -8deg まで跳ねて減衰しながら戻る', () => {
+  const frames = surfTailFrames();
+  const at = p => frames.find(f => f.at === p);
+  for (const p of [0, 40, 50, 60, 72, 84, 100]) assert.ok(at(p), `${p}% フレームがある`);
+  assert.equal(at(0).rot, 0, '0% は rotate(0)');
+  assert.equal(at(40).rot, 0, '40% は rotate(0)');
+  assert.equal(at(50).rot, -8, '50% は rotate(-8deg)');
+  assert.equal(at(60).rot, 6, '60% は rotate(+6deg)');
+  assert.equal(at(72).rot, -3, '72% は rotate(-3deg)');
+  assert.equal(at(84).rot, 0, '84% は rotate(0)');
+  assert.equal(at(100).rot, 0, '100% は rotate(0)');
+  // 構造: 最小値は 50% の一回だけ、直後の非ゼロは正、振幅は |-8|>|+6|>|-3| の減衰、40% 以前は全て 0
+  const min = frames.reduce((a, b) => (b.rot < a.rot ? b : a));
+  assert.equal(min.at, 50, '最小 rot の位相は 50%');
+  assert.equal(min.rot, -8, '最小 rot は -8');
+  const after = frames.filter(f => f.at > min.at && f.rot !== 0);
+  assert.ok(after.length > 0 && after[0].rot > 0, 'ピーク直後の非ゼロフレームは正');
+  const amps = frames.filter(f => f.rot !== 0).map(f => Math.abs(f.rot));
+  assert.deepEqual(amps, [8, 6, 3], '非ゼロ振幅は 8→6→3');
+  for (let i = 1; i < amps.length; i++) assert.ok(amps[i] < amps[i - 1], '振幅は単調に減衰する');
+  for (const f of frames.filter(f => f.at <= 40)) assert.equal(f.rot, 0, `${f.at}% は 40% 以前なので 0`);
+});
+
+test('feed.css(#320): .f-surf-tail は付け根(左下)を軸に、bob と同じ 3.3s ease-in-out infinite で同期する', () => {
+  const tailMin = surfTailFrames().reduce((a, b) => (b.rot < a.rot ? b : a));
+  const bobPeak = surfBobFrames().reduce((a, b) => (b.rot < a.rot ? b : a));
+  assert.equal(tailMin.at, bobPeak.at, 'tail の最小 rot 位相 = bob のピーク位相');
+  assert.equal(tailMin.at, 50, '同期位相は 50%');
+  const rule = css.match(/#feed \.f-surf-tail \{([^}]*)\}/)?.[1];
+  assert.ok(rule, '.f-surf-tail ルールがある');
+  assert.match(rule, /animation: f-surf-tail 3\.3s ease-in-out infinite/, 'tail の animation は 3.3s ease-in-out infinite(bob と同じ周期・イージング)');
+  assert.match(css, /#feed \.f-surf-rig \{[^}]*animation: f-surf-bob 3\.3s ease-in-out infinite/, 'bob 側も 3.3s ease-in-out infinite');
+  assert.match(rule, /transform-box: fill-box/, 'transform-box: fill-box で自要素を軸の基準にする');
+  assert.match(rule, /transform-origin: left bottom/, 'transform-origin は付け根の left bottom');
+});
+
+test('feed.js(#320): f-surf-tail は surfSvg の1箇所だけに現れる(JS ロジック側に tail 操作はない)', () => {
+  assert.equal((appJs.match(/f-surf-tail/g) || []).length, 1, 'feed.js 内の f-surf-tail は1回だけ');
+  assert.ok(surfSvg.includes('f-surf-tail'), 'その1回は surfSvg の中');
 });
