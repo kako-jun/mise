@@ -83,7 +83,7 @@ const collectAll = (scene) => {
     all('#feed .f-search input').forEach((b) => add({ group: 'feed/search', label: b.getAttribute('aria-label'), strict: true, box: b, minH: 44 }));
     all('#feed .f-nav button').forEach((b) => add({ group: 'feed/nav', label: b.id, strict: true, box: b }));
     all('#feed .f-open').forEach((b) => add({ group: 'feed/open', label: txtOf(b), strict: strictOf(txtOf(b)), box: b }));
-    all('#feed .f-surf').forEach((b) => add({ group: 'feed/seen-label', label: txtOf(b).slice(0, 10), strict: false, box: b }));
+    all('#feed .f-surf').forEach((b) => add({ group: 'feed/surf-label', label: txtOf(b).slice(0, 10), strict: false, box: b }));
     all('#feed .f-place').slice(0, 2).forEach((p) => pair('feed/place', null, p.querySelector('img'), p.querySelector('span') || [...p.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim()), { label: 'place' }));
   }
   if (scene === 'feed-panel') {
@@ -253,7 +253,7 @@ const EXPECT = {
   folder: ['link/feed-entry'],
   request: ['form/select', 'form/input', 'form/button'],
   banner: ['btn/install'],
-  feed: ['feed/directory', 'feed/search', 'feed/nav', 'feed/open', 'feed/seen-label', 'feed/place', 'feed/end-btn'],
+  feed: ['feed/directory', 'feed/search', 'feed/nav', 'feed/open', 'feed/surf-label', 'feed/place', 'feed/end-btn'],
   'feed-panel': ['feed/panel-x', 'feed/panel-btn'],
   about: ['btn/preferences', 'about/logo'],
 };

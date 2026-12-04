@@ -82,7 +82,9 @@ try {
     // 到達自体を固定する(到達できていないのに別カードのバー状態で pass してしまう余地を塞ぐ)
     const reachedEnd = await page.evaluate(() => document.querySelector('.f-card.is-active')?.classList.contains('f-end') === true);
     log('end card reached', reachedEnd); assert.ok(reachedEnd, 'j を total+2 回で終了カードに到達している');
-    const be = await bar(page); log('end card', { ...be, total }); assert.notEqual(be.state, 'off', '終了カードでもバーが出る'); assert.equal(be.inert, false, '終了カードでもバーは押せる');
+    // 終端バーの状態は「off でない」だけでは進行中を固定できないので、到達直後の moving(スクロールの寄せ)を抜けて running になるまでポーリングで待って固定する
+    await page.waitForFunction(() => document.querySelector('.f-progress').dataset.state === 'running', null, { timeout: INTERVAL + 4000 });
+    const be = await bar(page); log('end card', { ...be, total }); assert.equal(be.state, 'running', '終了カードでもバーが進行中(running)である'); assert.equal(be.inert, false, '終了カードでもバーは押せる');
     await page.waitForFunction(() => document.querySelector('.f-card.is-active')?.dataset.index === '0', null, { timeout: INTERVAL + 4000 }); assert.equal(await idx(page), 0, '満了で先頭へ戻る'); await ctx.close(); }
   // 5. 終了カードで一時停止(#318 R7): 終端でバーをタップして止めたら、満了しても先頭へ戻らない
   { const { ctx, page } = await open();

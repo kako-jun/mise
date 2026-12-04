@@ -999,7 +999,7 @@ test('feed.js(#320): f-surf-tail は surfSvg の1箇所だけに現れる(JS ロ
 });
 
 // ---- #318: 終了カードの「見たサイト」ボタン削除と、終端でも自動送りを回して満了で先頭へ戻る配線 ----
-// endCard 本体だけを切り出す(ヘッダのサーフカウンターは .f-seen を別用途で使うので、対象は endCard の生成部に限る)
+// endCard 本体だけを切り出す(「終了カードは作らない」ことを他の生成部と切り分けて固定するため、対象は endCard の生成部に限る。.f-seen は現在どこからも生成されない)
 const endCardBody = appJs.slice(appJs.indexOf('function endCard(n)'), appJs.indexOf('function emptyCard()'));
 // frame(自動送りの配線)だけを切り出す
 const frameBody = appJs.slice(appJs.indexOf('const frame = now => {'), appJs.indexOf('autoFrame = now =>'));
