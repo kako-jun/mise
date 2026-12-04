@@ -105,7 +105,7 @@ test('0030: 検索の回帰 — 日本語名・英語名で見つかる。名前
   assert.deepEqual(await ids(b, ''), await ids(a, ''));
 });
 
-test('0030: refresh-search-text は name_ja / name_en を NFKC + 小文字化で含める（暫定値との差分で更新対象になる）', () => {
+test('0030: refresh-search-text は name_ja / name_en を NFKC + 小文字化 + ひらがな→カタカナ寄せで含める（暫定値との差分で更新対象になる）', () => {
   const db = mkDb(); seed(db);
   db.exec("UPDATE sites SET description_ja='リンゴ紹介'"); // 紹介文のかなを畳み込み不変（カタカナのみ・「の」も含めない）にし、暫定値との差分を s1 の全角名だけにする（#230）
   db.prepare('UPDATE sites SET name_ja=?, name_en=? WHERE id=?').run('ＡＢＣ名', 'Ｔheo', 's1');

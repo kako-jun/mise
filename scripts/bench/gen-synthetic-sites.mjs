@@ -47,7 +47,7 @@ for (let i = 0; i < target - have; i++) {
   const nc = 1 + Math.floor(rnd() * 3); for (let k = 0; k < nc; k++) insC.run(id, cats[zCat()]);
 }
 db.exec('COMMIT');
-// タグのトリガが search_text を ASCII 小文字版で上書きしているので、合成行は NFKC 版に戻す（refresh-search-text.mjs と同じ結果）
+// タグのトリガが search_text を ASCII 小文字版で上書きしているので、合成行は NFKC + 小文字化 + ひらがな→カタカナ寄せの形に戻す（refresh-search-text.mjs と同じ結果）
 const rows = db.prepare(`SELECT id,name,description_ja,description_en,url FROM sites WHERE id LIKE 'syn-%'`).all();
 const tagsBy = new Map(); for (const t of db.prepare(`SELECT site_id,label_ja,label_en FROM site_tags WHERE site_id LIKE 'syn-%' ORDER BY site_id,label_ja`).all()) { if (!tagsBy.has(t.site_id)) tagsBy.set(t.site_id, []); tagsBy.get(t.site_id).push(t); }
 const up = db.prepare('UPDATE sites SET search_text=? WHERE id=?');
