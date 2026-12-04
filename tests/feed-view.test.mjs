@@ -1382,6 +1382,7 @@ test('index.html(#323+#330+#334 マージ+#331+#332+タグ行間修正): フッ�
 // ---- タグ行間修正: タグの行間(グループ内) < カテゴリ↔タグの距離(グループ間)(近接の原則の逆転防止) ----
 // 守るべき不変条件は値そのものではなく「関係」: .f-tags の row-gap < .f-body の gap + .f-tags の margin-top。
 // 前提の検証はモジュールスコープに置かない(scrim 系と同じく、ルールが消えたときに名前付きテストの失敗として出すため)。
+// パースは feed.css 内で最初に現れる `#feed .f-tags {...}` ルールを掴むことに依存する。本体ルールより前に同セレクタの上書きが追加されると誤ったルールを掴みうるが、その場合も前提アサート/関係ガードが fail する側に倒れる。
 const tagsRule = css.match(/#feed \.f-tags \{([^}]*)\}/)?.[1];
 const bodyRuleForTags = css.match(/#feed \.f-body \{([^}]*)\}/)?.[1];
 const tagsRowGapPx = () => tagsRule?.match(/gap:\s*([\d.]+)px\s+[\d.]+px/)?.[1];
