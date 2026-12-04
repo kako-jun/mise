@@ -292,8 +292,8 @@ test('縦フィードの位置表示は押せない・読み上げ控えめ・�
 test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照する(キャッシュ版の上げ忘れ防止は変更時に手で上げる)', () => {
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
-  assert.ok(html.includes('/feed.css?v=27'), 'feed.css は ?v=27(#330 と #334 が共に ?v=26 を名乗ったため、合体内容に対して最大値+1)');
-  assert.ok(html.includes('/feed.js?v=34'), 'feed.js は ?v=34(#331 の削除とレビュー指摘の未使用変数除去で内容が変わったため)');
+  assert.ok(html.includes('/feed.css?v=29'), 'feed.css は ?v=29(#332 でスコア数字の固定幅予約(width: 6em)を入れ、レビュー対応で 7 桁以上の注記を足したため)');
+  assert.ok(html.includes('/feed.js?v=36'), 'feed.js は ?v=36(#332 で loadSeen の前倒しと updateSeenBadge の起点変更をし、レビュー対応で機構説明のコメントを訂正したため)');
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js は ?v=12(#318 の版上げ。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -968,20 +968,24 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#330+#334 マージ): feed.css の参照は ?v=27 ちょうどで、?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=27'), 'feed.css?v=27 を参照する(#330 と #334 が共に ?v=26 を名乗ったため、合体内容に対して最大値+1 の 27)');
+test('index.html(#330+#334 マージ+#332): feed.css の参照は ?v=29 ちょうどで、?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=29'), 'feed.css?v=29 を参照する(#332 のレビュー対応で 7 桁以上の注記を足したための版上げ)');
+  assert.ok(!html.includes('feed.css?v=28'), '#332 初版の ?v=28 が残っていない');
+  assert.ok(!html.includes('feed.css?v=27'), '#330+#334 マージ時点の ?v=27 が残っていない');
   assert.ok(!html.includes('feed.css?v=26'), '#330・#334 がそれぞれ付けた ?v=26 が残っていない');
   assert.ok(!html.includes('feed.css?v=25'), 'main 合体版(#318+#323)の ?v=25 が残っていない');
   assert.ok(!html.includes('feed.css?v=24'), '#318・#323・#319 側がそれぞれ付けた ?v=24 が残っていない');
   assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない');
   assert.ok(!html.includes('feed.css?v=22'), 'main と #319 が別々に付けた ?v=22 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '27', '版数は 27(#330 と #334 が共に ?v=26 を名乗ったため合体内容に対して最大値+1)');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '29', '版数は 29(#332 のレビュー対応で 7 桁以上の注記を足したための版上げ)');
 });
 
-test('index.html(#318+#323 マージ+本変更): feed-lib.js は ?v=12(#318 の版上げ。本変更では lib の内容は変わらないため据え置き)、feed.js は ?v=34(#331 の削除とレビュー指摘の未使用変数除去で内容が変わったため再版上げ)', () => {
-  assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js?v=12 は #318 の版上げ(本変更では lib に手を入れていないため上げない)');
-  assert.ok(html.includes('/feed.js?v=34'), 'feed.js?v=34 は #331 の削除とレビュー指摘の未使用変数除去で内容が変わったための再版上げ');
+test('index.html(#318+#323 マージ+本変更+#332): feed-lib.js は ?v=12(#318 の版上げ。#332 でも lib は無変更のため据え置き)、feed.js は ?v=36(#332 で loadSeen の前倒しと updateSeenBadge の起点変更をし、レビュー対応で機構説明のコメントを訂正したため再版上げ)', () => {
+  assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js?v=12 は #318 の版上げ(#332 でも lib は無変更のため据え置き)');
+  assert.ok(html.includes('/feed.js?v=36'), 'feed.js?v=36 は #332 のレビュー対応で機構説明のコメントを訂正したための再版上げ');
+  assert.ok(!html.includes('/feed.js?v=35'), '#332 初版の ?v=35 が残っていない');
+  assert.ok(!html.includes('/feed.js?v=34'), '#331 時点の ?v=34 が残っていない');
   assert.ok(!html.includes('/feed.js?v=33'), '#331 の削除時点の ?v=33 が残っていない');
   assert.ok(!html.includes('/feed.js?v=32'), '#334 時点の ?v=32 が残っていない');
   assert.ok(!html.includes('/feed.js?v=31'), 'main 合体版の ?v=31 が残っていない');
@@ -1368,10 +1372,10 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+#331): フックのキャッシュ版数は feed.js?v=34 / feed.css?v=27 に上がっている(TC-29。feed.js は #331 の削除とレビュー指摘の未使用変数除去で ?v=34、feed.css は #330 と #334 が共に ?v=26 を名乗ったため合体内容に対して最大値+1 の 27)', () => {
+test('index.html(#323+#330+#334 マージ+#331+#332): フックのキャッシュ版数は feed.js?v=36 / feed.css?v=29 に上がっている(TC-29。feed.js は #332 の loadSeen 前倒しと updateSeenBadge の起点変更で ?v=35、レビュー対応のコメント訂正で ?v=36、feed.css は #332 のスコア数字の固定幅予約で ?v=28、レビュー対応の注記追加で ?v=29)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=34'), 'feed.js は v=34');
-  assert.ok(hook.includes('/feed.css?v=27'), 'feed.css は v=27');
+  assert.ok(hook.includes('/feed.js?v=36'), 'feed.js は v=36');
+  assert.ok(hook.includes('/feed.css?v=29'), 'feed.css は v=29');
 });
 
 // ---- #331: 節目の子猫コードの削除(再混入防止と、節目まわりの残置フローの無傷の固定) ----
@@ -1412,4 +1416,66 @@ test('feed.js(#331): renderPanel は nextMilestone(n) を使い、untilNext / to
   assert.match(renderPanel, /note\.textContent = m \?/, '節目文言は m の有無で分岐する');
   assert.ok(renderPanel.includes("t('untilNext')"), '次の節目がある分岐は untilNext を出す');
   assert.ok(renderPanel.includes("t('topMilestone')"), 'すべての節目に到達した分岐は topMilestone を出す');
+});
+
+// ---- #332: ヘッダーのスコア数字によるずれ防止(loadSeen の前倒し・updateSeenBadge の bar 起点・数字の固定幅予約) ----
+
+test('feed.js(#332): start は loadSeen(); を root.append(bar…) と renderBar(); より前に呼び、呼び出しは全体で1回だけ', () => {
+  const start = appJs.slice(appJs.indexOf('function start()'));
+  const loadSeenAt = start.indexOf('loadSeen();');
+  assert.ok(loadSeenAt >= 0, 'start 本体に loadSeen(); の呼び出しがある');
+  assert.ok(loadSeenAt < start.indexOf('root.append(bar'), 'loadSeen(); は root.append(bar…) より前にある(バー構築前に累計を読む)');
+  assert.ok(loadSeenAt < start.indexOf('renderBar();'), 'loadSeen(); は renderBar(); より前にある(renderBar 内の updateSeenBadge が初回から実値を出す)');
+  // 呼び出し回数は「行頭のインデント付きの実呼び出し」だけを数える。素の /loadSeen\(\);/ だと、将来コメント内に
+  // 同じ文字列が書かれたときに誤って fail するため、行頭(インデントの直後)に限定する。これで行コメント
+  // (行頭が // の行と、コード同行の末尾コメント)内の文字列は数えない。ただし /* */ ブロックコメント内側の
+  // インデント付き行までは防げず数えうるが、その場合は実呼び出しが増えた側に倒れる誤 fail(安全側)になるだけである
+  const countCalls = src => (src.match(/^\s+loadSeen\(\);/gm) || []).length;
+  assert.equal(countCalls(appJs), 1, 'loadSeen(); の実呼び出しは feed.js 全体でちょうど1回だけ');
+  assert.equal(countCalls(appJs + '\n  // 例: loadSeen(); とコメントに書いても数えない\n'), 1, '行コメント内の loadSeen(); は実呼び出しとして数えない');
+});
+
+test('feed.js(#332): updateSeenBadge は bar を起点に .f-surf を引き、単一引数の document 起点では引かない', () => {
+  const badgeStart = appJs.indexOf('function updateSeenBadge');
+  const badgeEnd = appJs.indexOf('function monthKey');
+  assert.ok(badgeStart >= 0 && badgeEnd > badgeStart, 'updateSeenBadge の抽出境界(function updateSeenBadge 〜 function monthKey)が有効');
+  const badge = appJs.slice(badgeStart, badgeEnd);
+  assert.match(badge, /const surf = bar && \$\('\.f-surf', bar\);/, 'updateSeenBadge は bar && のガード付きで bar を起点に .f-surf を引く(未挿入のバーでも見つかる)');
+  assert.ok(!/\$\('\.f-surf'\)/.test(badge), '単一引数の $(\'.f-surf\') (document 起点)を含まない');
+  assert.ok(badge.includes("$('.f-surf-num', surf)"), '数字は surf を起点に $(\'.f-surf-num\', surf) で引く');
+});
+
+test('feed.css(#332): .f-surf-num の基本ルールはドット書体で幅 6em を固定予約し、中央寄せにする', () => {
+  const ruleMatch = css.match(/#feed \.f-surf-num \{[^}]*\}/);
+  assert.ok(ruleMatch, '#feed .f-surf-num の基本ルールがある');
+  const rule = ruleMatch[0];
+  assert.ok(rule.includes('font: 12px/1 "MISE Dot Digits"'), '基本ルール内に font: 12px/1 "MISE Dot Digits" がある(基本ルールである担保)');
+  assert.ok(rule.includes('width: 6em;'), 'width: 6em; で6桁分の幅を固定予約する(72px 化などの退行も検出する)');
+  assert.ok(rule.includes('text-align: center;'), 'text-align: center; で予約幅の中で数字を中央寄せにする');
+});
+
+test('feed.js(#332): renderBar は surfCounter() をバーへ足してから updateSeenBadge(); を呼び、start では renderBar(); が document.body.append(root) より前にある', () => {
+  const renderBarStart = appJs.indexOf('function renderBar()');
+  const renderBarEnd = appJs.indexOf('function surfCounter()');
+  assert.ok(renderBarStart >= 0 && renderBarEnd > renderBarStart, 'renderBar の抽出境界(function renderBar() 〜 function surfCounter())が有効');
+  const renderBar = appJs.slice(renderBarStart, renderBarEnd);
+  const appendAt = renderBar.indexOf('bar.append(back, search, surfCounter())');
+  const badgeAt = renderBar.indexOf('updateSeenBadge();');
+  assert.ok(appendAt >= 0 && badgeAt > appendAt, 'bar.append(back, search, surfCounter()) の後に updateSeenBadge(); を呼ぶ(組み立てた直後に実値を入れる)');
+  const start = appJs.slice(appJs.indexOf('function start()'));
+  const renderBarAt = start.indexOf('renderBar();');
+  const bodyAppendAt = start.indexOf('document.body.append(root)');
+  assert.ok(renderBarAt >= 0 && bodyAppendAt > renderBarAt, 'start では renderBar(); が document.body.append(root) より前にある(挿入前に組み立てと実値投入を済ませる)');
+});
+
+test('docs/design/ui.md(#332): 設計ドキュメントの #332 の段落内に初回描画から実値・計 6em・7 桁以上の記述がある', () => {
+  const ui = readFileSync(new URL('../docs/design/ui.md', import.meta.url), 'utf8');
+  // 全文への部分文字列チェックだと、別の場所に同じ語があれば #332 の記述が消えても通ってしまう。
+  // ui.md の箇条書きは 1 行 = 1 段落なので、#332 を含む行だけを切り出して、その範囲内で担保する
+  const paras = ui.split('\n').filter(l => l.includes('#332'));
+  assert.equal(paras.length, 1, '#332 に言及する段落(行)はちょうど 1 つだけ');
+  const para = paras[0];
+  assert.ok(para.includes('初回描画から実値'), '#332 の段落内に「初回描画から実値」とある');
+  assert.ok(para.includes('計 6em'), '#332 の段落内に「計 6em」とある(6桁分の固定幅予約)');
+  assert.ok(para.includes('7 桁以上'), '#332 の段落内に 7 桁以上の字形のはみ出しの注記がある');
 });
