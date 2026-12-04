@@ -126,6 +126,33 @@ test('空・null・undefined・site が null でも例外なく空文字を返�
   assert.equal(displayName({ name: null, name_ja: null, name_en: null }, 'ja'), '');
 });
 
+test('汎用語ガード: 先頭節が汎用語だけの名前は節切りせず、40 文字キャップだけを適用する', () => {
+  // 「公式サイト｜株式会社…」を「公式サイト」だけにするとサイトを同定できないため、節切りをせず全体を 40 文字で切る
+  const capped = '公式サイト｜' + '株'.repeat(34) + '…'; // 全体 46 文字 → 先頭 40 文字＋…
+  assert.equal(displayName('公式サイト｜' + '株'.repeat(40)), capped);
+  assert.equal(displayName('ホームページ｜' + '株'.repeat(40)), 'ホームページ｜' + '株'.repeat(33) + '…'); // 全体 47 文字
+  assert.equal(displayName('公式｜' + I20), '公式｜' + I20); // 短ければ切らずにそのまま（「公式」も汎用語）
+  assert.equal(displayName('Official Site | ' + 'x'.repeat(40)), 'Official Site | ' + 'x'.repeat(24) + '…'); // 英語の汎用語も、大文字小文字を問わず当たる
+  assert.equal(displayName('公式ＨＰ｜' + '株'.repeat(40)), '公式ＨＰ｜' + '株'.repeat(35) + '…'); // 全角の ＨＰ は NFKC で寄せて当たる
+});
+
+test('汎用語ガード: 汎用語を一部に含む固有名はガードに当たらず、従来どおり節切りされる（完全一致のみ）', () => {
+  assert.equal(displayName('公式サイトウエダ｜' + I20), '公式サイトウエダ');
+  assert.equal(displayName('ホームページ制作の店｜' + I20), 'ホームページ制作の店');
+});
+
+test('既知の限界: 先頭節が短い略称（AB 等）の名前は汎用語と区別できないため、従来どおり節切りされる', () => {
+  // 「通助｜…」のような短い正式名を切るのが #267 の本命なので、短さ自体はガード条件にしない。略称も同じ扱いになる。
+  assert.equal(displayName('AB｜' + I20), 'AB');
+});
+
+test('空白の集合は Python の re \\s と同じ（\\x85・\\x1c は空白として畳み・区切り、U+FEFF は空白でない）', () => {
+  assert.equal(displayName('あ\x85い'), 'あ い'); // NEL は Python の \s に含まれる（JS の \s には含まれない）
+  assert.equal(displayName('あ\x1cい'), 'あ い'); // FS も Python の \s に含まれる
+  assert.equal(displayName('名前\x85-\x85' + I20), '名前'); // 区切りの前後の空白としても効く
+  assert.equal(displayName('あ\ufeffい'), 'あ\ufeffい'); // U+FEFF は Python の \s に含まれないので畳まない（JS の \s との微差を寄せた結果）
+});
+
 test('実データ回帰: 長い <title> 由来の名前が先頭節だけになる', () => {
   assert.equal(displayName('Infigo online｜新感覚アートブランドが提案する、美しい発色のグラフィックアイテム｜インフィゴのオンラインショップ'), 'Infigo online');
   assert.equal(displayName('通助｜地域活性化・地域ブランド・マーケティング支援の会社'), '通助'); // 第 2 節中の '・' は空白を伴わないので節は増えない
@@ -160,9 +187,9 @@ test('別名: 文字列経路は MiseSiteName.display === MiseSiteDisplayName', 
   assert.equal(siteName.display('通助｜地域活性化・地域ブランド・マーケティング支援の会社'), '通助');
 });
 
-test('読み込み順と検査対象: index.html で /site-name.js?v=1 が app.js より前に読まれ、package.json の check に入っている', () => {
+test('読み込み順と検査対象: index.html で /site-name.js?v=2 が app.js より前に読まれ、package.json の check に入っている', () => {
   const html = read('public/index.html');
-  const nameAt = html.indexOf('/site-name.js?v=1'), appAt = html.indexOf('/app.js?v=');
+  const nameAt = html.indexOf('/site-name.js?v=2'), appAt = html.indexOf('/app.js?v=');
   assert.ok(nameAt >= 0 && appAt > nameAt, 'site-name.js を app.js より前に読む（defer は記載順に実行される）');
   const pkg = JSON.parse(read('package.json'));
   assert.match(pkg.scripts.check, /node --check public\/site-name\.js/);
