@@ -276,18 +276,9 @@
   function markSeen(site) {
     if (!site || seen.sites[site.id]) return;
     seen.sites[site.id] = new Date().toISOString(); storage.set(SEEN_KEY, JSON.stringify(seen));
-    const n = seenCount(); updateSeenBadge(); surfNumPop();
-    // 節目の子猫: 残置の理由は kittensHtml 定義部のコメント参照
-    if (MILESTONES.includes(n)) { const kit = $('.f-kittens'); if (kit) { kit.innerHTML = kittensHtml(); const last = kit.lastElementChild;
-      if (last && !reduced.matches) { const a = last.animate([{ opacity: 0, transform: 'translateY(-14px) rotate(-20deg)' }, { opacity: 1, transform: 'translateY(2px)' }, { transform: 'translateY(0)' }], { duration: 700, easing: 'ease-out' }); addEventListener('pointerdown', () => a.finish(), { once: true }); } } }
+    updateSeenBadge(); surfNumPop();
     if ($('.f-panel') && !$('.f-panel').hidden) renderPanel();
   }
-  const kittenSvg = i => `<svg class="f-kitten" viewBox="0 0 16 16" width="14" height="14"><path fill="${i % 2 ? '#252c30' : '#df7f3e'}" d="M2 1.5 6 4 3 6.5z"/><path fill="${i % 2 ? '#df7f3e' : '#252c30'}" d="M14 1.5 10 4l3 2.5z"/><path d="M3 5.5h10v6.5c0 1.5-1.6 2.5-5 2.5s-5-1-5-2.5z" fill="#fff3df"/><path d="M3 5.5h4.5l-1 4H3z" fill="${i % 2 ? '#252c30' : '#df7f3e'}"/><circle cx="6" cy="9.5" r=".9" fill="#17252b"/><circle cx="10" cy="9.5" r=".9" fill="#17252b"/></svg>`;
-  // 節目に届いた数だけ子猫が並ぶ(10件で1匹、50件で2匹…)。保存データからの導出なので別管理しない。
-  // 表示先(.f-kittens)は #318 で終了カードの「見たサイト」ボタンごと削除済み。節目の子猫表示の移設は kako の判断待ちのため、
-  // 生成側(kittenSvg / kittensHtml)と markSeen の節目分岐は残置する(表示先が無い間は kit が null で無害)。
-  // 将来移設する場合は、#318 で削除した .f-kittens / .f-kitten の CSS も戻すこと
-  const kittensHtml = () => MILESTONES.filter(m => m <= seenCount()).map((m, i) => kittenSvg(i)).join('');
   function updateSeenBadge() {
     const surf = $('.f-surf'); if (surf) { const sn = seenCount(); $('.f-surf-num', surf).textContent = String(sn).padStart(6, '0'); surf.title = surf.ariaLabel = t('seenTitle')(fmt(sn)); }
   }
