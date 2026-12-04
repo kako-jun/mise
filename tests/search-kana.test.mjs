@@ -13,6 +13,9 @@ import { changedRows } from '../scripts/refresh-search-text.mjs';
 //      （同形一致だけでは、正規化を消しても通ってしまうため）
 //  (C) 複数語 AND、(D) 経路（FTS / instr / 表なし）、(E) 関連度の段、(F) search_text の状態遷移（暫定 → refresh）、(G) 回帰
 // フィクスチャの search_text は全て「埋め直し済み（refresh 後）」の状態に揃える。暫定状態は (F) で別 DB で作る。
+// ケース番号の欠番: 38 は完全一致 100/101 件境界（RELEVANCE_MAX）のかな版で、英字の境界テスト
+//   （tests/search-relevance.test.mjs の「完全一致ちょうど RELEVANCE_MAX 件 / +1 件」）で代替して省略。
+//   44 は既存テストでカバー済みのため欠番。
 const MIG = new URL('../migrations/', import.meta.url);
 const mkDb = () => {
   const db = new DatabaseSync(':memory:');
@@ -266,15 +269,6 @@ test('ケース30 経路: 索引の表が無い（ロールバック後）フォ
 });
 
 // ---- E. 関連度 ----
-test('ケース37 relevanceKeys 単体: かな語はカタカナ形 + ひらがな形の 2 候補、かな無しは従来どおり、URL 形 + かなで最大 4 候補（重複排除）', () => {
-  assert.deepEqual(relevanceKeys('リンゴ'), ['リンゴ', 'りんご'], 'かな語は 2 候補');
-  assert.deepEqual(relevanceKeys('x.com'), ['x.com'], 'かな無しは従来どおり 1 候補');
-  assert.deepEqual(relevanceKeys('github'), ['github']);
-  assert.deepEqual(relevanceKeys('https://リンゴ.example/'), ['https://リンゴ.example/', 'https://りんご.example/', 'リンゴ.example', 'りんご.example'], 'URL 形 + かな = 最大 4 候補');
-  assert.deepEqual(relevanceKeys('ヶ'), ['ヶ', 'ゖ'], 'toHiragana の範囲の上限 U+30F6 は変換される');
-  assert.deepEqual(relevanceKeys('ヷ'), ['ヷ'], 'U+30F7（ヷ）は toHiragana の範囲外で変換されない');
-  assert.deepEqual(relevanceKeys('ー'), ['ー'], '長音符は両形とも同じなので 1 候補');
-});
 test('ケース31 関連度: 完全一致は名前の形 × 入力形の全 4 通りで段に入る（古い日付でも先頭）', async () => {
   for (const raw of ['りんごや', 'リンゴヤ']) assert.equal((await qids(raw))[0], 'nm-hira', `ひらがな名 × ${raw}`);
   for (const raw of ['みかんや', 'ミカンヤ']) assert.equal((await qids(raw))[0], 'nm-kata', `カタカナ名 × ${raw}`);
@@ -313,6 +307,15 @@ test('ケース36 関連度: かな語の検索でも 1 リクエストの D1 �
   assert.ok(await count({ q: cleanQuery('りんごや'), limit: 1 }) <= 12, '先頭ページ');
   const p1 = await querySites(d, { q: cleanQuery('ミカンヤ'), limit: 1 });
   assert.ok(await count({ q: cleanQuery('ミカンヤ'), limit: 1, cursor: decodeCursor(p1.next_cursor) }) <= 12, '段の途中のページ');
+});
+test('ケース37 relevanceKeys 単体: かな語はカタカナ形 + ひらがな形の 2 候補、かな無しは従来どおり、URL 形 + かなで最大 4 候補（重複排除）', () => {
+  assert.deepEqual(relevanceKeys('リンゴ'), ['リンゴ', 'りんご'], 'かな語は 2 候補');
+  assert.deepEqual(relevanceKeys('x.com'), ['x.com'], 'かな無しは従来どおり 1 候補');
+  assert.deepEqual(relevanceKeys('github'), ['github']);
+  assert.deepEqual(relevanceKeys('https://リンゴ.example/'), ['https://リンゴ.example/', 'https://りんご.example/', 'リンゴ.example', 'りんご.example'], 'URL 形 + かな = 最大 4 候補');
+  assert.deepEqual(relevanceKeys('ヶ'), ['ヶ', 'ゖ'], 'toHiragana の範囲の上限 U+30F6 は変換される');
+  assert.deepEqual(relevanceKeys('ヷ'), ['ヷ'], 'U+30F7（ヷ）は toHiragana の範囲外で変換されない');
+  assert.deepEqual(relevanceKeys('ー'), ['ー'], '長音符は両形とも同じなので 1 候補');
 });
 
 // ---- F. 状態遷移・refresh ----
