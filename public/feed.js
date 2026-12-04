@@ -260,7 +260,7 @@
   function markSeen(site) {
     if (!site || seen.sites[site.id]) return;
     seen.sites[site.id] = new Date().toISOString(); storage.set(SEEN_KEY, JSON.stringify(seen));
-    const n = seenCount(); updateSeenBadge(); surfHop();
+    const n = seenCount(); updateSeenBadge(); surfNumPop();
     if (!reduced.matches) { const num = $('.f-seen-num'); num && num.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 380, easing: 'ease-out' }); }
     if (MILESTONES.includes(n)) { const kit = $('.f-kittens'); if (kit) { kit.innerHTML = kittensHtml(); const last = kit.lastElementChild;
       if (last && !reduced.matches) { const a = last.animate([{ opacity: 0, transform: 'translateY(-14px) rotate(-20deg)' }, { opacity: 1, transform: 'translateY(2px)' }, { transform: 'translateY(0)' }], { duration: 700, easing: 'ease-out' }); addEventListener('pointerdown', () => a.finish(), { once: true }); } } }
@@ -370,7 +370,7 @@
   }
 
   // ---- 右上の猫サーフィンと「見たサイト」数(#198)。数字は #58 の累計(markSeen)と同じ値。押すと詳細パネル ----
-  const surfSvg = '<svg class="f-surf-cat" viewBox="0 0 40 28" width="40" height="28" aria-hidden="true" shape-rendering="crispEdges"><defs><clipPath id="f-surf-wclip"><rect x="-6" y="19" width="52" height="9"/></clipPath></defs><g clip-path="url(#f-surf-wclip)"><g class="f-surf-wave"><path fill="#7fd6e6" d="M-4 21h6v1H-4zM56 21h6v1H56zM116 21h6v1H116zM-6 22h11v1H-6zM54 22h11v1H54zM114 22h11v1H114zM-8 23h19v1H-8zM52 23h19v1H52zM112 23h19v1H112zM-64 24h1v1H-64zM-59 24h1v1H-59zM-54 24h1v1H-54zM-49 24h1v1H-49zM-44 24h1v1H-44zM-39 24h1v1H-39zM-34 24h1v1H-34zM-29 24h1v1H-29zM-24 24h1v1H-24zM-19 24h1v1H-19zM-14 24h1v1H-14zM-10 24h27v1H-10zM21 24h1v1H21zM26 24h1v1H26zM31 24h1v1H31zM36 24h1v1H36zM41 24h1v1H41zM46 24h1v1H46zM50 24h27v1H50zM81 24h1v1H81zM86 24h1v1H86zM91 24h1v1H91zM96 24h1v1H96zM101 24h1v1H101zM106 24h1v1H106zM110 24h26v1H110zM-65 25h3v1H-65zM-60 25h3v1H-60zM-55 25h3v1H-55zM-50 25h3v1H-50zM-45 25h3v1H-45zM-40 25h3v1H-40zM-35 25h3v1H-35zM-30 25h3v1H-30zM-25 25h3v1H-25zM-20 25h3v1H-20zM-15 25h3v1H-15zM-10 25h28v1H-10zM20 25h3v1H20zM25 25h3v1H25zM30 25h3v1H30zM35 25h3v1H35zM40 25h3v1H40zM45 25h3v1H45zM50 25h28v1H50zM80 25h3v1H80zM85 25h3v1H85zM90 25h3v1H90zM95 25h3v1H95zM100 25h3v1H100zM105 25h3v1H105zM110 25h26v1H110zM-65 26h190v1H-65z"/><path fill="#dff7ff" d="M-3 20h4v1H-3zM57 20h4v1H57zM117 20h4v1H117zM7 22h1v1H7zM67 22h1v1H67zM127 22h1v1H127zM-9 23h1v1H-9zM12 23h1v1H12zM51 23h1v1H51zM72 23h1v1H72zM111 23h1v1H111zM132 23h1v1H132z"/></g></g><g class="f-surf-rig"><path fill="#111b20" d="M8 3h1v1H8zM11 3h1v1H11zM11 7h1v1H11z"/><path fill="#e48641" d="M7 4h3v1H7zM7 5h2v1H7zM7 6h2v1H7zM15 10h5v1H15zM15 11h5v1H15z"/><path fill="#fff8e9" d="M10 4h1v1H10zM9 5h3v1H9zM9 6h3v1H9zM7 7h4v1H7zM12 7h2v1H12zM7 8h6v1H7zM7 9h6v1H7zM11 10h4v1H11zM20 10h5v1H20zM11 11h4v1H11zM20 11h2v1H20zM11 12h11v1H11zM11 13h11v1H11zM11 14h11v1H11zM11 15h15v1H11zM12 16h13v1H12zM12 17h3v1H12zM22 17h3v1H22zM12 18h3v1H12zM22 18h3v1H22zM12 19h3v1H12zM22 19h3v1H22zM12 20h3v1H12zM22 20h3v1H22z"/><path fill="#333a42" d="M11 4h3v1H11zM12 5h2v1H12zM28 5h1v1H28zM12 6h2v1H12zM28 6h1v1H28zM28 7h1v1H28zM27 8h1v1H27zM26 9h2v1H26zM25 10h2v1H25zM22 11h4v1H22zM22 12h4v1H22zM22 13h4v1H22zM22 14h4v1H22z"/><path fill="#f2a0a8" d="M13 8h2v1H13z"/><path fill="#e8b44a" d="M4 21h33v1H4zM3 22h35v1H3z"/><g class="f-surf-splash"><path fill="#7fd6e6" d="M37 18h2v2h-2zM39 15h1v1h-1zM1 17h2v2H1zM0 14h1v1H0z"/></g></g></svg>';
+  const surfSvg = '<svg class="f-surf-cat" viewBox="0 0 40 28" width="40" height="28" aria-hidden="true" shape-rendering="crispEdges"><defs><clipPath id="f-surf-wclip"><rect x="-6" y="19" width="52" height="9"/></clipPath></defs><g clip-path="url(#f-surf-wclip)"><g class="f-surf-wave"><path fill="#7fd6e6" d="M-71 20h3v1H-71zM-11 20h3v1H-11zM49 20h3v1H49zM109 20h3v1H109zM-72 21h12v1H-72zM-14 21h14v1H-14zM46 21h14v1H46zM106 21h14v1H106zM-72 22h20v1H-72zM-18 22h26v1H-18zM42 22h26v1H42zM102 22h26v1H102zM-72 23h28v1H-72zM-23 23h39v1H-23zM37 23h39v1H37zM97 23h35v1H97zM-72 24h28v1H-72zM-40 24h1v1H-40zM-35 24h1v1H-35zM-30 24h1v1H-30zM-25 24h1v1H-25zM-23 24h39v1H-23zM20 24h1v1H20zM25 24h1v1H25zM30 24h1v1H30zM35 24h1v1H35zM37 24h39v1H37zM80 24h1v1H80zM85 24h1v1H85zM90 24h1v1H90zM95 24h1v1H95zM97 24h35v1H97zM-72 25h30v1H-72zM-40 25h3v1H-40zM-35 25h3v1H-35zM-30 25h3v1H-30zM-25 25h43v1H-25zM20 25h3v1H20zM25 25h3v1H25zM30 25h3v1H30zM35 25h43v1H35zM80 25h3v1H80zM85 25h3v1H85zM90 25h3v1H90zM95 25h37v1H95zM-72 26h204v1H-72z"/><path fill="#dff7ff" d="M-13 19h7v1H-13zM47 19h7v1H47zM107 19h7v1H107zM-14 20h6v1H-14zM-6 20h1v1H-6zM46 20h6v1H46zM54 20h1v1H54zM106 20h6v1H106zM114 20h1v1H114zM-16 21h1v1H-16zM-4 21h1v1H-4zM44 21h1v1H44zM56 21h1v1H56zM104 21h1v1H104zM116 21h1v1H116zM-21 22h1v1H-21zM-2 22h1v1H-2zM39 22h1v1H39zM58 22h1v1H58zM99 22h1v1H99zM118 22h1v1H118zM-22 23h1v1H-22zM-5 23h1v1H-5zM-2 23h1v1H-2zM38 23h1v1H38zM55 23h1v1H55zM58 23h1v1H58zM98 23h1v1H98zM115 23h1v1H115zM118 23h1v1H118z"/></g></g><g class="f-surf-rig"><path fill="#111b20" d="M8 3h1v1H8zM11 3h1v1H11zM11 7h1v1H11z"/><path fill="#e48641" d="M7 4h3v1H7zM7 5h2v1H7zM7 6h2v1H7zM15 10h5v1H15zM15 11h5v1H15z"/><path fill="#fff8e9" d="M10 4h1v1H10zM9 5h3v1H9zM9 6h3v1H9zM7 7h4v1H7zM12 7h2v1H12zM7 8h6v1H7zM7 9h6v1H7zM11 10h4v1H11zM20 10h5v1H20zM11 11h4v1H11zM20 11h2v1H20zM11 12h11v1H11zM11 13h11v1H11zM11 14h11v1H11zM11 15h15v1H11zM12 16h13v1H12zM12 17h3v1H12zM22 17h3v1H22zM12 18h3v1H12zM22 18h3v1H22zM12 19h3v1H12zM22 19h3v1H22zM12 20h3v1H12zM22 20h3v1H22z"/><path fill="#333a42" d="M11 4h3v1H11zM12 5h2v1H12zM28 5h1v1H28zM12 6h2v1H12zM28 6h1v1H28zM28 7h1v1H28zM27 8h1v1H27zM26 9h2v1H26zM25 10h2v1H25zM22 11h4v1H22zM22 12h4v1H22zM22 13h4v1H22zM22 14h4v1H22z"/><path fill="#f2a0a8" d="M13 8h2v1H13z"/><path fill="#e8b44a" d="M4 21h33v1H4zM3 22h35v1H3z"/><g class="f-surf-splash"><path fill="#7fd6e6" d="M38 17h2v2h-2zM40 14h1v1h-1zM36 14h1v1h-1zM1 18h1v1H1z"/></g></g></svg>';
   function surfCounter() {
     const b = mk('button', 'f-surf', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'f-panel' });
     b.innerHTML = surfSvg + '<span class="f-surf-text"><span class="f-surf-label"></span><span class="f-surf-num"></span></span>';
@@ -379,11 +379,11 @@
     for (const el of [$('.f-surf-rig', b), $('.f-surf-num', b)]) el.addEventListener('animationend', () => el.classList.remove('is-hop'));
     return b;
   }
-  // 増えるたびに猫が板の上で跳ね、数字がふくらむ。reduced-motion では何もしない(数字の更新だけ)
-  function surfHop() {
-    if (reduced.matches) return;
-    for (const el of [$('.f-surf-rig'), $('.f-surf-num')]) { if (!el) continue; el.classList.remove('is-hop'); void el.getBoundingClientRect(); el.classList.add('is-hop'); }
-  }
+  // 猫の跳ねと数字のふくらみは契機が別(#315)。猫は「現在のカードが切り替わった瞬間」(start の IntersectionObserver)、
+  // 数字は件数が変わる契機(markSeen)で出す。reduced-motion ではどちらも何もしない(数字の更新だけ)
+  function hopEl(el) { if (!el) return; el.classList.remove('is-hop'); void el.getBoundingClientRect(); el.classList.add('is-hop'); }
+  function surfHopRig() { if (reduced.matches) return; hopEl($('.f-surf-rig')); }
+  function surfNumPop() { if (reduced.matches) return; hopEl($('.f-surf-num')); }
 
   // 全カードの空の枠(高さ固定・snap の位置を持つ)を先に並べ、中身は窓(現在の前 WIN_BEHIND 枚〜後 WIN_AHEAD 枚)だけ描く(#278)。窓の外は捨てる
   let endEl = null, winTimer = 0, winIdx = -1;
@@ -565,10 +565,12 @@
     root.append(bar, scroller, nav, hint, panel, progress); renderBar(); new ResizeObserver(() => root.style.setProperty('--bar-h', bar.offsetHeight + 'px')).observe(bar); new ResizeObserver(() => { clearIdlePan(); panFit(activeHeroes()); }).observe(scroller); document.body.append(root);
     scroller.addEventListener('scroll', () => { lastScrollAt = performance.now(); kick(); window.dispatchEvent(new Event('mise-globe-busy')); scheduleWindow(); }, { passive: true }); bindSettle();
     scroller.addEventListener('scrollend', () => { lastScrollAt = -1e9; seenIfSettled(); }); // スクロール中は背面の地球の描画を休ませる(#196)
+    let surfPrimed = false; // 初回のコールバック(current の初期確定)では跳ねさせない。以後の実際の切り替わりでだけ跳ねる(#315)
     observer = new IntersectionObserver(entries => {
+      const wasPrimed = surfPrimed; surfPrimed = true;
       let settled = false; // 送り先に着いた(または指で止めた)とき true。連続送りの通過点は数えない(#277)
       for (const e of entries) if (e.isIntersecting) {
-        const idx = e.target.dataset.index; const prevCur = current; current = idx === 'end' ? list.length : Number(idx); if (current !== prevCur && autoPaused) setPaused(false); settled = navTarget === current; if (navTarget === current) navTarget = null; auto.reset(); kick();
+        const idx = e.target.dataset.index; const prevCur = current; current = idx === 'end' ? list.length : Number(idx); if (current !== prevCur) { if (autoPaused) setPaused(false); if (wasPrimed) surfHopRig(); } settled = navTarget === current; if (navTarget === current) navTarget = null; auto.reset(); kick();
         updateButtons(); fly(idx === 'end' ? null : list[current]);
       }
       for (const e of entries) {
