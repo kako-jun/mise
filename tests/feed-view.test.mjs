@@ -292,7 +292,7 @@ test('縦フィードの位置表示は押せない・読み上げ控えめ・�
 test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照する(キャッシュ版の上げ忘れ防止は変更時に手で上げる)', () => {
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
-  assert.ok(html.includes('/feed.css?v=29'), 'feed.css は ?v=29(#332 でスコア数字の固定幅予約(width: 6em)を入れ、レビュー対応で 7 桁以上の注記を足したため)');
+  assert.ok(html.includes('/feed.css?v=30'), 'feed.css は ?v=30(タグの行間とカテゴリとの間隔の逆転修正(row-gap 10px・margin-top 6px)で版上げ)');
   assert.ok(html.includes('/feed.js?v=36'), 'feed.js は ?v=36(#332 で loadSeen の前倒しと updateSeenBadge の起点変更をし、レビュー対応で機構説明のコメントを訂正したため)');
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js は ?v=12(#318 の版上げ。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
@@ -968,8 +968,9 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#330+#334 マージ+#332): feed.css の参照は ?v=29 ちょうどで、?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=29'), 'feed.css?v=29 を参照する(#332 のレビュー対応で 7 桁以上の注記を足したための版上げ)');
+test('index.html(#330+#334 マージ+#332+タグ行間修正): feed.css の参照は ?v=30 ちょうどで、?v=29・?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=30'), 'feed.css?v=30 を参照する(タグの行間とカテゴリとの間隔の逆転修正での版上げ)');
+  assert.ok(!html.includes('feed.css?v=29'), '#332 のレビュー対応時点の ?v=29 が残っていない');
   assert.ok(!html.includes('feed.css?v=28'), '#332 初版の ?v=28 が残っていない');
   assert.ok(!html.includes('feed.css?v=27'), '#330+#334 マージ時点の ?v=27 が残っていない');
   assert.ok(!html.includes('feed.css?v=26'), '#330・#334 がそれぞれ付けた ?v=26 が残っていない');
@@ -978,7 +979,7 @@ test('index.html(#330+#334 マージ+#332): feed.css の参照は ?v=29 ちょ�
   assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない');
   assert.ok(!html.includes('feed.css?v=22'), 'main と #319 が別々に付けた ?v=22 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '29', '版数は 29(#332 のレビュー対応で 7 桁以上の注記を足したための版上げ)');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '30', '版数は 30(タグの行間とカテゴリとの間隔の逆転修正での版上げ)');
 });
 
 test('index.html(#318+#323 マージ+本変更+#332): feed-lib.js は ?v=12(#318 の版上げ。#332 でも lib は無変更のため据え置き)、feed.js は ?v=36(#332 で loadSeen の前倒しと updateSeenBadge の起点変更をし、レビュー対応で機構説明のコメントを訂正したため再版上げ)', () => {
@@ -1372,10 +1373,45 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+#331+#332): フックのキャッシュ版数は feed.js?v=36 / feed.css?v=29 に上がっている(TC-29。feed.js は #332 の loadSeen 前倒しと updateSeenBadge の起点変更で ?v=35、レビュー対応のコメント訂正で ?v=36、feed.css は #332 のスコア数字の固定幅予約で ?v=28、レビュー対応の注記追加で ?v=29)', () => {
+test('index.html(#323+#330+#334 マージ+#331+#332+タグ行間修正): フックのキャッシュ版数は feed.js?v=36 / feed.css?v=30 に上がっている(TC-29。feed.js は #332 の loadSeen 前倒しと updateSeenBadge の起点変更で ?v=35、レビュー対応のコメント訂正で ?v=36、feed.css は #332 のスコア数字の固定幅予約で ?v=28、レビュー対応の注記追加で ?v=29、タグの行間とカテゴリとの間隔の逆転修正で ?v=30)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
   assert.ok(hook.includes('/feed.js?v=36'), 'feed.js は v=36');
-  assert.ok(hook.includes('/feed.css?v=29'), 'feed.css は v=29');
+  assert.ok(hook.includes('/feed.css?v=30'), 'feed.css は v=30');
+});
+
+// ---- タグ行間修正: タグの行間(グループ内) < カテゴリ↔タグの距離(グループ間)(近接の原則の逆転防止) ----
+// 守るべき不変条件は値そのものではなく「関係」: .f-tags の row-gap < .f-body の gap + .f-tags の margin-top。
+// 前提の検証はモジュールスコープに置かない(scrim 系と同じく、ルールが消えたときに名前付きテストの失敗として出すため)。
+const tagsRule = css.match(/#feed \.f-tags \{([^}]*)\}/)?.[1];
+const bodyRuleForTags = css.match(/#feed \.f-body \{([^}]*)\}/)?.[1];
+const tagsRowGapPx = () => tagsRule?.match(/gap:\s*([\d.]+)px\s+[\d.]+px/)?.[1];
+const tagsMarginTopPx = () => tagsRule?.match(/margin:\s*([\d.]+)px\s+0\s+0;/)?.[1];
+const bodyGapPx = () => bodyRuleForTags?.match(/gap:\s*([\d.]+)px/)?.[1];
+const landscapeTagsRowGapPx = () => css.match(/@media \(orientation: landscape\) and \(max-height: 500px\) \{ #feed \.f-tags \{ row-gap: ([\d.]+)px; \} \}/)?.[1];
+const assertTagsSpacingPreconditions = () => {
+  assert.ok(tagsRule, '.f-tags ルールがある');
+  assert.ok(bodyRuleForTags, '.f-body ルールがある');
+  assert.ok(tagsRowGapPx(), '.f-tags に gap(行・列)の px 指定がある');
+  assert.ok(tagsMarginTopPx(), '.f-tags に margin(上 0 0)の px 指定がある');
+  assert.ok(bodyGapPx(), '.f-body に gap の px 指定がある');
+};
+
+test('feed.css(タグ行間修正): タグの行間(.f-tags の row-gap)はカテゴリ↔タグの距離(.f-body の gap + .f-tags の margin-top)より狭い(グループ内 < グループ間)', () => {
+  assertTagsSpacingPreconditions();
+  const rowGap = Number(tagsRowGapPx()), between = Number(bodyGapPx()) + Number(tagsMarginTopPx());
+  assert.ok(rowGap < between, `タグの行間 ${rowGap}px < カテゴリ↔タグの距離 ${between}px(.f-body の gap ${bodyGapPx()}px + margin-top ${tagsMarginTopPx()}px)`);
+});
+
+test('feed.css(タグ行間修正): .f-tags の row-gap は 10px 以上(これ未満だと次行のタップ範囲・縦 36px(#238)の上端が前行の行ボックスに食い込む)', () => {
+  assertTagsSpacingPreconditions();
+  assert.ok(Number(tagsRowGapPx()) >= 10, `row-gap ${tagsRowGapPx()}px は下限 10px 以上`);
+});
+
+test('feed.css(タグ行間修正): 横向き上書き(.f-tags の row-gap)もカテゴリ↔タグの距離より狭い', () => {
+  assertTagsSpacingPreconditions();
+  assert.ok(landscapeTagsRowGapPx(), '横向きの .f-tags 上書き(row-gap)がある');
+  const between = Number(bodyGapPx()) + Number(tagsMarginTopPx());
+  assert.ok(Number(landscapeTagsRowGapPx()) < between, `横向きの行間 ${landscapeTagsRowGapPx()}px < カテゴリ↔タグの距離 ${between}px`);
 });
 
 // ---- #331: 節目の子猫コードの削除(再混入防止と、節目まわりの残置フローの無傷の固定) ----
