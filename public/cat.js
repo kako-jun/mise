@@ -3,7 +3,7 @@ const cat = document.querySelector('#walking-cat');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
 const metricsContext = document.createElement('canvas').getContext('2d');
 const selectors = '.logo-caption, .category a, .category .sub, #breadcrumbs, .site-content a, .site-content p, #result-title, .picks h2';
-let platforms=[], from=null, target=null, state='hidden', started=0, duration=0, animation=0, dirty=true, x=0, y=0, walkEnd=0, step=0, stepAt=0, pose='', landedAt=-1, groomFlip=1, groomKind='';
+let platforms=[], from=null, target=null, state='hidden', started=0, duration=0, animation=0, dirty=true, x=0, y=0, walkEnd=0, step=0, stepAt=0, pose='', landedAt=-1, landedFlip=1, groomFlip=1, groomKind='';
 const random=(min,max)=>min+Math.random()*(max-min);
 function measure() {
   const found=[];
@@ -35,7 +35,7 @@ function draw(opacity=1) {
   if(cat.dataset.pose!==pose) cat.dataset.pose=pose;
   const bob=state==='walk' && step===1 ? -1 : 0; // lift 1px on the alternate leg frame
   const sink=pose==='crouch' ? 1 : 0; // crouch sits 1px lower against the platform
-  const flip=state==='groom' ? groomFlip : (target && target.x>=from.x ? -1 : 1); // the side-profile sprite faces left unflipped; direction comes from from.x -> target.x, so every walk/jump frame (crouch, air, landing) faces the way it moves; grooming mirrors at random
+  const flip=state==='groom' ? groomFlip : target ? (target.x>=from.x ? -1 : 1) : (state==='wait' && pose==='crouch' ? landedFlip : 1); // sprite faces left unflipped; flip follows the from.x -> target.x direction, landing crouch keeps landedFlip, grooming mirrors at random
   cat.style.transform=`translate(${Math.round(x-10)}px, ${Math.floor(y-21)+bob+sink}px) scaleX(${flip})`;
 }
 function loop(now) {
@@ -90,7 +90,7 @@ function loop(now) {
       x=walkEnd+(target.x-walkEnd)*u; y=from.y+(target.y-from.y)*u-Math.sin(Math.PI*u)*randomArc;
     }
     draw();
-    if(t>=1) { from=target; target=null; x=from.x; y=from.y; landedAt=now; pose='crouch'; phase('wait',now,random(300,1100)); randomArc=random(26,44); }
+    if(t>=1) { landedFlip=target.x>=from.x ? -1 : 1; from=target; target=null; x=from.x; y=from.y; landedAt=now; pose='crouch'; phase('wait',now,random(300,1100)); randomArc=random(26,44); }
   }
   animation=requestAnimationFrame(loop);
 }
