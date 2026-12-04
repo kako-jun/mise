@@ -1517,3 +1517,12 @@ test('docs/design/ui.md(#332): 設計ドキュメントの #332 の段落内に�
   assert.ok(para.includes('計 6em'), '#332 の段落内に「計 6em」とある(6桁分の固定幅予約)');
   assert.ok(para.includes('7 桁以上'), '#332 の段落内に 7 桁以上の字形のはみ出しの注記がある');
 });
+
+// サイト名の表示短縮（#267）: 可視テキスト（.f-name 見出し）だけを短縮し、aria-label・title は正式名フルのままにする
+test('表示名(#267): .f-name 見出しは siteDisplayName 経由で短縮し、カード・開くリンク・別タブリンクの aria-label/title は正式名フルのまま（共有 JS が無い場合は正式名を出す）', () => {
+  assert.match(appJs, /const siteDisplayName = s => globalThis\.MiseSiteDisplayName \? globalThis\.MiseSiteDisplayName\(s, language\) : siteName\(s\);/);
+  assert.match(appJs, /h\.className = 'f-name'; h\.textContent = siteDisplayName\(s\);/); // 見出しの可視テキストだけ短縮
+  assert.match(appJs, /art\.setAttribute\('aria-label', siteName\(s\)\)/); // カードの aria-label は正式名フル
+  assert.match(appJs, /a\.setAttribute\('aria-label', `\$\{t\('open'\)\}: \$\{siteName\(s\)\}`\)/); // 開くリンクの aria-label は正式名フル
+  assert.match(appJs, /const label = `\$\{t\('openNew'\)\}: \$\{siteName\(s\)\}`; external\.setAttribute\('aria-label', label\); external\.title = label;/); // 別タブリンクの aria-label・title は正式名フル
+});

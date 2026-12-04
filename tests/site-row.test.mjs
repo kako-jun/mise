@@ -129,3 +129,19 @@ test('カテゴリ見出し行: 中点とフォルダ絵（mask・currentColor�
   assert.doesNotMatch(css, /\.category::before/); // 旧い文字の中点は持たない
   assert.doesNotMatch(css, /\.category \{[^}]*padding-left/);
 });
+
+// サイト名の表示短縮（#267）: 可視テキスト（リンク文字・ピックアップのステータス行）だけを短縮し、正式名は aria-label・title にフルで残す
+test('表示名(#267): 一覧のリンク文字とピックアップのステータス行は siteDisplayName 経由（共有 JS が無い場合は短縮せず正式名を出す）', () => {
+  assert.match(app, /const siteDisplayName = site => globalThis\.MiseSiteDisplayName \? globalThis\.MiseSiteDisplayName\(site, language\) : siteName\(site\);/);
+  const i = app.indexOf('function renderSite');
+  const body = app.slice(i, app.indexOf('target.append(li)', i));
+  assert.match(body, /const displayName=siteDisplayName\(site\); a\.textContent=displayName;/); // リンクの可視テキストは短縮
+  assert.match(body, /newTabButton\(href,siteName\(site\)\)/); // 新規タブボタンの aria-label・title は正式名フル
+  assert.match(app, /pickStatus\.textContent=`\$\{t\('picks'\)\} \$\{pickIndex%n\+1\} \/ \$\{n\}: \$\{siteDisplayName\(pickedSites\[pickIndex%n\]\)\}`;/); // ピックアップのステータス行も可視テキストなので短縮
+});
+
+test('表示名(#267): SSR のリンク文字は esc(MiseSiteDisplayName(s.name_en || s.name)) の形で、共有 JS を import で読む', () => {
+  const seo = read('src/seo.js');
+  assert.match(seo, /import '\.\.\/public\/site-name\.js';/);
+  assert.match(seo, /esc\(globalThis\.MiseSiteDisplayName\(s\.name_en \|\| s\.name\)\)/);
+});
