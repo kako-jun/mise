@@ -438,3 +438,26 @@ test('surfSvg(#312): 波しぶき .f-surf-splash が存在し、bob と同じ 3.
   assert.ok(surfSvg.includes('class="f-surf-splash"'), 'surfSvg に .f-surf-splash がある');
   assert.match(css, /#feed \.f-surf-splash \{[^}]*animation: f-surf-splash 3\.3s/, 'splash も 3.3s 周期');
 });
+
+test('feed.css(#312): しぶき f-surf-splash は 0%〜84% で opacity 0、93% で 1、100% で 0(出るのは 84〜100% 区間だけ)', () => {
+  const line = css.split('\n').find(l => l.includes('@keyframes f-surf-splash'));
+  assert.ok(line, '@keyframes f-surf-splash がある');
+  // 「0%, 84% { opacity: 0; … }」形式も展開して パーセント→opacity の対応を作る
+  const frames = new Map();
+  for (const m of line.matchAll(/((?:\d+(?:\.\d+)?%\s*,\s*)*\d+(?:\.\d+)?%)\s*\{[^}]*opacity:\s*([\d.]+)/g)) {
+    for (const p of m[1].split(',').map(s => Number(s.trim().replace('%', '')))) frames.set(p, Number(m[2]));
+  }
+  assert.equal(frames.get(0), 0, '0% は opacity 0');
+  assert.equal(frames.get(84), 0, '84% は opacity 0');
+  assert.equal(frames.get(93), 1, '93% は opacity 1');
+  assert.equal(frames.get(100), 0, '100% は opacity 0');
+  for (const [at, op] of frames) assert.ok(op === 0 || (at > 84 && at < 100), `${at}% の opacity ${op} は 84〜100% 区間でのみ非 0`);
+});
+
+test('feed.css(#312): f-surf-hop の 30% は rotate(10deg)(左上がり。旧 -10deg からの符号反転を固定する回帰テスト)', () => {
+  const line = css.split('\n').find(l => l.includes('@keyframes f-surf-hop'));
+  assert.ok(line, '@keyframes f-surf-hop がある');
+  const at30 = line.match(/30% \{[^}]*rotate\((-?[\d.]+)deg\)/)?.[1];
+  assert.equal(Number(at30), 10, '30% の傾きは rotate(10deg)');
+  assert.ok(Number(at30) > 0, '符号は正(左上がり)。-10deg への逆戻りを検出する');
+});
