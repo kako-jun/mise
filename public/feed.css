@@ -136,6 +136,24 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
    row-gap の下限は 10px: 9px では次行のタップ範囲(縦 36px。#238)の上端が前行の行ボックス下端に接して余裕が 0 になり、8px 以下では食い込むため、1px の余裕を残す */
 #feed .f-tags { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 10px 12px; font-size: 12px; }
 @media (orientation: landscape) and (max-height: 500px) { #feed .f-tags { row-gap: 2px; } } /* 横向きは縦が足りない。重なりより『もっと見る』を押せることを優先。margin-top 6px は横向きでも維持し、直前の要素との間隔 14px は両向き共通とする(近接の原則は向きに依らない) */
+/* 横向き・低丈の本文ブロック(#260): 縦 390px では名前・host・説明・場所・カテゴリ・タグ・足元を全部載せると、flex の縮みが長文欄(.f-cap は min-height: 0)に集中し、.f-long が 0〜数 px まで潰れて「もっと見る」の上にタグのタップ範囲が被る(実測: 844×390 で .f-long 高さ 0px・568×320 では足元の一部が画面外)。
+   対策は「本文ブロック全体をスクロール化」ではなく「長文欄だけを伸縮させる」: 他の要素は flex: none で潰さず、余り(不足)は全て .f-cap が受け、.f-long は折りたたみ状態でも枠内スクロールで全文読めるようにする。「もっと見る」と足元(サイトを開く)は常時見える位置に残る。本文ブロックの上限は 78% でなくヘッダー(約 60px)を除いた高さまで広げる。タグは折り返さず 1 行の横スクロールにし(全タグに横スワイプで届く)、カテゴリは 1 行に切り詰める */
+@media (orientation: landscape) and (max-height: 500px) {
+  #feed .f-body { max-height: calc(100% - 60px); gap: 5px; padding-bottom: 12px; }
+  #feed .f-body > * { flex: none; }
+  #feed .f-body > .f-cap { flex: 1 1 auto; min-height: 0; }
+  #feed .f-long { display: block; -webkit-line-clamp: none; line-clamp: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 6px; scrollbar-width: thin; }
+  #feed .f-tags { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  #feed .f-tags::-webkit-scrollbar { display: none; }
+  #feed .f-tags li { flex: none; }
+  #feed .f-cats { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+/* さらに低い横向き(高さ 360px 以下。568×320 級)では上の配分でも長文欄が 1 行未満になるため、host と場所を畳み(宛先は「サイトを開く」が持ち、場所は一覧で見られる)、名前と説明も詰めて長文欄に 2 行ぶんを確保する */
+@media (orientation: landscape) and (max-height: 360px) {
+  #feed .f-host, #feed .f-place { display: none; }
+  #feed .f-name { font-size: 20px; }
+  #feed .f-desc { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden; }
+}
 /* リンク色は f-more と同じ。押せる範囲は縦 36px(padding 9px + 行 18px。見た目は margin の負値で据え置き。#238) */
 #feed .f-tag, #feed .f-tag:visited { display: inline-block; padding: 9px 0; margin: -9px 0; line-height: 18px; color: #ffcfa5; text-decoration: underline; text-underline-offset: 3px; }
 #feed .f-tag::before { content: '#'; display: inline-block; text-decoration: none; opacity: .7; } /* inline-block で下線の伝播を切る */
