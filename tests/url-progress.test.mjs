@@ -280,8 +280,11 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /class="note"/);
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
-  assert.match(screenHtml, /progress\.css\?v=5/);
-  assert.match(screenHtml, /progress\.js\?v=6/);
+  assert.match(screenHtml, /progress\.css\?v=6/);
+  assert.match(screenHtml, /progress\.js\?v=7/);
+  // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
+  assert.doesNotMatch(screenHtml, /右端の公開/);
+  assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
   assert.doesNotMatch(screenHtml, /globe-background/);
   assert.doesNotMatch(screenCss, /#101619/);
   assert.match(screenCss, /html\[data-theme="dark"\]/);
@@ -298,30 +301,48 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenJs, /data\.results\.find\(p => p\.url === url\)/);
   assert.match(screenJs, /offset \+ data\.results\.length >= data\.total/);
   assert.match(screenJs, /COUNCIL_MAX_PAGES/);
-  assert.match(screenJs, /detail-toggle/);
   assert.match(screenJs, /aria-expanded/);
-  // 詳細ボタンは行ごとにサイトを識別できるラベルを持ち、aria-controls で詳細行と結ばれる
+  // 開閉の操作子は行自身(行頭の再生マーク様ボタンは置かない)。行がフォーカス可能でキー操作でき、
+  // 行ごとにサイトを識別できるラベルと aria-controls を持ち、詳細行と結ばれる
+  assert.doesNotMatch(screenJs, /detail-toggle/);
+  assert.doesNotMatch(screenJs, /▸/);
+  assert.match(screenJs, /tabindex="0"/);
   assert.match(screenJs, /aria-controls="progress-detail-\$\{i\}"/);
   assert.match(screenJs, /esc\(x\.url\)\} の審議の詳細/);
   assert.match(screenJs, /Deliberation details for \$\{esc\(x\.url\)\}/);
+  assert.match(screenJs, /row\.getAttribute\('aria-controls'\)/);
   assert.match(screenJs, /detail\.id = controls/);
+  assert.match(screenJs, /addEventListener\('keydown'/);
   assert.match(screenJs, /shiro/); assert.match(screenJs, /kuro/); assert.match(screenJs, /yomogi/);
   assert.match(screenCss, /\.council-cats/);
+  // 審議の3匹には、縦フィードの吹き出し(#307)と同型・同色の猫顔アイコンが付く
+  assert.match(screenJs, /catFaceSvg/);
+  assert.match(screenJs, /CAT_FACE/);
+  assert.match(screenJs, /council-icon/);
+  assert.match(screenCss, /\.council-icon\{/);
+  // 絞り込みのボタン(絞り込む・クリア)は右寄せ
+  assert.match(screenCss, /\.filters button\[type="submit"\]\{margin-left:auto\}/);
   // スマホ幅では横スクロール前提にしない: 表は1行=1カードに積み上げ、列見出しはセルの data-label で出す
   assert.match(screenJs, /colLabels/);
   assert.match(screenJs, /data-label="\$\{esc\(L\(1\)\)\}"/);
   assert.match(screenCss, /@media\(max-width:700px\)\{[\s\S]*?\.table-wrap\{overflow:visible/);
   assert.match(screenCss, /thead\{display:none\}/);
   assert.match(screenCss, /content:attr\(data-label\)/);
-  // 背景は地球でなく、同じ色合いの地に猫のシルエット3匹(上・左下・右下)を固定する
+  // 背景は地球でなく、同じ色合いの地に猫のシルエット3匹(上・左下・右下)を固定する。
+  // 猫は図形描画でなく、画像生成で作って透過シルエットに整えた素材を使い、半透明で両テーマに馴染ませる
   assert.match(screenHtml, /class="progress-bg"/);
   assert.match(screenHtml, /class="bg-cat bg-cat-top"/);
   assert.match(screenHtml, /class="bg-cat bg-cat-bl"/);
   assert.match(screenHtml, /class="bg-cat bg-cat-br"/);
+  assert.match(screenHtml, /src="\/progress-bg-shiro\.png"/);
+  assert.match(screenHtml, /src="\/progress-bg-kuro\.png"/);
+  assert.match(screenHtml, /src="\/progress-bg-yomogi\.png"/);
+  assert.doesNotMatch(screenHtml, /bgcat-/);
   assert.match(screenCss, /\.progress-bg\{position:fixed/);
   assert.match(screenCss, /\.bg-cat-top\{[^}]*rotate\(180deg\)/);
-  assert.match(screenCss, /\.paint-kuro/);
-  assert.match(screenCss, /\.cat-stripes/);
+  assert.doesNotMatch(screenCss, /\.paint-|\.cat-stripes/);
+  assert.match(screenCss, /\.bg-cat-bl\{[^}]*opacity:\.13/);
+  assert.match(screenCss, /html\[data-theme="dark"\] \.bg-cat-bl\{opacity:\.40\}/);
 });
 
 test('GET /api/progress sets the browser API cache policy and database failures are not cached', async () => {
