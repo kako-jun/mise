@@ -176,9 +176,37 @@ def quote_in(quote, src):
 
 
 # ------------------------------------------------------------------ one cat
-def one_call(ctx, cat, user_text, note, max_tokens=MAX_TOKENS):
-    """reserve -> call -> settle. Returns (msg|None, problem|None). Raises js.BudgetExceeded / js.LedgerSettleError."""
+def one_call(ctx, cat, user_text, note, max_tokens=MAX_TOKENS, identity_keys=()):
+    """reserve -> call -> settle. Returns (msg|None, problem|None). Raises js.BudgetExceeded / js.LedgerSettleError.
+    With ctx.batch_api set, the Message Batches path (js.batch_call's machinery, half price, 1h prompt cache) is used and
+    the problem may be js.BATCH_PENDING (the batch has not ended; the caller gives the claim back and votes again later)."""
     model = MODELS[cat]
+    if ctx.batch_api is not None:
+        import batch_stage as bs
+        params = {"model": model, "max_tokens": max_tokens,
+                  "system": [{"type": "text", "text": PROMPTS[cat], "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+                  "messages": [{"role": "user", "content": user_text}],
+                  "output_config": {"format": {"type": "json_schema", "schema": SCHEMA}}}
+        th = llm_pipeline.thinking_param(model, True)
+        if th:
+            params["thinking"] = th
+        try:
+            wc, _ = judge.worst_case(model, PROMPTS[cat] + json.dumps(SCHEMA), user_text, max_tokens, batch=True, cache_ttl="1h")
+        except judge.BudgetExceeded as e:
+            return None, f"prompt too large: {e}"[:200]
+        if ctx.stop:
+            raise js.BudgetExceeded(ctx.stop)
+        if ctx.batch_session is None:
+            ctx.batch_session = bs.BatchSession(ctx.ledger.client, ctx.ledger, ctx.batch_api, ctx.log)
+        try:
+            return ctx.batch_session.call(stage=f"deliberate:{cat}", identity_keys=list(identity_keys), params=params,
+                                          model=model, worst_usd=wc, note=note)
+        except bs.BatchRefused as e:
+            ctx.stop = f"API refused the request: {e}"[:200]
+            raise js.BudgetExceeded(ctx.stop) from None
+        except js.LedgerSettleError:
+            ctx.stop = "ledger error"
+            raise
     params = {"model": model, "max_tokens": max_tokens,
               "system": [{"type": "text", "text": PROMPTS[cat], "cache_control": {"type": "ephemeral"}}],
               "messages": [{"role": "user", "content": user_text}],
@@ -220,11 +248,13 @@ def ask(ctx, cat, src, user_text, row):
     problem, mt = None, MAX_TOKENS
     for attempt in (1, 2):
         try:
-            msg, problem = one_call(ctx, cat, user_text, f"deliberate:{cat}", mt)
+            msg, problem = one_call(ctx, cat, user_text, f"deliberate:{cat}", mt, identity_keys=[row["identity_key"]])
         except js.BudgetExceeded as e:
             ctx.stop = ctx.stop or str(e)
             return None, STOP
         if msg is None:
+            if problem == js.BATCH_PENDING:
+                return None, problem      # the batch has not ended: not a failure; the row is voted again later
             if problem and (problem.startswith("no answer") or problem.startswith("prompt too large")):
                 return None, problem      # ambiguous / hopeless: not sent again
             continue
@@ -384,16 +414,18 @@ def select_rows(client, limit):
 
 
 class Ctx:
-    def __init__(self, llm, ledger, log):
+    def __init__(self, llm, ledger, log, batch_api=None):
         self.llm, self.ledger, self.log = llm, ledger, log
+        self.batch_api = batch_api        # None = synchronous call; set = Message Batches (#284)
+        self.batch_session = None
         self.lock = threading.Lock()
         self.consecutive_failures = 0
         self.stop = None
 
 
-def run(client, *, limit, apply, log=print, llm=None, budget_month=js.MONTHLY_CAP_USD, concurrency=1, heartbeat=None, llm_enabled=True):
+def run(client, *, limit, apply, log=print, llm=None, budget_month=js.MONTHLY_CAP_USD, concurrency=1, heartbeat=None, llm_enabled=True, batch_api=None):
     stats = {"selected": 0, "deliberated": 0, "approved": 0, "rejected": 0, "meeting": 0, "cat_failed": 0, "write_failed": 0,
-             "lost_claim": 0, "described": 0, "describe_failed": 0, "describe_cost_usd": 0.0, "cost_usd": 0.0, "budget_stopped": False, "stopped": None, "dry_run": not apply}
+             "lost_claim": 0, "described": 0, "describe_failed": 0, "describe_cost_usd": 0.0, "cost_usd": 0.0, "batch_pending": 0, "budget_stopped": False, "stopped": None, "dry_run": not apply}
     rows = select_rows(client, limit)   # public bodies are voted like any other site (#306)
     stats["selected"] = len(rows)
     ledger = js.Ledger(client, judge.new_run_id(), budget_month)
@@ -411,10 +443,10 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=js.MONTHLY_CA
         if not os.environ.get("ANTHROPIC_API_KEY"):
             raise RuntimeError("ANTHROPIC_API_KEY is not set (the value is never printed)")
         llm = js.default_llm
-    ctx = Ctx(llm, ledger, log)
+    ctx = Ctx(llm, ledger, log, batch_api=batch_api)
     # describe-after-approve: its own Ledger object on the SAME run id and cap (the cap is read from D1, so it is shared), only to show its cost
     dledger = js.Ledger(client, ledger.run_id, budget_month)
-    jctx = js.attach_tag_vocab(js.Ctx(llm, dledger, log, judge.load_categories()), client)
+    jctx = js.attach_tag_vocab(js.Ctx(llm, dledger, log, judge.load_categories(), batch_api=batch_api), client)
     dlock = threading.Lock()
     fatal = []
 
@@ -464,8 +496,8 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=js.MONTHLY_CA
                         ctx.stop = ctx.stop or jctx.stop
         if problem == STOP:
             problem = ctx.stop or "stopped"
-        if out is None and js.llm_unavailable(ctx.stop):
-            return None   # the LLM became unusable (#308): not the row's result; the claim is given back and it is voted again later
+        if out is None and (js.llm_unavailable(ctx.stop) or problem == js.BATCH_PENDING):
+            return None   # the LLM became unusable (#308) or its batch has not ended (#284): not the row's result; the claim is given back and it is voted again later
         if out is None:
             count("describe_failed")
             log(f"deliberate: describe of {row['identity_key']} failed ({problem})"[:300])
@@ -489,7 +521,7 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=js.MONTHLY_CA
             if gate_of(client, row) in DESCRIBABLE:   # an approval would also need the describe (and maybe a triage)
                 cands = [js.candidate_from_row(js.defang_row(full_row(client, row)))]
                 need += [js.stage_worst(jctx, "triage", js.TRIAGE_MODEL, cands), js.stage_worst(jctx, "describe", js.DESCRIBE_MODEL, cands)]
-            room = js.has_headroom(ledger, need)
+            room = js.has_headroom(ledger, need, batch=ctx.batch_api is not None)
         except Exception as e:  # noqa: BLE001 - D1 error: nothing was voted
             ctx.stop = ctx.stop or f"D1 error ({type(e).__name__})"
             best_effort(unclaim_statements(row, lease))
@@ -504,6 +536,10 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=js.MONTHLY_CA
                 v, p = ask(ctx, cat, src, user_text, row)
                 if p == STOP:
                     best_effort(unclaim_statements(row, lease))   # the run stops; the row is voted again next time
+                    return
+                if p == js.BATCH_PENDING:
+                    count("batch_pending")
+                    best_effort(unclaim_statements(row, lease))   # a cat's batch has not ended: the row is voted again next time (the batch is collected by input_hash, never re-submitted)
                     return
                 votes[cat] = v
                 if v is None:

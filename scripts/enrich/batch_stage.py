@@ -1,0 +1,214 @@
+"""Common Message Batches plumbing for the online enrichment pipeline (#284): submit -> (other rows go on) -> collect.
+
+Used by judge_stage.call (triage / describe / requalify, which is describe_row) and deliberate_stage.one_call (the three cats).
+State lives ONLY in production D1: one llm_batches row per request (migration 0044) plus the usual llm_ledger reservation.
+No local file is read or written. The batch transport is an injectable seam (submit / status / results), so tests use a fake
+batch API and a fake D1; the default transport is AnthropicBatchClient (judge.http, the repo's own HTTP).
+
+Money: the caller computes the worst case with judge.worst_case(..., batch=True) (half price) and this module reserves it
+(mode='batch') BEFORE submitting, then settles the same ledger row with judge.usage_cost(..., batch=True) when the result is
+collected. errored / expired / canceled requests are not billed by the API, so their reservation is released. A settle that
+fails raises the ledger's LedgerSettleError unchanged (the reservation stays; the runner stops with exit 5).
+
+No double submit: before submitting, an unfinished llm_batches row with the same input_hash (the hash of the exact params)
+is collected / polled instead. A batch that is not ended yet yields the problem BATCH_PENDING: the caller leaves its rows
+claimed ('reviewing' / the deliberation lease) and moves on to other rows; a later run re-enters the same call, finds the
+llm_batches row and collects it then. Resend condition: the API reports the request expired / canceled, or a row stays
+'submitted' / 'submit_unknown' for more than EXPIRY_HOURS (the API's own limit is 24h, +1h grace) -- then the reservation
+is released, the row is marked 'expired' and the request may be submitted again.
+"""
+import hashlib
+import json
+import os
+import sys
+import uuid
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+for _sub in ("scripts/pipeline", "scripts/llm"):
+    _p = os.path.join(ROOT, _sub)
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+import judge  # noqa: E402
+
+BATCH_PENDING = "batch:pending"          # problem marker: submitted (or still running); not a failure, no attempt is counted
+BATCH_EXPIRED = "batch:expired"          # internal marker: the request may be submitted again (reservation already released)
+MAX_OPEN_BATCHES = 20                    # distinct unfinished batch ids in D1, across runs (bounds API queue + reserved money)
+MAX_SUBMITS_PER_RUN = 100                # new batches one stage run (one BatchSession) may submit
+EXPIRY_HOURS = 25                        # API batches end within 24h; +1h grace before a stuck row is treated as expired
+OPEN_STATUSES = ("submitted", "submit_unknown")
+D1_NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
+
+
+class BatchRefused(Exception):
+    """The API answered the submit with an error: nothing was queued or billed; the reservation has been released."""
+
+
+class BatchLimit(Exception):
+    """A configured cap (open batches / submits per run) is reached: submit nothing more this run."""
+
+
+# ------------------------------------------------------------------ transport (the injectable seam)
+class AnthropicBatchClient:
+    """The real Message Batches transport, on judge.http (API key from the environment, never printed).
+
+    submit(requests) -> the created batch dict; status(batch_id) -> the batch dict; results(batch_id, batch) -> the parsed
+    JSONL result rows ([{custom_id, result}, ...], in the API's own order, which is NOT the submit order).
+    judge.http re-sends only idempotent requests (GET) and 429/5xx answers; a POST that gets no answer raises
+    judge.AmbiguousRequest, which the caller treats as 'submit_unknown'."""
+
+    def submit(self, requests):
+        return judge.http("POST", judge.API + "/batches", {"requests": requests})
+
+    def status(self, batch_id):
+        return judge.http("GET", f"{judge.API}/batches/{batch_id}")
+
+    def results(self, batch_id, batch):
+        url = (batch or {}).get("results_url") or f"{judge.API}/batches/{batch_id}/results"
+        raw = judge.http("GET", url, raw=True)
+        return [json.loads(line) for line in raw.splitlines() if line.strip()]
+
+
+def default_batch_api():
+    return AnthropicBatchClient()
+
+
+def params_hash(params):
+    return hashlib.sha256(json.dumps(params, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def open_batch_count(client):
+    rows = client.query("SELECT COUNT(DISTINCT batch_id) AS n FROM llm_batches WHERE status IN ('submitted','submit_unknown')")
+    return int(rows[0]["n"]) if rows else 0
+
+
+# ------------------------------------------------------------------ session (one stage run's submit / collect)
+class BatchSession:
+    """ledger: judge_stage.Ledger (reserve / settle / release, duck-typed so this module never imports judge_stage).
+    Its BudgetExceeded / LedgerSettleError propagate unchanged."""
+
+    def __init__(self, client, ledger, api, log=print):
+        self.client, self.ledger, self.api, self.log = client, ledger, api, log
+        self.submits = 0
+
+    # -- bookkeeping rows
+    def _insert(self, row):
+        self.client.query(
+            f"INSERT INTO llm_batches (batch_id,custom_id,stage,run,identity_keys,input_hash,model,ledger_id,reserved_usd,status,created_at,updated_at) "
+            f"VALUES (?,?,?,?,?,?,?,?,?,'submitted',{D1_NOW},{D1_NOW})",
+            [row["batch_id"], row["custom_id"], row["stage"], row["run"], json.dumps(row["identity_keys"], ensure_ascii=False),
+             row["input_hash"], row["model"], row["ledger_id"], row["reserved_usd"]])
+
+    def _mark(self, row, status, error=None, result_json=None):
+        self.client.query(f"UPDATE llm_batches SET status=?, error=?, result_json=?, updated_at={D1_NOW} WHERE batch_id=? AND custom_id=?",
+                          [status, (error or "")[:200] or None, result_json, row["batch_id"], row["custom_id"]])
+
+    def _pending_row(self, input_hash):
+        rows = self.client.query(
+            "SELECT * FROM llm_batches WHERE input_hash=? AND status IN ('submitted','submit_unknown','collected') "
+            "ORDER BY created_at DESC LIMIT 1", [input_hash])
+        return rows[0] if rows else None
+
+    def _stuck(self, row):
+        rows = self.client.query("SELECT 1 AS x FROM llm_batches WHERE batch_id=? AND custom_id=? "
+                                 f"AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{EXPIRY_HOURS} hours')",
+                                 [row["batch_id"], row["custom_id"]])
+        return bool(rows)
+
+    def _expire(self, row, why):
+        """Not billed (expired / canceled / never collectable): release the reservation and free the request for a resend.
+        A release that fails raises LedgerSettleError (the reservation stays; exit 5) -- never silently dropped."""
+        if row.get("ledger_id"):
+            self.ledger.release(row["ledger_id"], f"batch {why}")
+        self._mark(row, "expired", why)
+
+    # -- one request, submit or collect
+    def call(self, *, stage, identity_keys, params, model, worst_usd, note):
+        """-> (msg | None, problem | None). problem == BATCH_PENDING when the batch has not ended yet."""
+        ih = params_hash(params)
+        for _attempt in range(2):      # at most one resend per call (after an expiry)
+            row = self._pending_row(ih)
+            if row is not None:
+                if row["status"] == "collected" and row.get("result_json"):
+                    return json.loads(row["result_json"]), None   # already collected and settled: never submit (or bill) twice
+                msg, problem = self._poll(row, note)
+                if problem != BATCH_EXPIRED:
+                    return msg, problem
+                continue               # expired: fall through and submit again
+            return self._submit(stage, identity_keys, params, model, worst_usd, note, ih)
+        return None, BATCH_PENDING
+
+    def _submit(self, stage, identity_keys, params, model, worst_usd, note, ih):
+        if self.submits >= MAX_SUBMITS_PER_RUN:
+            return None, BATCH_PENDING
+        if open_batch_count(self.client) >= MAX_OPEN_BATCHES:
+            self.log(f"batch: {MAX_OPEN_BATCHES} batches already open; submitting nothing more this run")
+            return None, BATCH_PENDING
+        rid = self.ledger.reserve(worst_usd, model, note, mode="batch")
+        custom_id = uuid.uuid4().hex
+        row = {"batch_id": "local:" + custom_id, "custom_id": custom_id, "stage": stage, "run": self.ledger.run_id,
+               "identity_keys": list(identity_keys), "input_hash": ih, "model": model, "ledger_id": rid,
+               "reserved_usd": round(worst_usd, 6), "status": "submitted"}
+        self._insert(row)
+        self.submits += 1
+        try:
+            batch = self.api.submit([{"custom_id": custom_id, "params": params}])
+        except (Exception, judge.AmbiguousRequest) as e:  # noqa: BLE001 - no answer: the batch may exist; keep row + reservation
+            if judge.answered_with_error(e):               # the API itself refused: nothing queued, nothing billed
+                self.ledger.release(rid, f"batch refused: {e}"[:200])
+                self._mark(row, "failed", f"refused: {e}")
+                raise BatchRefused(str(e)[:300]) from None
+            self._mark(row, "submit_unknown", type(e).__name__)
+            self.log(f"batch: submit of {custom_id} got no answer ({type(e).__name__}); llm_batches row kept as submit_unknown")
+            return None, BATCH_PENDING
+        row["batch_id"] = batch["id"]
+        self.client.query(f"UPDATE llm_batches SET batch_id=?, updated_at={D1_NOW} WHERE batch_id=? AND custom_id=?",
+                          [batch["id"], "local:" + custom_id, custom_id])
+        return self._poll(row, note)
+
+    def _poll(self, row, note):
+        """Collect / check one llm_batches row. -> (msg | None, problem | None | BATCH_PENDING | BATCH_EXPIRED)."""
+        if row["batch_id"].startswith("local:") or row["status"] == "submit_unknown":
+            if self._stuck(row):
+                self._expire(row, "submit result unknown for over 24h; treated as expired")
+                return None, BATCH_EXPIRED
+            return None, BATCH_PENDING
+        try:
+            batch = self.api.status(row["batch_id"])
+        except (Exception, judge.AmbiguousRequest) as e:  # noqa: BLE001 - a status check is a read; a failure now is retried next run
+            self.log(f"batch: status of {row['batch_id']} failed ({type(e).__name__}); left submitted")
+            return None, BATCH_PENDING
+        status = batch.get("processing_status")
+        if status != "ended":
+            if self._stuck(row):   # past the API's own 24h (+ grace) a batch can no longer end normally: treat as expired
+                self._expire(row, f"batch still '{status}' after {EXPIRY_HOURS}h")
+                return None, BATCH_EXPIRED
+            return None, BATCH_PENDING
+        try:
+            results = self.api.results(row["batch_id"], batch)
+        except (Exception, judge.AmbiguousRequest) as e:  # noqa: BLE001 - ended but unreadable now: collect next run
+            self.log(f"batch: results of {row['batch_id']} failed ({type(e).__name__}); left submitted")
+            return None, BATCH_PENDING
+        mine = next((r for r in results if r.get("custom_id") == row["custom_id"]), None)
+        if mine is None:
+            self.log(f"batch: {row['batch_id']} ended without a result for {row['custom_id']}; left submitted")
+            return None, BATCH_PENDING
+        res = mine.get("result") or {}
+        rtype = res.get("type")
+        if rtype == "succeeded":
+            msg = res.get("message") or {}
+            usage = msg.get("usage", {}) or {}
+            # settle BEFORE marking collected: a settle failure raises LedgerSettleError and the row stays
+            # 'submitted', so the next run collects (and settles) it again instead of losing the cost.
+            self.ledger.settle(row["ledger_id"], usage, judge.usage_cost(row["model"], usage, batch=True), note)
+            self._mark(row, "collected", result_json=json.dumps(msg, ensure_ascii=False))
+            return msg, None
+        if rtype == "expired" or rtype == "canceled":
+            self._expire(row, f"batch result {rtype}")
+            return None, BATCH_EXPIRED
+        # errored: not billed
+        err = res.get("error") or {}
+        msg = f"batch errored: {err.get('type', 'error')}: {err.get('message', '')}"[:200]
+        if row.get("ledger_id"):
+            self.ledger.release(row["ledger_id"], msg)
+        self._mark(row, "failed", msg)
+        return None, msg

@@ -115,8 +115,17 @@ def judge_unapproved_window(client):
 
 
 def stale_reserves(client):
-    return int(client.query("SELECT COUNT(*) AS n FROM llm_ledger WHERE kind='reserve' "
-                            f"AND ts < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{int(STALE_RESERVE_HOURS)} hours')")[0]['n'])
+    """古い reserve の件数。ただし Message Batches の未完了バッチに紐づく reserve は数えない(#284: バッチは最長 24 時間
+    かかり、その間 reserve が残るのは正常。バッチ側の期限切れ処理が 25 時間で解放する)。llm_batches が無い D1
+    (migration 0044 未適用)では従来の数え方に落とす。"""
+    try:
+        return int(client.query("SELECT COUNT(*) AS n FROM llm_ledger WHERE kind='reserve' "
+                                f"AND ts < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{int(STALE_RESERVE_HOURS)} hours') "
+                                "AND NOT EXISTS (SELECT 1 FROM llm_batches b WHERE b.ledger_id=llm_ledger.id "
+                                "AND b.status IN ('submitted','submit_unknown'))")[0]['n'])
+    except Exception:
+        return int(client.query("SELECT COUNT(*) AS n FROM llm_ledger WHERE kind='reserve' "
+                                f"AND ts < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{int(STALE_RESERVE_HOURS)} hours')")[0]['n'])
 
 
 def progress_counts(client):
@@ -197,6 +206,11 @@ def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=Non
         if apply:
             raise Stop(1, msg)
         out('WARNING ' + msg)
+    if llm_active and not client.query("SELECT name FROM sqlite_master WHERE type='table' AND name='llm_batches'"):
+        msg = 'pre-flight: llm_batches が無い。migration 0044 を先に本番へ適用してから実行する(#284 のバッチ管理表)'
+        if apply:
+            raise Stop(1, msg)
+        out('WARNING ' + msg)
     if apply:
         try:
             out(f'pre-flight: Time Travel bookmark = {bookmark_fn(client)}')
@@ -230,7 +244,7 @@ def note_llm(stage, s, state, clock, out):
     return False
 
 
-def run_round(client, n, active, limits, apply, out, *, budget_month, concurrency, max_publish_per_day, fetch, llm, lease, hb, state, clock):
+def run_round(client, n, active, limits, apply, out, *, budget_month, concurrency, max_publish_per_day, fetch, llm, lease, hb, state, clock, batch_api=None):
     """1 回分。-> (その回の各段の stats, 何か選ばれたか)。止める時は Stop。state['final'] は最後に返す終了コード(判定の費用ガード)。"""
     res, selected = {}, 0
 
@@ -261,7 +275,7 @@ def run_round(client, n, active, limits, apply, out, *, budget_month, concurrenc
         guard_lease()
         llm_on = guard_on and not llm_blocked()
         s = judge_stage.run(client, limit=limits['judge'], apply=apply, log=out, llm=llm, budget_month=budget_month, concurrency=concurrency,
-                            heartbeat=beat, llm_enabled=llm_on, priority=state['sel']['judge'])
+                            heartbeat=beat, llm_enabled=llm_on, priority=state['sel']['judge'], batch_api=batch_api)
         res['judge'] = s
         down = note_llm('judge', s, state, clock, out)
         if s.get('stopped') and not down:
@@ -273,7 +287,7 @@ def run_round(client, n, active, limits, apply, out, *, budget_month, concurrenc
     if 'deliberate' in active and not llm_blocked():
         guard_lease()
         d = deliberate_stage.run(client, limit=limits['deliberate'], apply=apply, log=out, llm=llm, budget_month=budget_month, concurrency=concurrency,
-                                 heartbeat=beat, llm_enabled=guard_on)
+                                 heartbeat=beat, llm_enabled=guard_on, batch_api=batch_api)
         res['deliberate'] = d
         down = note_llm('deliberate', d, state, clock, out)
         selected += (d.get('deliberated', 0) if down else d.get('selected', 0)) if guard_on else 0
@@ -286,7 +300,7 @@ def run_round(client, n, active, limits, apply, out, *, budget_month, concurrenc
         state['delib_progress'] = False
     if 'requalify' in active and not llm_blocked():
         guard_lease()
-        rq = judge_stage.requalify(client, limit=limits['requalify'], apply=apply, log=out, llm=llm, budget_month=budget_month, heartbeat=beat, llm_enabled=guard_on)
+        rq = judge_stage.requalify(client, limit=limits['requalify'], apply=apply, log=out, llm=llm, budget_month=budget_month, heartbeat=beat, llm_enabled=guard_on, batch_api=batch_api)
         res['requalify'] = rq
         down = note_llm('requalify', rq, state, clock, out)
         selected += (rq.get('requalified', 0) + rq.get('still_held', 0) if down else rq.get('selected', 0)) if guard_on else 0
@@ -334,9 +348,11 @@ def run_round(client, n, active, limits, apply, out, *, budget_month, concurrenc
 
 def run_pipeline(client, *, stages=STAGES, limits=None, rounds=0, max_seconds=None, apply=False, budget_month=judge_stage.MONTHLY_CAP_USD,
                  concurrency=1, max_publish_per_day=None, out=print, fetch=None, llm=None, lease=None, clock=time.monotonic, bookmark_fn=time_travel_bookmark, priority='none',
-                 tag_vocab_in_prompt=False):   # 既定 none = 関数を直接呼ぶ側(テスト等)の挙動を変えない。CLI の既定は leaf
-    """-> (終了コード, 最初と最後の状態別件数)。テストは fetch / llm / lease / clock / bookmark_fn を差し込む。"""
+                 tag_vocab_in_prompt=False, batch_api=None):   # 既定 none = 関数を直接呼ぶ側(テスト等)の挙動を変えない。CLI の既定は leaf
+    """-> (終了コード, 最初と最後の状態別件数)。テストは fetch / llm / lease / clock / bookmark_fn / batch_api を差し込む。"""
     judge_stage.TAG_VOCAB_IN_PROMPT = bool(tag_vocab_in_prompt)
+    if batch_api is None and llm is None and apply:
+        batch_api = judge_stage.batch_stage.default_batch_api()   # 本番経路(#284): LLM を差し込まない実行は Message Batches で送る
     limits = {**DEFAULT_LIMITS, **(limits or {})}
     if any(not 1 <= v <= MAX_LIMIT for v in limits.values()):
         raise ValueError(f'各段の limit は 1〜{MAX_LIMIT}')
@@ -360,7 +376,7 @@ def run_pipeline(client, *, stages=STAGES, limits=None, rounds=0, max_seconds=No
         while True:
             n += 1
             res, selected = run_round(client, n, active, limits, apply, out, budget_month=budget_month, concurrency=concurrency,
-                                      max_publish_per_day=max_publish_per_day, fetch=fetch, llm=llm, lease=lease, hb=hb, state=state, clock=clock)
+                                      max_publish_per_day=max_publish_per_day, fetch=fetch, llm=llm, lease=lease, hb=hb, state=state, clock=clock, batch_api=batch_api)
             cur = progress_counts(client)
             if apply and cur == prev and selected and not state.get('delib_progress'):
                 out('WARNING 停止: この回で url_progress が 1 件も動かなかった(対象はあるが進まない。ログを確認)。終了コードは 0')
