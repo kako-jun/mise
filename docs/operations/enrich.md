@@ -105,7 +105,7 @@ UPDATE url_candidates SET review_state=NULL, review_reason=NULL, reviewed_at=NUL
 
 ## 合議段（`scripts/enrich/deliberate_stage.py`、migration 0039）
 
-判定段の審査（`approve_policy`）で決まらず `url_progress.state='candidate'` / `url_candidates.review_state='pending'` に残った行（`review_reason` が `not_pass`・`suspect_spam`・`suspect_parking`・`no_description` など）を、3 匹の猫が投票して終点へ進める。`run(client, *, limit, apply, log, llm, budget_month, concurrency, heartbeat, llm_enabled)`。ランナーでは判定段と掲載段の間（`--stages fetch,nofetch,judge,deliberate,requalify,publish`、既定は全段、`--deliberate-limit` 既定 20・上限 200）。猫の呼び出しも Message Batches 経由（#284。判定段の「LLM のバッチ呼び出し」参照）: バッチが終わっていない猫がいる行は claim を戻して次回に投票し直し（同じ `input_hash` のバッチは再送せず回収する）、統計に `batch_pending` を出す。
+判定段の審査（`approve_policy`）で決まらず `url_progress.state='candidate'` / `url_candidates.review_state='pending'` に残った行（`review_reason` が `not_pass`・`suspect_spam`・`suspect_parking`・`no_description` など）を、3 匹の猫が投票して終点へ進める。`run(client, *, limit, apply, log, llm, budget_month, concurrency, heartbeat, llm_enabled)`。ランナーでは判定段と掲載段の間（`--stages fetch,nofetch,judge,deliberate,requalify,publish,council`、既定は全段、`--deliberate-limit` 既定 20・上限 200）。猫の呼び出しも Message Batches 経由（#284。判定段の「LLM のバッチ呼び出し」参照）: バッチが終わっていない猫がいる行は claim を戻して次回に投票し直し（同じ `input_hash` のバッチは再送せず回収する）、統計に `batch_pending` を出す。
 
 - 3 匹（性格は Issue #53 で確定、指示文は `PROMPTS`）: **白猫** = 用心深い番猫（安全と法。なりすまし・著作権・個人情報・マルウェア/誘導。厳しめ、迷えば保留/却下。モデル sonnet）/ **黒猫** = 潔癖な審査員（独立性と質。広告中心・量産・パーキング。中庸。haiku）/ **よもぎ猫** = 好奇心旺盛な探検家（手作り感・個性・ニッチ・長続き。寛容、迷えば承認。haiku）。各猫は `{vote: approve|hold|reject, reason, evidence_quote?}` を返す。理由は事実の短い日本語 1 文（「スパム」などのレッテルは検証で弾く）。成人向けは属性にすぎず、それだけで reject しない（指示文に明記。成人向けの行への reject で理由が成人向けを挙げていれば無効票として 1 回再試行）。人気・流入・規模・フォロワー・被リンクは基準にしない（各指示文に明記）。入力は取得・判定段が保存した材料（`<candidate>` と `<judge_notes>`）を「信用できないデータ」として渡す。LLM にツールは無い。`evidence_quote` はサイト本文の逐語であること（`judge.quote_source` で検査）。
 - 追加の歯止め（すべて自動決定を止めて人へ回す向き。#53 の素の 2/3 多数決からの変更）:
@@ -140,6 +140,12 @@ DELETE FROM deliberations WHERE identity_key=? AND status='meeting';
 合議の最中に人が先に決めた行は、行の移動（`review_state` / `url_progress`）は claim と `pending`/`candidate` の条件で効かず、票だけが `deliberations` に残る（実行の統計では `lost_claim`）。人が決めた行は `review_state` が `pending` でなくなるので、合議段はもう選ばない（`deliberations` の `meeting` 行は記録として残す）。
 
 テスト: `tests/test_enrich_deliberate_stage.py`、`tests/test_enrich_empty_and_describe.py`（空ページの却下・補正・承認後の説明生成。実 migration の in-memory SQLite と偽 LLM）。
+
+## 審議公開段（`scripts/enrich/council_stage.py`、migration 0046、#53）
+
+審議コーナーの公開投影。ランナーの最後の段（`--stages` の `council`。LLM は使わず、件数上限も使わない）。`deliberations` の `decided` / `meeting` 行から、公開してよい項目（表示名・ホスト名・3 匹の票と理由・決定・成人向け属性のみ）を `council_posts` へ写す。`deliberations` 本体は非公開のままで、公開 API（`GET /api/council`）は投影表だけを読む。指紋（`source_hash`）が変わった行だけ書き直し、元が決着でなくなった行は消すので、再実行しても同じ結果（冪等）。dry-run は件数だけ。画面（審議コーナーのページ）は kako-jun のデザイン共有待ちで未実装。
+
+テスト: `tests/test_enrich_council_stage.py`（投影・冪等・取り消し）、`tests/council.test.mjs`（migration の形と公開 API）。
 
 ## 掲載段（`scripts/enrich/publish_stage.py`）
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""オンライン補強ランナー: 取得 -> 取得しない段(#305) -> 判定 -> 合議 -> 掲載を本番 D1 だけを正本にして回す(scripts/enrich/ の段を束ねる)。
+"""オンライン補強ランナー: 取得 -> 取得しない段(#305) -> 判定 -> 合議 -> 掲載 -> 審議コーナーの公開投影(#53)を本番 D1 だけを正本にして回す(scripts/enrich/ の段を束ねる)。
 
 ローカルに状態を持たない(ファイル・チェックポイント・ログを作らない)。出力は標準出力だけ。
 続きの位置は url_progress の状態そのもの、排他は D1 discovery_cursors のリース(source='lease', cursor_key='enrich')。
 
-  uv run python scripts/enrich_online.py [--stages fetch,nofetch,judge,deliberate,requalify,publish] [--limit N | --fetch-limit/--nofetch-limit/--judge-limit/--deliberate-limit/--publish-limit N]
+  uv run python scripts/enrich_online.py [--stages fetch,nofetch,judge,deliberate,requalify,publish,council] [--limit N | --fetch-limit/--nofetch-limit/--judge-limit/--deliberate-limit/--publish-limit N]
                                          [--rounds N] [--max-seconds S] [--budget-month USD] [--judge-concurrency 1..4] [--priority leaf|none] [--dry-run | --apply]
 
 既定は --dry-run(読むだけ。1 回だけ回し、各段の対象件数を出す)。--apply で書く。--rounds 0 は「残りが無くなるか停止条件まで」。
@@ -24,10 +24,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import discover_online as do
-from enrich import deliberate_stage, fetch_stage, judge_stage, nofetch_stage, priority as prio, publish_stage
+from enrich import council_stage, deliberate_stage, fetch_stage, judge_stage, nofetch_stage, priority as prio, publish_stage
 
-STAGES = ('fetch', 'nofetch', 'judge', 'deliberate', 'requalify', 'publish')
-DEFAULT_LIMITS = {'fetch': 60, 'nofetch': 30, 'judge': 30, 'deliberate': 20, 'requalify': 20, 'publish': 60}
+STAGES = ('fetch', 'nofetch', 'judge', 'deliberate', 'requalify', 'publish', 'council')
+DEFAULT_LIMITS = {'fetch': 60, 'nofetch': 30, 'judge': 30, 'deliberate': 20, 'requalify': 20, 'publish': 60, 'council': 200}
 STATES = ('discovered', 'queued', 'fetched', 'reviewing', 'candidate', 'approved', 'rejected', 'failed', 'blocked', 'published')
 LEASE_KEY = 'enrich'
 LEASE_TTL = 1800
@@ -361,6 +361,9 @@ def run_round(client, n, active, limits, apply, out, *, budget_month, concurrenc
             raise Stop(1, f'publish: バッチ失敗が異常({err}/{sel})')
         if apply and sel >= 10 and held / sel > PUBLISH_MAX_HELD_RATIO:
             raise Stop(1, f'publish: ゲート保留が異常({held}/{sel} > {PUBLISH_MAX_HELD_RATIO:.0%})。保留理由を確認')
+    if 'council' in active:
+        guard_lease()
+        res['council'] = council_stage.run(client, apply=apply, log=out)
     for k, v in res.items():
         table(f'round {n} {k}', {a: b for a, b in v.items() if a != 'ids'}, out)
     return res, selected
@@ -477,7 +480,7 @@ def one_shot(fn, client, apply, lease=None, out=print):
 
 def main(argv=None, *, client=None, **inject):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--stages', default=','.join(STAGES), help='fetch,nofetch,judge,deliberate,requalify,publish のうち回す段(カンマ区切り)')
+    ap.add_argument('--stages', default=','.join(STAGES), help='fetch,nofetch,judge,deliberate,requalify,publish,council のうち回す段(カンマ区切り。council は審議コーナーの公開投影で件数上限を使わない)')
     ap.add_argument('--limit', type=int, default=None, help='全段共通の 1 回あたりの件数(段別指定が優先)')
     for s in STAGES:
         ap.add_argument(f'--{s}-limit', type=int, default=None, help=f'{s} 段の 1 回あたりの件数(既定 {DEFAULT_LIMITS[s]})')
