@@ -15,8 +15,9 @@ by the normalized URL key, import_requests.key_of(final_url or url)). The dedup 
 dedup-skipped row's fr- id is never inserted into D1, so counting it as listed would emit a DELETE for a site id that
 does not exist while the twin row that WAS listed is judged on its own. Approved rows that fail any of these checks are
 counted in the report as not listed (with the reason), never as candidates. Approved judgements with no frontier row
-at all fall out of the INNER JOIN and out of every count below; the report notes how many there were (a ledger
-inconsistency worth reconciling against the real ledger, not a delisting target).
+at all fall out of the INNER JOIN, so they are neither listed nor not-listed; the report still counts them in the
+approved total and notes how many there were (a ledger inconsistency worth reconciling against the real ledger,
+not a delisting target).
 
   site_kind = individual (LLM judgement), freshness = stale, confidence = high, exempt = none, AND a deterministic
   freshness_signal_at that is STALE_YEARS (3) or more years old and is not only a copyright year
