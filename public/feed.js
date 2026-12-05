@@ -23,6 +23,10 @@
   const storage = { get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
     sget(k) { try { return sessionStorage.getItem(k); } catch (_) { return null; } }, sset(k, v) { try { sessionStorage.setItem(k, v); } catch (_) {} } };
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const landLow = matchMedia('(orientation: landscape) and (max-height: 500px)'); // 横向き・低丈(#260。feed.css の同条件と揃える)
+  // 長文欄(.f-long)のフォーカス可否: 展開時はいつも可。折りたたみ時は、横向き・低丈で枠内スクロールになる間だけ可にする
+  // (縦向きの折りたたみ時は行クランプでスクロールできないため、従来どおり -1)
+  const longTabIndex = on => (on || landLow.matches) ? 0 : -1;
   const words = {
     ja: { searchLabel: 'サイトを検索', clearSearch: '検索語を消去', moreInList: '続きは箇条書きで見る', seen: '見たサイト', seenTitle: n => `見たサイト: ${n}件(タップで詳細)`, seenClose: '閉じる', untilNext: n => `次の節目まであと ${n}件`, topMilestone: 'すべての節目に到達', byMonth: '月ごと', byCountry: '国別', byCat: 'カテゴリ別', exportJson: 'JSONを書き出す', importJson: 'JSONを読み込む', importOk: n => `${n}件を取り込みました`, importBad: '読み込めませんでした', seenNote: 'この端末だけに保存されています。', noCountry: '国不明',
       directoryTitle: '箇条書きに戻る', autoPause: '自動送りを一時停止', autoPauseTitle: p => p ? '自動送りは一時停止中(押すと再開)' : '押すと自動送りを一時停止', noteFail: '一部の読み込みに失敗しました。', open: 'サイトを開く', openNew: '新しいタブで開く', more: 'もっと見る', less: '閉じる', next: '次へ', prev: '前へ', position: (c, n) => `${n}件中 ${c}件目`, checked: '最終チェック', belongs: 'カテゴリ', uncategorized: '未分類', end: n => `ここまでです（${n}件）。`, top: '最初に戻る', reshuffle: '並びを変えてもう一度', empty: '条件に合うサイトはありません。', error: 'データを取得できませんでした。再読み込みしてください。', loading: '読み込み中', feedLabel: 'サイトのフィード', hint: 'j / k または ↑ ↓ で移動', fallback: '' },
@@ -207,10 +211,10 @@
     const lt = longText(s);
     if (lt) {
       const cap = document.createElement('div'); cap.className = 'f-cap'; cap.dataset.mock = lt.mock ? 'true' : 'false';
-      const lp = document.createElement('p'); lp.className = 'f-long'; lp.id = `f-long-${i}`; lp.textContent = lt.text;
+      const lp = document.createElement('p'); lp.className = 'f-long'; lp.id = `f-long-${i}`; lp.textContent = lt.text; lp.tabIndex = longTabIndex(false);
       if (language === 'en' && !s.long_description_en && !lt.mock) lp.lang = 'ja';
       const more = document.createElement('button'); more.type = 'button'; more.className = 'f-more'; more.setAttribute('aria-expanded', 'false'); more.setAttribute('aria-controls', lp.id); more.textContent = t('more');
-      const toggle = () => { const on = cap.classList.toggle('is-open'); more.setAttribute('aria-expanded', String(on)); more.textContent = t(on ? 'less' : 'more'); lp.tabIndex = on ? 0 : -1; if (!on) lp.scrollTop = 0; };
+      const toggle = () => { const on = cap.classList.toggle('is-open'); more.setAttribute('aria-expanded', String(on)); more.textContent = t(on ? 'less' : 'more'); lp.tabIndex = longTabIndex(on); if (!on) lp.scrollTop = 0; };
       more.addEventListener('click', toggle);
       lp.addEventListener('click', () => { if (String(getSelection()).length) return; toggle(); });
       cap.append(lp, more); body.append(cap);
@@ -599,6 +603,7 @@
     const panel = mk('div', 'f-panel', { id: 'f-panel', role: 'region', 'aria-label': t('seen'), hidden: '' });
     path = requestedPath;
     loadSeen(); // バーを組み立てる前に累計を読んでおき、renderBar() の updateSeenBadge() が初回描画から実値を出す。loadSeen 自体は端末内保存の同期読みで API は待たない。前倒しが要るのは、以前は loadSeen の後にバッジを再描画する経路が fetch 完了後の renderList() まで無く、数字がそれまで空のまま遅れて出て、隣の猫がずれていたため(#332)
+    landLow.addEventListener('change', () => { for (const el of root.querySelectorAll('.f-long')) { const cap = el.closest('.f-cap'); el.tabIndex = longTabIndex(!!cap && cap.classList.contains('is-open')); } }); // 向きが変わったら長文欄のフォーカス可否を追随させる(#260)
     root.append(bar, scroller, nav, hint, panel, progress); renderBar(); new ResizeObserver(() => root.style.setProperty('--bar-h', bar.offsetHeight + 'px')).observe(bar); new ResizeObserver(() => { clearIdlePan(); panFit(activeHeroes()); }).observe(scroller); document.body.append(root);
     scroller.addEventListener('scroll', () => { lastScrollAt = performance.now(); kick(); window.dispatchEvent(new Event('mise-globe-busy')); scheduleWindow(); }, { passive: true }); bindSettle();
     scroller.addEventListener('scrollend', () => { lastScrollAt = -1e9; seenIfSettled(); }); // スクロール中は背面の地球の描画を休ませる(#196)
