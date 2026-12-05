@@ -55,7 +55,7 @@ NOT_LISTED_REASONS = (
     ("state_not_candidate", "frontier の状態が candidate でない（掲載後に rejected / deferred 等へ移った）"),
     ("verdict_not_exportable", "spam_verdict が pass / suspect でない（書き出し対象外）"),
     ("no_description", "紹介文が欠ける（日英どちらか、または両方）"),
-    ("no_valid_category", "有効なカテゴリが無い"),
+    ("no_valid_category", "有効なカテゴリが無い（壊れた値を含む）"),
     ("duplicate_url", "正規化 URL が先行する承認済み行と重複する（書き出しで先行行だけが載る）"),
 )
 
@@ -110,7 +110,11 @@ def not_listed_reason(row, seen_url_keys):
         return "verdict_not_exportable"
     if not (row.get("description_ja") and row.get("description_en")):
         return "no_description"
-    if not approve_policy.valid_categories(row.get("categories")):
+    try:
+        has_category = bool(approve_policy.valid_categories(row.get("categories")))
+    except (ValueError, TypeError):
+        has_category = False  # a broken categories value (e.g. invalid JSON) is a ledger anomaly, not a valid category: count it and move on (like an unparseable signal date)
+    if not has_category:
         return "no_valid_category"
     url_key = export_approved_sql.import_requests.key_of(row.get("final_url") or row.get("url") or "")
     if url_key in seen_url_keys:
@@ -159,7 +163,9 @@ def plan(rows, today=None):
         row = dict(r)
         why = not_candidate_reason(row, today)
         if why is None:
-            assert approve_policy.stale_evidence(row, today)  # the two readings of the rule must agree
+            # The two readings of the rule must agree. Checked explicitly, not with assert (python -O drops asserts).
+            if not approve_policy.stale_evidence(row, today):
+                raise ValueError(f"not_candidate_reason and stale_evidence disagree for {row.get('key')!r}")
             candidates.append(row)
         else:
             reasons[why] += 1
@@ -205,14 +211,14 @@ def build_report(rows, candidates, reasons, today, db_label, skipped=None, orpha
              "",
              f"- 実行日: {today.isoformat()}（基準日。この日付で 3 年判定をする）",
              f"- 台帳: {db_label}（読み取り専用。本番 D1 には接続していない）",
-             f"- 対象: 台帳で承認済み {approved} 件のうち、掲載書き出し（export_approved_sql.py）の条件を満たし"
+             f"- 対象: 台帳で承認済み {approved + orphans} 件のうち、掲載書き出し（export_approved_sql.py）の条件を満たし"
              f"実際に `fr-` として書き出される行（既掲載） {len(rows)} 件",
              f"- 基準: 個人サイト（site_kind=individual）・LLM が停止と判定（freshness=stale、信頼度 high）・"
              f"決定論の日付が {cutoff} 以前（3 年以上前。© の年だけは証拠にしない）・例外（exempt）なし。"
              f"判定は approve_policy.stale_evidence() をそのまま使う"]
     if orphans:
-        lines.append(f"- 注意: frontier 行が無い承認済み判定が {orphans} 件ある（台帳の不整合。対象の件数には含めていない。"
-                     f"実台帳での件数突き合わせ時に確認すること）")
+        lines.append(f"- 注意: frontier 行が無い承認済み判定が {orphans} 件ある（台帳の不整合。承認済みの総数には含めたが、"
+                     f"対象の件数には含めていない。実台帳での件数突き合わせ時に確認すること）")
     if skipped:
         lines += ["",
                   f"承認済みだが既掲載でない行: {sum(skipped.values())} 件（候補にはしない。内訳は下記）",
@@ -242,8 +248,8 @@ def build_report(rows, candidates, reasons, today, db_label, skipped=None, orpha
         for row in candidates:
             url = row["final_url"] or row["url"]
             lines.append(f"| {_cell(row['key'])} | {_cell(row.get('title'))} | {export_approved_sql.site_id(row['key'])} | {_cell(url)} | "
-                         f"{row['freshness_signal_at']} | {row['freshness_source']} | {row['freshness']} | "
-                         f"{row['exempt']} | {row['confidence']} |")
+                         f"{_cell(row['freshness_signal_at'])} | {_cell(row['freshness_source'])} | {_cell(row['freshness'])} | "
+                         f"{_cell(row['exempt'])} | {_cell(row['confidence'])} |")
     lines += ["", "候補 SQL（このレポートと対のファイル）は人が内容を確認してから通常の D1 手順で適用する。"
               "この再点検では台帳も D1 も変更していない。",
               "注意: 候補 SQL が消すのは候補行の `fr-` id だけ。同じサイトが別の id（`pb-` や手動登録など）で"

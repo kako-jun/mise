@@ -22,6 +22,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
@@ -217,6 +218,28 @@ class ExportScope(unittest.TestCase):
         ])
         self.assertEqual([r['key'] for r in listed], ['categorised.example.jp'])
         self.assertEqual(dict(skipped), {'no_valid_category': 2})
+
+    def test_broken_categories_json_is_not_listed_and_does_not_crash(self):
+        # 壊れた JSON の categories は台帳の異常値: 全体を落とさず「有効なカテゴリが無い」に数える
+        listed, skipped, _ = self.scope([
+            row(key='categorised.example.jp'),
+            row(key='broken-cats.example.jp', categories='[broken'),
+        ])
+        self.assertEqual([r['key'] for r in listed], ['categorised.example.jp'])
+        self.assertEqual(dict(skipped), {'no_valid_category': 1})
+
+    def test_main_survives_a_broken_categories_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            db_path = td / 'ledger.sqlite'
+            make_ledger(db_path, [row(key='ok.example.jp'),
+                                  row(key='broken-cats.example.jp', categories='{"unclosed"')])
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = rs.main(['--db', str(db_path), '--today', TODAY.isoformat(),
+                              '--report', str(td / 'report.md'), '--sql', str(td / 'delist.sql')])
+            self.assertEqual(rc, 0)
+            self.assertIn('listed=1', out.getvalue())
 
     def test_duplicate_url_is_not_listed(self):
         # build() の正規化 URL 重複スキップ: 先行行（key 順）だけが載り、後行は duplicate_url
@@ -437,6 +460,32 @@ class ReportBreakdown(unittest.TestCase):
         report = rs.build_report(rows, candidates, reasons, TODAY, 'ledger.sqlite')
         self.assertIn('**非掲載化の候補: 0 件**', report)
         self.assertIn('候補は無い。', report)
+
+    def test_approved_total_includes_orphans(self):
+        # 承認済みの総数は frontier 行の無い承認済み（orphans）を含み、内訳が足し合うと読める
+        rows = [row(key='listed.example.jp')]
+        candidates, reasons = rs.plan(rows, TODAY)
+        report = rs.build_report(rows, candidates, reasons, TODAY, 'ledger.sqlite', orphans=2)
+        self.assertIn('台帳で承認済み 3 件のうち', report)
+        self.assertIn('frontier 行が無い承認済み判定が 2 件ある', report)
+        self.assertIn('承認済みの総数には含めたが', report)
+
+    def test_candidate_table_escapes_all_cells(self):
+        # key・サイト名・URL 以外の列（日付・出所・freshness・exempt・信頼度）も '|' と改行を処理する
+        cand = row(key='esc.example.jp', freshness_source='foo|bar\nbaz')
+        candidates, reasons = rs.plan([cand], TODAY)
+        self.assertEqual(len(candidates), 1)
+        report = rs.build_report([cand], candidates, reasons, TODAY, 'ledger.sqlite')
+        table = report.split('## 候補一覧')[1]
+        cand_lines = [ln for ln in table.splitlines() if 'esc.example.jp' in ln]
+        self.assertEqual(len(cand_lines), 1)
+        self.assertIn('foo\\|bar baz', cand_lines[0])
+
+    def test_plan_raises_on_internal_disagreement(self):
+        # not_candidate_reason と stale_evidence の読みが食い違ったら、assert でなく明示の例外で止まる（python -O でも消えない）
+        with mock.patch.object(rs, 'not_candidate_reason', lambda row, today=None: None):
+            with self.assertRaises(ValueError):
+                rs.plan([row(freshness='active')], TODAY)
 
 
 if __name__ == '__main__':
