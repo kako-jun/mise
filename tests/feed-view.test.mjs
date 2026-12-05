@@ -577,12 +577,32 @@ test('feed.js(#353): 波は ticker が 55ms 刻み(3.3s/60)で位相を進めて
   // nit 2: タイマーを止めるのは、要素が外れた(!b.isConnected)ときだけ
   assert.match(counter, /if \(!b\.isConnected\) \{ clearInterval\(timer\); return; \}/, '要素が外れたら clearInterval で止める');
   assert.equal((counter.match(/clearInterval/g) || []).length, 1, 'clearInterval は isConnected の分岐だけ(他では止めない)');
-  // nit 3: reduced-motion の間は位相 0 の静止画に留まり、タイマーは止めない。解除されれば時計位相に復帰する
-  assert.match(counter, /if \(reduced\.matches\) \{ if \(phase !== 0\) \{ phase = 0; const w = L\.surfWave\(0\); bodyEl\.setAttribute\('d', w\.body\); foamEl\.setAttribute\('d', w\.foam\); \} return; \}/, 'reduced の間は位相 0 に戻して留まる(止めない)');
-  assert.ok(counter.indexOf('if (reduced.matches)') < counter.indexOf('const p = Math.floor'), 'reduced 判定は時計位相の計算より前(解除後はそのまま時計位相で再開する)');
+  // nit 3: reduced-motion の間は位相 0 の静止画に留まり、タイマーは止めない。解除されれば位相 0 から再開する(次テストで固定)
+  assert.match(counter, /if \(reduced\.matches\) \{ wasReduced = true; if \(phase !== 0\) \{ phase = 0; const w = L\.surfWave\(0\); bodyEl\.setAttribute\('d', w\.body\); foamEl\.setAttribute\('d', w\.foam\); \} return; \}/, 'reduced の間は wasReduced を立てて位相 0 に戻して留まる(止めない)');
+  assert.ok(counter.indexOf('if (reduced.matches)') < counter.indexOf('const p = Math.floor'), 'reduced 判定は位相の計算より前');
   assert.ok(!/f-surf-flow/.test(css), 'feed.css に f-surf-flow は残らない');
   assert.ok(!/f-surf-flow/.test(appJs), 'feed.js に f-surf-flow は残らない');
   assert.ok(!/#feed \.f-surf-wave \{[^}]*animation/.test(css), '.f-surf-wave に CSS アニメーションは無い(生成差し替えが駆動)');
+});
+
+test('feed.js(#353): reduced-motion 解除の瞬間は起点 t0 をリセットし、波も位相 0 から CSS の 0% 再開始にそろえて再開する', () => {
+  const counter = appJs.slice(appJs.indexOf('function surfCounter()'), appJs.indexOf('function hopEl'));
+  assert.ok(counter.includes('surfCounter'), '切り出し対象が surfCounter 本体である');
+  // 起点 t0 は解除エッジで再代入するので let で宣言し、wasReduced は生成時点の reduced 状態で初期化する
+  assert.match(counter, /let t0 = performance\.now\(\), phase = 0, wasReduced = reduced\.matches;/, 't0・phase・wasReduced は let で一括宣言し、wasReduced の初期値は reduced.matches');
+  assert.ok(!/const [^;\n]*\bt0 = performance\.now\(\)/.test(counter), 't0 は const ではない(再代入できる)');
+  // reduced の間は毎 tick wasReduced を true にセットする(解除エッジの検出に使う)
+  const reducedAt = counter.indexOf('if (reduced.matches)');
+  assert.ok(reducedAt >= 0, 'reduced 分岐がある');
+  assert.match(counter.slice(reducedAt, counter.indexOf('return; }', reducedAt)), /wasReduced = true;/, 'reduced 分岐で wasReduced = true をセットする');
+  // 解除エッジ: wasReduced が立っていたら落として起点をその時刻にリセットする(この tick の位相は 0 になる)
+  assert.match(counter, /if \(wasReduced\) \{ wasReduced = false; t0 = performance\.now\(\); \}/, '解除エッジで wasReduced を落とし t0 = performance.now() にリセットする');
+  assert.equal((counter.match(/t0 = performance\.now\(\)/g) || []).length, 2, 't0 への代入は初期宣言と解除エッジのリセットの 2 箇所だけ');
+  // 順序: reduced 分岐 → 解除エッジのリセット → 位相計算。リセットが位相計算より後だと解除直後の tick が旧起点の位相でずれる
+  const edgeAt = counter.indexOf('if (wasReduced)');
+  const phaseAt = counter.indexOf('const p = Math.floor');
+  assert.ok(reducedAt < edgeAt, '解除エッジの判定は reduced 分岐の後にある');
+  assert.ok(edgeAt < phaseAt, '起点リセットは位相計算(const p = Math.floor)より前にある');
 });
 
 test('feed.css(#353): bob のフレーム表は全値固定(位相・translateY・rotate)', () => {
