@@ -154,16 +154,17 @@
     detail.className = 'detail-row';
     const controls = row.getAttribute('aria-controls');
     if (controls) detail.id = controls;
-    detail.innerHTML = `<td colspan="12">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</td>`;
+    detail.innerHTML = `<td colspan="12"><div class="council-box">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</div></td>`;
     row.after(detail);
     row.setAttribute('aria-expanded', 'true');
     const url = row.dataset.url;
+    const box = detail.querySelector('.council-box');
     try {
       const post = await fetchCouncil(url);
-      if (detail.isConnected) detail.firstElementChild.innerHTML = councilHtml(post);
+      if (detail.isConnected) box.innerHTML = councilHtml(post);
     } catch {
       councilCache.delete(url);
-      if (detail.isConnected) detail.firstElementChild.innerHTML = `<p class="council-none">${lang === 'ja' ? '審議を読み込めませんでした。閉じてもう一度開くと再試行します。' : 'Could not load the deliberation. Close it and open it again to retry.'}</p>`;
+      if (detail.isConnected) box.innerHTML = `<p class="council-none">${lang === 'ja' ? '審議を読み込めませんでした。閉じてもう一度開くと再試行します。' : 'Could not load the deliberation. Close it and open it again to retry.'}</p>`;
     }
   }
   tbody.addEventListener('click', e => {

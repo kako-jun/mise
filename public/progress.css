@@ -31,7 +31,7 @@ html[data-theme="dark"] .bg-cat-br{opacity:.22}
 h1{margin:.6rem 0 .25rem;font-size:clamp(1.4rem,3.5vw,2rem)}
 main>header{text-align:left}
 header p{margin:.4rem 0}
-.table-wrap{overflow:auto;margin-top:0;border:1px solid #b9c0c2;border-radius:8px}
+.table-wrap{overflow:auto;margin-top:0;border:1px solid #b9c0c2;border-radius:8px;container-type:inline-size}
 table{border-collapse:collapse;min-width:1050px;width:100%}
 th,td{padding:10px 12px;border-bottom:1px solid #d8dcdc;text-align:left;vertical-align:top}
 th{position:sticky;top:0;background:#f2f2f2;white-space:nowrap}
@@ -65,6 +65,12 @@ td.desc{min-width:200px;max-width:300px}
 .site-row{cursor:pointer}
 .site-row[aria-expanded="true"]{background:#eef7f8}
 .detail-row td{background:#fafafa}
+/* 詳細の中身は表の幅でなく見えている幅に収める(#53): デスクトップでは列の最小幅の合計が
+   コンテナより広くなり表が横スクロールするため、colspan の詳細セルも表の幅まで広がり、
+   3匹のカードが画面の右外に出て見切れる。ラッパ(.council-box)の幅を .table-wrap の実幅
+   (cqw。詳細セルの左右 padding 分を差し引く)に制限し、横スクロールしても左端に留まるよう
+   sticky にする。コンテナ単位に未対応のブラウザでは従来どおり表の幅いっぱいに広がる */
+.council-box{position:sticky;left:12px;width:min(100%,calc(100cqw - 24px))}
 .council-head{margin:.2rem 0}
 .council-host{color:#555}
 .council-decision{margin:.2rem 0 .8rem;font-weight:700}

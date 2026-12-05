@@ -280,8 +280,8 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /class="note"/);
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
-  assert.match(screenHtml, /progress\.css\?v=7/);
-  assert.match(screenHtml, /progress\.js\?v=8/);
+  assert.match(screenHtml, /progress\.css\?v=8/);
+  assert.match(screenHtml, /progress\.js\?v=9/);
   // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
   assert.doesNotMatch(screenHtml, /右端の公開/);
   assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
@@ -324,6 +324,12 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenJs, /council-icon/);
   assert.match(screenCss, /\.council-icon\{/);
   assert.match(screenCss, /\.council-icon img\{/);
+  // 詳細の中身は表の幅でなく見えている幅に収める: デスクトップでは表が横スクロールする
+  // 幅になるため、詳細セルも表の幅まで広がると3匹のカードが画面の右外に出て見切れる。
+  // ラッパ(.council-box)を .table-wrap の実幅(cqw)基準に制限し、sticky で左端に留める
+  assert.match(screenJs, /council-box/);
+  assert.match(screenCss, /\.table-wrap\{[^}]*container-type:inline-size/);
+  assert.match(screenCss, /\.council-box\{position:sticky;left:12px;width:min\(100%,calc\(100cqw - 24px\)\)\}/);
   // 絞り込みのボタン(絞り込む・クリア)は右寄せ
   assert.match(screenCss, /\.filters button\[type="submit"\]\{margin-left:auto\}/);
   // スマホ幅では横スクロール前提にしない: 表は1行=1カードに積み上げ、列見出しはセルの data-label で出す
