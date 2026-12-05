@@ -72,6 +72,16 @@ uv run python3 scripts/llm/approve_policy.py --db var/frontier.sqlite --apply   
 - **hold**（合議か人が見る）: `pass` / `suspect` 以外の判定（旧い `deferred` は判定し直す）、種別が `spam` / `parking` の `suspect`（`suspect_spam` / `suspect_parking`）、紹介文なし（`no_description`）、有効なカテゴリなし（`no_valid_category`）。
 - 「3 年」は `approve_policy.STALE_YEARS` の 1 箇所。ちょうど 3 年前の日付は stale（以上）。人が approved / rejected にした行と、`pending` 以外の行には触らない。`review_state.py` で人が状態を変えると `review_reason` は消える。
 
+### 既掲載サイトの再点検（`recheck_stale.py`、#129 項目4）
+
+```sh
+uv run python3 scripts/llm/recheck_stale.py --db var/frontier.sqlite   # var/recheck-stale/report.md と var/recheck-stale/delist-candidates.sql を書く
+```
+
+- 対象は台帳で承認済み（= 既掲載、`fr-` として書き出される行）だけ。判定は `approve_policy.stale_evidence()` をそのまま使うので、候補の条件は自動却下（`reject_stale`）と完全に同じ（個人・`freshness=stale`・信頼度 high・`exempt=none`・決定論の日付が 3 年以上前で © 年だけではない）。兆候が無い・弱い・不明なものは候補にしない。
+- 台帳は読み取り専用で開き、何も変更しない。本番 D1 には接続しない。成果物はレポート（総件数・候補でない理由の内訳・候補ごとの根拠）と候補 SQL（サイトごとの DELETE 3 文、冪等）。
+- 候補 SQL は**提案**であり、人がレポートを確認してから通常の D1 手順で適用する。再点検自体は非掲載化をしない。
+
 ## 入力
 
 JSONL の1行が1候補: `id`, `url`, `title`, `meta_description`, `lang`, `body_excerpt`, `features`。LLM に渡るのは**この文章だけ**で、HTML は渡さない。決定論で決まるもの（ホスト、HTTP状態、広告タグ数、かな数 など）は `features` に入れるだけで、LLM に出させない。本文は `--body-limit`（既定9000字）で切る。複数ページを入れるときは `body_excerpt` 内に `--- page: URL ---` の区切りを置く。frontier 候補は本文冒頭300字が上限。
