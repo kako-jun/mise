@@ -227,23 +227,24 @@ class Run(Env):
         self.run_night()
         fav = next(s for s in self.status()['stages'] if s['name'] == 'favicon')
         self.assertEqual(fav['status'], 'skipped')
-        self.assertFalse(any('favicon.py' in ' '.join(c) for c in self.calls))
+        self.assertFalse(any('nightly_media.py' in ' '.join(c) for c in self.calls))
 
     def test_favicon_stage_enabled_runs_script_and_never_touches_prod(self):
         self.seed()
         self.assertEqual(self.run_night('--favicon-limit', '5'), 0)
-        calls = [c for c in self.calls if 'favicon.py' in ' '.join(c)]
+        calls = [c for c in self.calls if 'nightly_media.py' in ' '.join(c)]
         joined = [' '.join(c) for c in calls]
-        self.assertTrue(all(j.startswith('uv run --with pillow python ') for j in joined))   # 夜間本体は Pillow を持たない
-        self.assertTrue(any(' run --apply --limit 5 ' in j for j in joined))
-        self.assertFalse(any(' sql ' in j for j in joined))   # 夜間は SQL を作らない（ローカルにしか置かない画像を D1 に指す SQL の誤適用を避ける）
+        self.assertEqual(len(calls), 1)   # favicon 段の 1 回だけ（media 段は本番反映モードでないので動かない）
+        self.assertTrue(all(j.startswith('uv run --with pillow python') for j in joined))   # 夜間本体は Pillow を持たない
+        self.assertTrue(any(' --favicon-limit 5 ' in j for j in joined))
+        self.assertTrue(any(j.endswith('--thumbnail-limit 0') for j in joined))   # favicon 段はサムネイルを取らない
         self.assertEqual(self.wrangler_calls(), [])
 
     def test_favicon_failure_does_not_fail_the_night(self):
         self.seed()
         orig = self.fake
         def failing(cmd, env=None, timeout=None):
-            if 'favicon.py' in ' '.join(cmd):
+            if 'nightly_media.py' in ' '.join(cmd):
                 self.calls.append(cmd); return 1, 'boom'
             return orig(cmd, env, timeout)
         with mock.patch.object(nightly, 'run_cmd', side_effect=failing):
