@@ -30,6 +30,39 @@ Fake D1 (in-memory SQLite, the repo's REAL migrations 0038 + 0044) + a fake batc
   stale reserve 除外:  test_stale_reserves_exclude_open_batches / test_stale_reserves_without_the_batches_table_fall_back
   migration 0044:      test_migration_0044_applies_to_an_empty_db_and_is_idempotent
   段との配線:          test_judge_stage_call_uses_the_batch_path_when_batch_api_is_set
+  (1巡目対応で追加した観点)
+  chunk ずれ:          test_changed_chunk_does_not_resend_a_row_already_in_an_open_batch /
+                       test_open_row_of_another_stage_with_the_same_keys_does_not_block
+  孤児の掃除(sweep):   test_orphan_open_row_is_swept_by_an_unrelated_call_after_25h /
+                       test_sweep_frees_the_open_batch_cap_so_the_stage_cannot_jam /
+                       test_sweep_leaves_young_open_rows_alone
+  fresh / superseded:  test_fresh_call_supersedes_the_collected_answer_and_submits_anew /
+                       test_normal_call_after_a_supersede_reuses_the_new_answer /
+                       test_fresh_call_never_supersedes_an_open_row /
+                       test_deliberate_ask_retry_gets_a_new_answer_on_the_batch_path
+  run 単位の送信上限:  test_submits_per_run_counts_all_sessions_of_the_run
+  submit 直後の落下:   test_crash_between_submit_success_and_id_update_leaves_submit_unknown
+  APIキー未設定:       test_missing_api_key_is_not_reported_as_an_api_refusal
+  25時間の境界:        test_expiry_boundary_is_strictly_older_than_25h
+  前提チェックの範囲:  test_preflight_skips_the_batches_check_on_the_sync_path /
+                       test_preflight_refuses_a_batch_run_without_llm_batches /
+                       test_stale_reserves_reraises_errors_that_are_not_a_missing_table
+  未知の result type:  test_unknown_result_type_releases_nothing_and_stays_pending
+  errored 後の再送:    test_errored_row_can_be_resubmitted_with_the_same_params
+  APIエラー(SystemExit): test_status_api_error_stays_pending_and_submitted / test_results_api_error_stays_pending_and_submitted
+  段との配線(合議/是正): test_deliberate_cats_batch_pending_gives_the_claim_back /
+                       test_deliberate_describe_after_approve_batch_pending /
+                       test_requalify_batch_pending_counts_no_attempt
+  (2巡目対応で追加した観点)
+  chunk ずれ・位置対応: test_changed_chunk_collects_the_old_batch_but_never_hands_its_answer_to_the_new_chunk /
+                       test_reordered_chunk_does_not_receive_the_old_batch_answer /
+                       test_same_keys_in_the_same_order_do_collect_the_old_batch_answer /
+                       test_shifted_chunk_waits_and_is_then_judged_on_its_own_answer (段レベル: run_stage 経由)
+  判定段の fresh 再試行: test_run_stage_retry_with_unchanged_params_gets_a_new_answer /
+                       test_run_stage_retry_is_bounded_to_one_fresh_retry /
+                       test_describe_row_retry_gets_a_new_answer
+  停止理由の接頭辞:    test_judge_stage_stop_reason_for_a_missing_key_is_not_api_refused /
+                       test_deliberate_stage_stop_reason_for_a_missing_key_is_not_api_refused
 """
 import json
 import os
