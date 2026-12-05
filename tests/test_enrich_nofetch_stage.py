@@ -309,6 +309,17 @@ class Run(unittest.TestCase):
             self.assertEqual(d.state(k), 'blocked')
             self.assertFalse((d.cand(k)['notes'] or '').startswith(nf.HOLD_PREFIX))
 
+    def test_abort_leaves_unprocessed_rows_of_the_group_unclaimed(self):
+        # claim は処理直前に 1 行ずつ。グループ先頭で WikidataAbort が来ても、残りの行は updated_at が進まない
+        d = FakeD1()
+        ka = d.add('https://a-first.jp/', reject_reason='robots')
+        others = [d.add(f'https://{n}-later.jp/', reject_reason='robots') for n in ('b', 'c', 'd')]
+        s = go(d, {'a-first.jp': nf.WikidataAbort('WDQS 503'), 'b-later.jp': wd(), 'c-later.jp': wd(), 'd-later.jp': wd()})
+        self.assertEqual(s['stopped'], 'WDQS 503')
+        for k in others:
+            self.assertEqual(d.updated(k), OLD)   # claim 印(updated_at)も付いていない
+            self.assertEqual(d.state(k), 'blocked')
+
     def test_dry_run_no_lookup_no_writes(self):
         d = FakeD1()
         k = d.add('https://dry.jp/', reject_reason='robots')

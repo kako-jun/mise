@@ -244,8 +244,12 @@ def run(client, *, limit, apply, log=print, wikidata=None, now=_utcnow, heartbea
     for group_start in range(0, len(rows), 5):
         if heartbeat:
             heartbeat()   # raises when the runner lost its lease
-        mine = claim(client, rows[group_start:group_start + 5], now())
-        for r in mine:
+        for r in rows[group_start:group_start + 5]:
+            # claim は処理の直前に 1 行ずつ行う(グループ一括 claim だと、中断時に未処理行の updated_at だけが進んでしまう)
+            mine = claim(client, [r], now())
+            if not mine:
+                continue
+            r = mine[0]
             host = host_of(r['url'])
             try:
                 wd = wikidata(host, r['url'])
