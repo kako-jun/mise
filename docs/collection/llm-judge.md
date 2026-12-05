@@ -91,7 +91,7 @@ uv run python3 scripts/llm/leftovers_report.py --db var/frontier.sqlite   # var/
 uv run python3 scripts/llm/leftovers_report.py --db var/frontier.sqlite --sample 30 --now 2026-12-05T00:00:00+00:00
 ```
 
-- 台帳は読み取り専用で開き、何も変更しない。ネットワーク・本番 D1 には触れない。`--now` はバックオフ判定の基準時刻（台帳の書式。省略時は現在時刻）。
+- 台帳は読み取り専用で開き、何も変更しない。ネットワーク・本番 D1 には触れない。`--now` はバックオフ判定の基準時刻（省略時は現在時刻）。ISO 8601 として解釈され、日付のみ（例 `2026-12-05`）やオフセット付きの形も受理する（タイムゾーン無しは UTC とみなす）。比較前に台帳の書式（UTC・秒精度）へ直されるので、台帳の書式どおりに書かなくてよい。
 - レポートの内容: 台帳の状態別件数、pending の verdict × confidence 別件数と suspect の種別（spam_kind）別件数、現在の承認ポリシー（`approve_policy.explain()` を共用）での decision / reason 別件数、failed の原因別件数（`last_error` / `last_http_status` から DNS・接続・robots 不達・5xx 等に分類）と再取得可能な行の一覧、deferred の理由別件数、公的機関らしい pending の振り分け表、サンプル確認の記録表。
 - 手順（実台帳で人が行う）:
   1. レポートを出し、件数が Issue #132 の内訳（pending 88・failed 195・公的機関らしい 6・deferred 329）と合うか突き合わせる。合わなければ台帳の不整合として記録する。
