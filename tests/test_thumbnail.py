@@ -1178,6 +1178,21 @@ class ReshootImportSourceForwardOnly(unittest.TestCase):
         T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'view_count': '50.0'}])   # 小数文字列も取り込まない
         self.assertEqual(_row(self.db, 'a')['view_count'], 0)
 
+    def test_whitespace_padded_source_value_is_imported_stripped(self):
+        # 前後に空白のある日時も、空白を落として取り込む(空白付きのままだと文字列比較で常に負け、事実上取り込まれない)
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': ' 2026-12-01T00:00:00Z '}])
+        self.assertEqual(_row(self.db, 'a')['source_updated_at'], '2026-12-01T00:00:00Z')
+
+    def test_infinite_and_huge_view_counts_do_not_break_the_import(self):
+        # 無限大(JSON の Infinity 由来)と 64 ビットに収まらない巨大な整数も、import 全体を落とさず取り込まない
+        n = T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'view_count': float('inf')},
+                                     {'id': 'c', 'url': 'https://c.example/', 'view_count': 10**30},
+                                     {'id': 'd', 'url': 'https://d.example/', 'view_count': 7}])
+        self.assertEqual(n, 3)
+        self.assertEqual(_row(self.db, 'a')['view_count'], 0)
+        self.assertEqual(_row(self.db, 'c')['view_count'], 0)
+        self.assertEqual(_row(self.db, 'd')['view_count'], 7)
+
     def test_older_json_file_via_cli_does_not_roll_back(self):
         with tempfile.TemporaryDirectory() as d:
             dbp = str(Path(d) / 't.sqlite'); db = T.connect(dbp)

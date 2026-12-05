@@ -403,17 +403,21 @@ def open_readonly(path):
 def _import_updated(value):
     """import で取り込む source_updated_at: ISO として解釈できる値だけを採り、解釈できない値は取り込まない(None)。
     前進規則は文字列比較なので、'not-a-date' のような不正値を取り込むと全ての正規の日時に辞書順で勝ってしまい、
-    そのサイトの更新検知が恒久的に無効化される。値の出所は D1 sites.source_updated_at(ISO・UTC)なので形式は揃っている前提。"""
-    return value if value and _parse_ts(value) else None
+    そのサイトの更新検知が恒久的に無効化される。値の出所は D1 sites.source_updated_at(ISO・UTC)なので形式は揃っている前提。
+    前後の空白は落として返す(_parse_ts は空白を落として解釈するが、空白付きのままだと文字列比較で常に負けて取り込まれないため)。"""
+    return value.strip() if isinstance(value, str) and _parse_ts(value) else None
 
 
 def _import_views(value):
     """import で取り込む view_count: 非負の整数として読める値だけを採る。読めない値(文字列の数値崩れ等)は 0
-    (=取り込まない側。既知の値は MAX で保たれる)として、1 行の壊れた集計値で import 全体を落とさない。"""
+    (=取り込まない側。既知の値は MAX で保たれる)として、1 行の壊れた集計値で import 全体を落とさない。
+    無限大(JSON の Infinity 由来の float)は int() が OverflowError を投げるのでそれも拾う。SQLite の INTEGER
+    (符号付き 64 ビット)に収まらない巨大な整数も、バインド時に落ちるので取り込まない。"""
     try:
-        return max(0, int(value)) if value is not None else 0
-    except (TypeError, ValueError):
+        n = int(value) if value is not None else 0
+    except (TypeError, ValueError, OverflowError):
         return 0
+    return max(0, n) if n <= 2**63 - 1 else 0
 
 
 def import_sites(db, rows):
