@@ -280,7 +280,7 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /class="note"/);
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
-  assert.match(screenHtml, /progress\.css\?v=4/);
+  assert.match(screenHtml, /progress\.css\?v=5/);
   assert.match(screenHtml, /progress\.js\?v=6/);
   assert.doesNotMatch(screenHtml, /globe-background/);
   assert.doesNotMatch(screenCss, /#101619/);
@@ -313,6 +313,15 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenCss, /@media\(max-width:700px\)\{[\s\S]*?\.table-wrap\{overflow:visible/);
   assert.match(screenCss, /thead\{display:none\}/);
   assert.match(screenCss, /content:attr\(data-label\)/);
+  // 背景は地球でなく、同じ色合いの地に猫のシルエット3匹(上・左下・右下)を固定する
+  assert.match(screenHtml, /class="progress-bg"/);
+  assert.match(screenHtml, /class="bg-cat bg-cat-top"/);
+  assert.match(screenHtml, /class="bg-cat bg-cat-bl"/);
+  assert.match(screenHtml, /class="bg-cat bg-cat-br"/);
+  assert.match(screenCss, /\.progress-bg\{position:fixed/);
+  assert.match(screenCss, /\.bg-cat-top\{[^}]*rotate\(180deg\)/);
+  assert.match(screenCss, /\.paint-kuro/);
+  assert.match(screenCss, /\.cat-stripes/);
 });
 
 test('GET /api/progress sets the browser API cache policy and database failures are not cached', async () => {
