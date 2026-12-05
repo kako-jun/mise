@@ -6,6 +6,8 @@
 - suspect の spam_kind 別集計（suspect 以外の kind は数えない） → AggregationCounts.test_suspect_kinds_only_for_suspect
 - explain() 共用の decision/reason 集計が正本と一致 → PolicySharing.test_policy_counter_matches_explain
 - 壊れた categories で落ちず異常値（error/broken_categories）として数えて続行 → PolicySharing.test_broken_categories_counted_as_anomaly
+- categories が正常でも解釈不能な freshness_signal_at は signal_unparseable として分けて数える（categories を先に検証）
+  → PolicySharing.test_unparseable_signal_counted_separately_from_broken_categories
 - 公的機関らしい行の抽出と信号の記録（host_suffix/host_label/word/pattern の各信号種別と優先順位）
   → PublicSignals.test_each_signal_kind / test_signal_precedence / test_plan_collects_public_rows_in_key_order
 - failed の原因分類（各カテゴリへの振り分け、last_error 優先、未知は other/unknown）
@@ -174,6 +176,22 @@ class PolicySharing(unittest.TestCase):
                           ('hold', 'not_pass'): 1, ('hold', 'no_description'): 1, ('hold', 'no_valid_category'): 1,
                           ('reject_stale', 'stale_individual'): 1})
         self.assertEqual(sum(p['policy'].values()), len(self.ROWS))
+
+    def test_unparseable_signal_counted_separately_from_broken_categories(self):
+        # categories が正常でも、stale 規則が届く行の freshness_signal_at が日付として解釈不能なら
+        # broken_categories ではなく signal_unparseable（recheck_stale.py の分け方と同じ）
+        stale_bad = prow(key='stale-bad.jp', freshness='stale', freshness_signal_at='not-a-date')
+        both_bad = prow(key='both-bad.jp', freshness='stale', freshness_signal_at='not-a-date', categories='[broken')
+        not_reached = prow(key='active-bad.jp', freshness='active', freshness_signal_at='not-a-date')   # stale 規則が届かない行は解釈されない
+        rows = self.ROWS + [stale_bad, both_bad, not_reached]
+        p = lr.plan(data(pending=rows), NOW)   # 例外で全体が落ちないこと
+        self.assertEqual(p['policy'][('error', 'signal_unparseable')], 1)
+        self.assertEqual(p['policy'][('error', 'broken_categories')], 1)   # categories を先に見るので両方壊れた行はこちら
+        self.assertEqual(p['policy'][('approve', 'ok')], 2)   # ok.jp と、解釈不能な日付を持っても規則が届かない行
+        self.assertEqual(sum(p['policy'].values()), len(rows))
+        report = lr.build_report(data(pending=rows), p, NOW, 'ledger.sqlite')
+        self.assertIn('| error | signal_unparseable | 1 |', report)
+        self.assertIn('| error | broken_categories | 1 |', report)
 
     def test_broken_categories_counted_as_anomaly(self):
         rows = self.ROWS + [prow(key='broken.jp', categories='[broken'),

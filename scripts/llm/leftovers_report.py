@@ -15,7 +15,8 @@ The one output is a Markdown report under var/ (git-ignored), shaped so it can b
   - pending (llm_judgement.review_state='pending'): counts by verdict x confidence, suspect rows by spam_kind, and
     the approve_policy.py decision / reason for every row (the same explain() the auto-approval uses, so the report
     can never drift from the policy). Rows whose categories value is broken JSON are counted as an anomaly
-    (decision 'error') instead of aborting the report.
+    (decision 'error', reason broken_categories) instead of aborting the report, and so are rows the stale rule
+    reaches whose freshness_signal_at is not a parseable date (reason signal_unparseable).
   - public-body-looking pending rows: approve_policy.public_looking() (the one definition) plus the concrete
     signal that matched (host suffix / host label / wording / pattern), as a hand-off list for the public-bodies
     verification route. Being listed here is not a judgement: since #306 a public body is listed like any other
@@ -106,11 +107,20 @@ def public_reason(row):
 
 
 def _policy(row):
-    """approve_policy.explain(), with a broken categories value counted as an anomaly instead of aborting."""
+    """approve_policy.explain(), with a broken ledger value counted as an anomaly (by its actual cause) instead of aborting.
+
+    categories is checked first on its own: only a failure there is broken_categories. Once categories is known
+    to parse, the remaining raise inside explain() is stale_evidence()'s date parsing of freshness_signal_at
+    (date.fromisoformat), so that failure is named signal_unparseable, the same split recheck_stale.py makes.
+    A signal date on a row the stale rule does not reach is never parsed by explain(), so it is not an anomaly here."""
+    try:
+        approve_policy.valid_categories(row.get("categories"))
+    except (ValueError, TypeError):
+        return "error", "broken_categories"
     try:
         return approve_policy.explain(row)
     except (ValueError, TypeError):
-        return "error", "broken_categories"
+        return "error", "signal_unparseable"
 
 
 def load(db_path):
