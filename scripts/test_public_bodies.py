@@ -13,7 +13,7 @@ LEDGER = pathlib.Path(__file__).resolve().parent.parent / 'data' / 'public-bodie
 
 def row(**kw):
     base = {'code': '010006', 'name_ja': 'A', 'url': 'https://a.example.jp/', 'host': 'a.example.jp', 'status': 'active',
-            'status_date': '', 'successor_code': '', 'note': ''}
+            'type': '町', 'status_date': '', 'successor_code': '', 'note': ''}
     base.update(kw); return base
 
 class HostKey(unittest.TestCase):
@@ -39,6 +39,9 @@ class Diff(unittest.TestCase):
     def test_url_only_change(self):
         self.assertEqual(self.kinds([row(url='http://a.example.jp/')], [row(url='https://a.example.jp/')]), ['URL変更(url)'])
         self.assertEqual(self.kinds([row()], [row(url='https://a.example.jp/new/')]), ['URL変更(url)'])
+    def test_type_change(self):
+        self.assertEqual(self.kinds([row()], [row(type='市')]), ['種別変更'])
+        self.assertEqual(pdiff.diff({'010006': row()}, {'010006': row(type='市')}), [('種別変更', '010006', 'A', '町', '市', '')])
     def test_rename_merge_new_vanish(self):
         self.assertEqual(self.kinds([row()], [row(name_ja='B')]), ['名称変更'])
         self.assertEqual(self.kinds([row()], [row(status='merged')]), ['廃止/合併'])

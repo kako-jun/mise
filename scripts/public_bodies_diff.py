@@ -5,6 +5,7 @@
   新設        新しい団体コードが現れた
   廃止/合併   status が active から merged/abolished に変わった（後継コードを併記）
   名称変更    同じ団体コードで name_ja が変わった
+  種別変更    同じ団体コードで type が変わった（町->市など。差分投入では葉カテゴリと種別タグも付け替える #121）
   URL変更(host) 同じ団体コードで host が変わった（旧URL→新URL。移転は人が確認）
   URL変更(url)  host は同じで url 列（scheme・パス）が変わった（http→https など）
   消失        旧台帳にあった行が新台帳に無い（削除せず状態を変える方針なので異常。要調査）
@@ -31,6 +32,8 @@ def diff(old, new):
             out.append((kind, c, n['name_ja'], o['status'], n['status'], f"施行日={n['status_date']} 後継={n['successor_code']} {n['note']}"))
         if o['name_ja'] != n['name_ja']:
             out.append(('名称変更', c, n['name_ja'], o['name_ja'], n['name_ja'], ''))
+        if o['type'] != n['type']:
+            out.append(('種別変更', c, n['name_ja'], o['type'], n['type'], ''))
         if o['host'] != n['host'] and (o['host'] or n['host']):
             out.append(('URL変更(host)', c, n['name_ja'], o['url'], n['url'], f"host {o['host']} -> {n['host']}"))
         elif o['url'] != n['url']:  # ホストは同じで scheme(http→https)・パスなどが変わった
