@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readdirSync, readFileSync } from 'node:fs';
-import { querySites, planQuery, cleanQuery, normalizeSearch, searchText, relevanceKeys, feedMix } from '../src/sites.js';
+import { querySites, planQuery, cleanQuery, decodeCursor, normalizeSearch, searchText, relevanceKeys, relevanceLiteralKeys, feedMix } from '../src/sites.js';
 import { SEARCH_SYNONYM_GROUPS, synonymForms } from '../src/search-synonyms.js';
 import { SQL, chunkRanges } from '../scripts/build-search-fts.mjs';
 
@@ -53,6 +53,31 @@ test('辞書: 照合の形は最小集合（他の形の部分文字列になっ
 test('関連度の候補: 辞書の語には同義の形とそのひらがな形が足される', () => {
   assert.deepEqual(relevanceKeys('猫'), ['猫', 'ネコ', 'cat', 'ねこ']);
   assert.deepEqual(relevanceKeys('りんご'), ['りんご'], '辞書に無い語は従来どおり');
+});
+
+test('関連度の字面の候補: 同義の形は含まず、検索語そのものとそのひらがな形だけ', () => {
+  assert.deepEqual(relevanceLiteralKeys('猫'), ['猫']);
+  assert.deepEqual(relevanceLiteralKeys('ネコ'), ['ネコ', 'ねこ']);
+  assert.deepEqual(relevanceLiteralKeys('cat'), ['cat'], '英語の語はひらがな形が付かない');
+});
+
+test('辞書: 出典 CSV から文書化した規則で導いた組と一致する（ドリフト検知）', () => {
+  // 導出規則（src/search-synonyms.js 冒頭の判断をテスト側でも再現する）:
+  //   組 = CSV の正本（canonical_ja・canonical_en）と variants（| 区切り）の全部の形。
+  //   空白を含む形はキーにできないので除く（video game・hot spring・art museum・photo book など）。
+  //   残りを normalizeSearch で正規化（ねこ→ネコ・お寺→オ寺）して重複を落とし、2 形未満になった組は採らない
+  //   （美術館は英語の相方が空白入りだけなので組ごと落ちる）。
+  //   規則で表しきれない除外は下の例外リストに理由つきで明示する。CSV を直したら辞書も追随させること。
+  const DROP_FORMS = new Map([['gaming', '賭博の意味もあるため、検索の等価には入れない（タグ付けより厳しく取る）']]);
+  const lines = readFileSync(new URL('../data/tag-synonyms.csv', import.meta.url), 'utf8').trim().split('\n').slice(1);
+  const derived = lines.map(line => {
+    const [ja, en, variants = ''] = line.split(',');
+    const forms = [ja, en, ...variants.split('|')].filter(f => f && !/\s/.test(f) && !DROP_FORMS.has(f)).map(f => normalizeSearch(f));
+    return [...new Set(forms)];
+  }).filter(g => g.length >= 2);
+  const canon = gs => gs.map(g => [...g].sort().join('\n')).sort();
+  assert.deepEqual(canon(SEARCH_SYNONYM_GROUPS), canon(derived), 'CSV と辞書がずれている（CSV を直したら辞書を追随させる。導出できない判断は search-synonyms.js の冒頭と、このテストの DROP_FORMS に理由を書く）');
+  assert.equal(SEARCH_SYNONYM_GROUPS.length, 38, '組の数（CSV 39 行 − 美術館）');
 });
 
 // ---- 共通フィクスチャ（refresh 済み） ----
@@ -130,6 +155,22 @@ test('関連度: 名前が同義の形と完全一致するサイトが段に入
   assert.deepEqual(r.items.map(x => x.id), ['n2', 'n1', 'n3'], '完全一致の段（同義形の名前）が日付より前に来る');
   assert.equal(r.total, 3, '段のサイトは展開で集合にも入るので、outsideHits の足し込みは 0（二重数えなし）');
   assert.equal(r.total_capped, false);
+});
+
+test('関連度: 完全一致の段では字面の一致が同義の形だけの一致より前に来る（#348 レビュー指摘）', async () => {
+  const db3 = mkDb(), d3 = wrap(db3);
+  const ins3 = db3.prepare('INSERT INTO sites (id,url,name,name_ja,name_en,description_ja,description_en,registered_at,country_code,bulk_import,search_text) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+  const add3 = (id, url, name, desc, reg) => ins3.run(id, url, name, null, null, desc, null, reg, 'JP', 0, searchText({ name, name_ja: null, name_en: null, description_ja: desc, description_en: null, url }));
+  db3.exec('BEGIN');
+  add3('lit', 'https://lit.example/', 'ネコ', '雑貨', '2020-01-01T00:00:00Z'); // 名前が字面どおり「ネコ」（rank 4・字面）
+  add3('syn', 'https://cat.example/', '別の店', '雑貨', '2020-06-01T00:00:00Z'); // ドメインの主要部が同義形 cat（rank 2・同義だけ）。字面より rank は小さい
+  add3('rest', 'https://rest.example/', '新しい店', 'ネコがいる', '2026-01-01T00:00:00Z'); // 部分一致だけの新しい競合
+  db3.exec('COMMIT');
+  const want = ['lit', 'syn', 'rest']; // 字面の名前一致が、同義形のドメイン一致より前に来る（集合は従来と同じ）
+  assert.deepEqual((await querySites(d3, { q: cleanQuery('ネコ'), limit: 100 })).items.map(x => x.id), want);
+  const paged = []; let cur = null; // 段つきカーソル（段の値 4 → 7 → その他）を 1 件ずつまたいでも同じ
+  for (let g = 0; g < 10; g++) { const r = await querySites(d3, { q: cleanQuery('ネコ'), limit: 1, cursor: cur ? decodeCursor(cur) : null }); paged.push(...r.items.map(x => x.id)); cur = r.next_cursor; if (!cur) break; }
+  assert.deepEqual(paged, want, 'カーソルをまたいでも同じ');
 });
 
 // ---- (E) 縦フィード mix ----
