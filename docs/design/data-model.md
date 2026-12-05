@@ -158,7 +158,7 @@ URL 発見ランナー（`scripts/discover_online.py`）の続きの位置と実
 
 オンライン補強の合議段（`scripts/enrich/deliberate_stage.py`）の記録。1 URL 1 行（`identity_key`）。3 匹の猫（白猫 `shiro`・黒猫 `kuro`・よもぎ猫 `yomogi`）の票（`*_vote` = approve / hold / reject、`*_reason`、`*_model`）、`status`（`running` = claim 中で `lease_until` が合言葉兼期限 / `decided` = 2/3 以上で `decision` が approve か reject / `meeting` = 会議中、人の判断待ち）、`input_hash`（合議の版・モデル・`url_candidates.input_hash`・`review_reason`。変われば再合議）。**公開 API・SSR は一切 SELECT しない**（判定理由を含む）。`tests/url-candidates-migration.test.mjs` が `src/` からの参照を検査する。運用は [operations/enrich.md](../operations/enrich.md)。
 
-## site_comments（公開、0046）
+## site_comments（公開、0047）
 
 3 匹の猫のサイトコメント（#307）。縦フィードで、サイトのスクリーンショットを背景に吹き出しで出す一言。1 サイト × 1 猫で 1 行、主キーは `(site_id, cat)`（`cat` は `shiro` / `kuro` / `yomogi` の CHECK 付き）。列は `text_ja`（必須）・`text_en`（任意。無ければ表示側が日本語に倒す）と、生成の由来（`input_hash` = 生成が見た入力〔材料・モデルを含む〕のハッシュ、`model`、`generated_at`）。コメント生成は審査（deliberate 段）とは**別の周回**で、審査を通ったサイトに後から付ける。生成の失敗・遅れは掲載を止めない。生成側は `input_hash` が変わった行だけ作り直す（冪等）。設計と見積もりは [collection/cat-comments.md](../collection/cat-comments.md)。
 

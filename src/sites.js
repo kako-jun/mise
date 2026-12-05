@@ -324,7 +324,7 @@ const COLUMNS = `s.id, s.name, s.name_ja, s.name_en, s.url, s.description_ja, s.
 // favicon_path は列の値のまま返す（app.js が favicon_url の無いときに静的な /icons/… の値へ戻す経路で読むため。消さない）。配信 URL を favicon_url に足す（取れていなければ null）。favicon_v は favicon_url の ?v= になるので出さない。
 // thumb_path（サイト固定のキー名）・thumb_captured_at は返さず、配信 URL（`?v=` に撮影時刻由来のバージョン）を thumb_url、極小プレースホルダを thumb_lqip に出す（どちらも無ければ null。画像が無いのにプレースホルダだけは出さない）。
 const LQIP = /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]{1,400}$/;
-// 猫コメント（#307、0046）の形。DB の行をそのまま信じず、猫は固定の 3 匹・本文（日本語）が空でない行だけに絞り、
+// 猫コメント（#307、0047）の形。DB の行をそのまま信じず、猫は固定の 3 匹・本文（日本語）が空でない行だけに絞り、
 // 猫の固定順（白猫・黒猫・よもぎ猫）に並べ直す（json_group_array の順は行の挿入順で、表示の順を保証しないため）。
 // コメントが 1 件も無いサイトには comments 自体を付けない（大半のサイトは当面コメント無しで、応答を太らせない）。
 const COMMENT_CATS = ['shiro', 'kuro', 'yomogi'];
