@@ -152,7 +152,7 @@ class BatchSession:
         self.submits += 1
         try:
             batch = self.api.submit([{"custom_id": custom_id, "params": params}])
-        except (Exception, judge.AmbiguousRequest) as e:  # noqa: BLE001 - no answer: the batch may exist; keep row + reservation
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - judge.http raises a plain SystemExit on an API error and AmbiguousRequest (a SystemExit subclass) on no answer; answered_with_error separates the two
             if judge.answered_with_error(e):               # the API itself refused: nothing queued, nothing billed
                 self.ledger.release(rid, f"batch refused: {e}"[:200])
                 self._mark(row, "failed", f"refused: {e}")
@@ -174,7 +174,7 @@ class BatchSession:
             return None, BATCH_PENDING
         try:
             batch = self.api.status(row["batch_id"])
-        except (Exception, judge.AmbiguousRequest) as e:  # noqa: BLE001 - a status check is a read; a failure now is retried next run
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - a status check is a read; a failure now (API error SystemExit included) is retried next run
             self.log(f"batch: status of {row['batch_id']} failed ({type(e).__name__}); left submitted")
             return None, BATCH_PENDING
         status = batch.get("processing_status")
@@ -185,7 +185,7 @@ class BatchSession:
             return None, BATCH_PENDING
         try:
             results = self.api.results(row["batch_id"], batch)
-        except (Exception, judge.AmbiguousRequest) as e:  # noqa: BLE001 - ended but unreadable now: collect next run
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - ended but unreadable now (API error SystemExit included): collect next run
             self.log(f"batch: results of {row['batch_id']} failed ({type(e).__name__}); left submitted")
             return None, BATCH_PENDING
         mine = next((r for r in results if r.get("custom_id") == row["custom_id"]), None)
