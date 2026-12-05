@@ -25,7 +25,17 @@
 - 拒否されたページは取得しない。User-Agent の偽装もしない。403 の行を同じ経路に入れる根拠は decisions.md の #305 の行（取得段で robots 拒否と同じ `blocked` に振り分けられ、#306 の決定が両者を一体で #305 に委ねた）。
 - 材料は Wikidata のみ実装済み: 公式サイト（P856）の URL を正規化してホストキーが一致する項目の日英ラベル・説明（CC0）を、WDQS へ直列・5 秒間隔・`MiseResearchBot` の UA で引く（`discover_wikidata` の作法。キャッシュファイルは作らない）。対象オリジンへは一切リクエストしない。リンク元ページのリンク文字・周辺文は保存先が無いため未実装、LLM の知識は「広く知られたサービス」の線引きが決められないため使わない（どちらも #305 の論点）。
 - 材料が付いた行は、ラベルを `title`、説明を `description`、材料文を `text_head`（300 字まで）に置き、出所を `material_source`（例 `wikidata:Q866`）に記録して `fetched` にする。以後は判定段が通常どおり審査する（スパム・成人向けは判定段、ブロックリスト・取り下げ申請は掲載段のガード。知名度・規模では絞らない）。材料が無ければ推測で作らず、`notes` の接頭辞 `nofetch_hold=<理由>` を残して `blocked` のまま保留する。
-- claim は状態を変えず `updated_at` の比較交換で行う（`blocked` のまま。判定段の `reviewing` と衝突しない）。書き込みは read-back で検証する。Wikidata が 429/503 を返したらその回は止める。
+- claim は状態を変えず `updated_at` の比較交換で行う（`blocked` のまま。判定段の `reviewing` と衝突しない）。書き込みは read-back で検証する。Wikidata が 429/503 を返したらその回は止める（ランナーは終了コード 3 で終わり、制限中と完了をスケジューラが区別できる）。
+- **保留行の再開（手作業）**: 保留印（`notes` 先頭の `nofetch_hold=<理由>`）のある行は自動では再選択されない。再開条件は「保留理由が解消したこと」（例: `no_material` なら Wikidata に公式サイトが一致する項目が後から作られた、`wikidata_no_label` なら日英どちらかのラベルが付いた）。確認した**人が**、対象行の接頭辞だけを手作業 SQL で外すと、次の実行から通常どおり再選択される（状態は `blocked` のままなので、ほかに直すものは無い）。自動再開の仕組みは無い（材料が無い行を毎回叩き直さないため）。
+
+```sql
+-- 保留行の一覧と理由
+SELECT identity_key, notes FROM url_candidates WHERE notes LIKE 'nofetch_hold=%' ORDER BY identity_key LIMIT 50;
+-- 再開する行(identity_key を 1 行ずつ指定。理由の接頭辞と後続の '; ' だけを取り除き、残りが無ければ NULL にする)
+UPDATE url_candidates SET notes = NULLIF(REPLACE(notes, 'nofetch_hold=no_material; ', ''), 'nofetch_hold=no_material'),
+       updated_at=datetime('now')
+ WHERE identity_key=? AND notes LIKE 'nofetch_hold=no_material%';
+```
 - 画像は取らない: 掲載段は `material_source` のある行の favicon・サムネイルのジョブを、サイト行と同じバッチで `excluded` にする（publish_stage）。画像なしで掲載する。
 
 ## 判定段
