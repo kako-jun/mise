@@ -388,13 +388,14 @@
     // 波の基本形は表示幅全体で決まる直角三角形なので、タイルの平行移動では作れない(#353)。
     // 位相は時計から決め(3.3s 周期・55ms 刻み=従来の steps(60) と同じ進み)、feed-lib の
     // 生成関数で path を差し替える。bob・しっぽ・しぶきの CSS アニメーション(同じ 3.3s)とは
-    // このカウンターを作った時刻を起点にそろえる。reduced-motion では位相 0 の静止画のまま
+    // このカウンターを作った時刻を起点にそろえる。reduced-motion の間は位相 0 の静止画にし、
+    // 解除されれば時計の位相に復帰する(タイマー自体は止めず、要素が外れたときだけ止める)
     if (!reduced.matches) {
       const bodyEl = $('.f-surf-body', b), foamEl = $('.f-surf-foam', b), t0 = performance.now();
       let phase = 0;
       const timer = setInterval(() => {
         if (!b.isConnected) { clearInterval(timer); return; }
-        if (reduced.matches) { clearInterval(timer); const w = L.surfWave(0); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); return; }
+        if (reduced.matches) { if (phase !== 0) { phase = 0; const w = L.surfWave(0); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); } return; }
         const p = Math.floor(((performance.now() - t0) % 3300) / 55);
         if (p !== phase) { phase = p; const w = L.surfWave(p); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); }
       }, 55);
