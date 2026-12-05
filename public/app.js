@@ -116,7 +116,7 @@ $('#theme-toggle').addEventListener('click', () => { const theme=document.docume
 
 
 function renderStats() {
-  $('#site-total').textContent = `${t('totalLabel')}${currentScope === 'all' ? '' : ` · ${currentScope.toUpperCase()}`}: ${activityStats ? activityStats.total : t('unavailable')}`;
+  $('#site-total').textContent = `${t('totalLabel')}${currentScope === 'all' ? '' : ` · ${currentScope.toUpperCase()}`}: ${activityStats ? fmtNum(activityStats.total) : t('unavailable')}`;
   const bars=$('#history-bars'); bars.replaceChildren();
   if(!activityStats) { bars.textContent='UNAVAILABLE'; return; }
   const days=new Map(activityStats.known_daily.map(d=>[d.day,d.count]));
@@ -129,7 +129,7 @@ function renderStats() {
     const label=document.createElement('span'); label.className='history-date'; label.textContent=date.toLocaleDateString('en-US',{weekday:'short',timeZone:'UTC'});
     const bar=document.createElement('span'); bar.className='history-bar'; bar.setAttribute('aria-hidden','true'); bar.style.width=count>0&&maxCount>0?`max(3px, ${count/maxCount*100}%)`:'0';
     const track=document.createElement('span'); track.className='history-track'; track.setAttribute('aria-hidden','true'); track.append(bar);
-    const number=document.createElement('span'); number.className='history-count'; number.textContent=String(count);
+    const number=document.createElement('span'); number.className='history-count'; number.textContent=fmtNum(count);
     label.setAttribute('aria-hidden','true'); number.setAttribute('aria-hidden','true'); item.append(sr,label,number,track); bars.append(item);
   }
 }
@@ -343,6 +343,8 @@ function renderSite(target, site, showCategories=false, position=null) {
 // 1 つの一覧（カテゴリ直下 or 検索結果）= 1 つの list。key が同じなら描き直すだけで再取得しない（言語切替など）。
 // 総件数が上限付き（API の total_capped）のときの表示。n は上限値（src/sites.js の TOTAL_CAP）で「1,000+」の形にする。
 function formatCap(n) { return n.toLocaleString('en-US')+'+'; }
+// 件数の桁区切り（#160 nit 3。表示言語に合わせる。101868 のような素の数字を出さない）
+const fmtNum = n => Number(n).toLocaleString(language === 'ja' ? 'ja-JP' : 'en-US');
 let activeList=null; const listIo=(typeof IntersectionObserver!=='undefined') ? new IntersectionObserver(entries=>{ if(activeList && entries.some(e=>e.isIntersecting)) activeList.loadMore(); },{rootMargin:'0px 0px 600px 0px'}) : null;
 // 行を消す処理はここ 1 か所。消える行からは pointerleave/focusout が来ないので、置換の前に地球儀のホールドを解く（保持中でなければ地球側は何もしない）。追記読み込みは行を消さないので解除しない。
 function clearListRows(ul) { releaseGlobe(); ul.replaceChildren(); }
@@ -511,7 +513,7 @@ function showDirectoryNow(path, updateHistory, preserveSsr) {
       else crumbs.append(id); });
   }
   const children=categories.filter(c=>c.parent_id===(path.at(-1)??null));
-  for(const c of children) { if(c===globalThis.MiseFeedEntry.recentFolder) { box.append(renderRecentFolder(c)); continue; } const next=[...path,c.id], div=document.createElement('div'),h=document.createElement('h2'); div.className='category'+(c.site_count?'':' is-empty'); h.append(link(`${name(c)} (${c.site_count})`,next,()=>{logActivity(`cd /${next.join('/')}`); openCategory(next);})); const hd=document.createElement('div'); hd.className='site-head'; const bl=document.createElement('span'); bl.className='site-bullet'; bl.setAttribute('aria-hidden','true'); const ci=document.createElement('span'); ci.className='site-icon cat-icon'; ci.setAttribute('aria-hidden','true'); hd.append(bl,ci,h); div.append(hd); if(!path.length){const p=document.createElement('p');p.className='sub';categories.filter(x=>x.parent_id===c.id).forEach((x,k)=>{ if(k) p.append(' / '); const s=document.createElement('span'); s.textContent=name(x); p.append(s); });div.append(p);} box.append(div); }
+  for(const c of children) { if(c===globalThis.MiseFeedEntry.recentFolder) { box.append(renderRecentFolder(c)); continue; } const next=[...path,c.id], div=document.createElement('div'),h=document.createElement('h2'); div.className='category'+(c.site_count?'':' is-empty'); h.append(link(`${name(c)} (${fmtNum(c.site_count)})`,next,()=>{logActivity(`cd /${next.join('/')}`); openCategory(next);})); const hd=document.createElement('div'); hd.className='site-head'; const bl=document.createElement('span'); bl.className='site-bullet'; bl.setAttribute('aria-hidden','true'); const ci=document.createElement('span'); ci.className='site-icon cat-icon'; ci.setAttribute('aria-hidden','true'); hd.append(bl,ci,h); div.append(hd); if(!path.length){const p=document.createElement('p');p.className='sub';categories.filter(x=>x.parent_id===c.id).forEach((x,k)=>{ if(k) p.append(' / '); const s=document.createElement('span'); s.textContent=name(x); p.append(s); });div.append(p);} box.append(div); }
   $('#picks').hidden=false; renderPick();
   const pageNo=path.length ? pageFromLocation() : 1;
   const listKey=`${currentScope}|${path.join('/')}|${pageNo}`;
@@ -713,7 +715,7 @@ function scopeItem(code, label, count, icon) { // 地球の項目と、国が 1 
   a.append(iconNode(icon));
   const note=code==='all' ? ddWords().note : ''; // 全世界の件数には所在国が未設定のサイトも入る（国の合計と一致しない。#229）
   a.setAttribute('aria-label',ddWords().row(label,count)+(note?`, ${note}`:'')); a.title=label+(note?` — ${note}`:'');
-  const c=document.createElement('span'); c.className='scope-count'; c.textContent=String(count);
+  const c=document.createElement('span'); c.className='scope-count'; c.textContent=fmtNum(count);
   a.append(c);
   a.addEventListener('click',e=>{ if(!scopeClickable(e)) return; e.preventDefault(); chooseScope(code); });
   li.append(a); return li;
@@ -756,7 +758,7 @@ function buildScopeDropdown() {
   const btn=document.createElement('button'); btn.type='button'; btn.className='scope-dd-btn'+(cur?'':' is-placeholder');
   btn.setAttribute('aria-haspopup','listbox'); btn.setAttribute('aria-expanded','false'); btn.setAttribute('aria-controls','scope-dd-panel');
   const name=document.createElement('span'); name.className='scope-dd-name';
-  if(cur) { const label=countryLabel(cur.code); btn.setAttribute('aria-label',W.btn(label,cur.count)); btn.title=label; name.textContent=label; const c=document.createElement('span'); c.className='scope-count'; c.textContent=String(cur.count); btn.append(scopeIcon(cur.code),name,c); }
+  if(cur) { const label=countryLabel(cur.code); btn.setAttribute('aria-label',W.btn(label,cur.count)); btn.title=label; name.textContent=label; const c=document.createElement('span'); c.className='scope-count'; c.textContent=fmtNum(cur.count); btn.append(scopeIcon(cur.code),name,c); }
   else { btn.setAttribute('aria-label',W.pick); btn.title=W.pick; name.textContent=W.pick; btn.append(name); }
   btn.insertAdjacentHTML('beforeend',SCOPE_CARET);
   const back=document.createElement('div'); back.className='scope-dd-backdrop'; back.hidden=true;
@@ -774,7 +776,7 @@ function buildScopeDropdown() {
     a.setAttribute('aria-label',W.row(label,count)+(note?`, ${note}`:'')); a.title=label+(note?` — ${note}`:''); a.setAttribute('aria-selected',String(selected));
     const n=document.createElement('span'); n.className='scope-dd-name'; n.textContent=label;
     if(note) { const sm=document.createElement('small'); sm.className='scope-dd-note'; sm.textContent=note; n.append(sm); }
-    const c=document.createElement('span'); c.className='scope-count'; c.textContent=String(count);
+    const c=document.createElement('span'); c.className='scope-count'; c.textContent=fmtNum(count);
     a.append(iconNode(icon),n,c);
     a.addEventListener('click',e=>{ if(!scopeClickable(e)) return; e.preventDefault(); ddSelect(a); });
     li.append(a); list.append(li); ddRows.push({ li, hay:ddNorm(hay) });
