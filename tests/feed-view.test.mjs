@@ -1716,13 +1716,13 @@ test('app.js パンくず(#346): 末端段が両方空なら id テキストに�
   ]);
 });
 
-test('app.js パンくず(#346): 名前が取れるかで分岐する形と app.js の版数 ?v=74 を固定する(静的)', () => {
+test('app.js パンくず(#346): 名前が取れるかで分岐する形と app.js の版数 ?v=76 を固定する(静的)', () => {
   assert.ok(crumbsBlock346.includes("crumbs.append(link(t('top')"), '抽出対象がパンくず生成ブロックである');
   assert.match(crumbsBlock346, /const label=name\(c\);/, '段ごとに name(c) の結果を label に先に取る');
   assert.match(crumbsBlock346, /if\(i===path\.length-1\) crumbs\.append\(document\.createTextNode\(label\|\|id\)\);/, '末端は label が無ければ id をテキストで出す');
   assert.match(crumbsBlock346, /else if\(label\) crumbs\.append\(link\(label,path\.slice\(0,i\+1\)/, '中間は label がある場合のみリンクにする');
   assert.match(crumbsBlock346, /else crumbs\.append\(id\);/, '中間で label が無ければリンクを作らず id をテキストで足す');
-  assert.ok(html.includes('/app.js?v=75'), 'index.html の app.js は ?v=75');
+  assert.ok(html.includes('/app.js?v=76'), 'index.html の app.js は ?v=76');
 });
 
 // ---- タグ行間修正: タグの行間(グループ内) < 直前の要素との間隔(グループ間)(近接の原則の逆転防止) ----
