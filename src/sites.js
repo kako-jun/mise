@@ -6,6 +6,7 @@
 //   3. 追加した列が画面に必要なら COLUMNS にも足す（並びだけに使う列は足さなくてよい）。
 //   4. docs/design/ui.md の「既定の並び」を更新する。カーソルは配列なので形式の変更は不要。
 import { faviconUrl, thumbUrl } from './media.js';
+import { synonymForms } from './search-synonyms.js';
 import '../public/vertical-link.js';
 export const { RECENT_CATEGORY, RECENT_DAYS, PAGE_SIZE, parsePage } = globalThis.MiseFeedEntry;
 export const MAX_LIMIT = 100;
@@ -94,6 +95,10 @@ export const splitQuery = q => {
 // 有効な語（肯定・除外のどちらか）が 1 つも無い入力（空白のみ・`-` のみ）は検索語なし（null）。`-猫` のような除外だけの検索は null にしない。
 export const cleanQuery = raw => { const q = [...normalizeSearch(raw).trim()].slice(0, 100).join(''); if (!q) return null; const { include, exclude } = splitQuery(q); return include.length || exclude.length ? q : null; }; // コードポイント単位で切る
 const queryTerms = q => splitQuery(q).include; // 肯定語だけ（関連度・FTS・instr の肯定条件はこちら。除外語は filters の NOT 条件だけに使う）
+// 同義・読み展開（#348）: 語が辞書（src/search-synonyms.js）の形と全体一致したとき、その語の一致は「同義の形のどれかを含む」ことに広がる。
+// 展開はクエリ側だけ（search_text・索引は変えず、辞書を直せば即時に効く）。肯定語は形の OR、除外語は「どの形も含まない」（形ごとの = 0 の AND）。
+// 辞書に無い語は形が 1 つで従来と同一の条件になる。展開の有無で結果の集合が経路（FTS / instr）に依らないよう、展開する語があるときは FTS を使わない（planQuery）。
+const termMatch = (term, present) => { const fs = synonymForms(term); return { sql: `(${fs.map(() => `instr(s.search_text, ?) ${present ? '>' : '='} 0`).join(present ? ' OR ' : ' AND ')})`, args: fs }; };
 
 // タグ絞り込み（?tag=、複数は AND）。値はタグの日本語名か英語名（sites の site_tags.label_ja / label_en。画面は日本語名を URL に載せる）。
 // 空文字は無視、重複は 1 つにまとめる。MAX_TAGS 個を超える・1 つが 100 文字を超える場合は null（呼び出し側が 400）。
@@ -184,13 +189,22 @@ const relevanceBase = q => {
 };
 // 鍵はトリガが lower(trim()) だけで作るので、名前のかなは元の形（ひらがな/カタカナ）のまま残る。一方、検索語は normalizeSearch で
 // カタカナに寄るため、そのままだとひらがな表記の名前の鍵と等値で一致しない（#230）。そこで候補ごとにひらがな形も足し、両形の鍵に当てる。
+// 同義・読み展開（#348）: 候補が辞書の語と全体一致するときは、同義の形（と、そのひらがな形）も候補に足す（猫 で探して名前が「ネコ」「cat」の
+// サイトも完全一致の段に入る）。前方一致の段の語（prefixWord）は展開しない（打っている途中の語を別概念の接頭辞に広げない）。
 // 候補が増えると loose（段を部分一致で絞らない扱い）になる。埋め直し済みの行では、かな違いのサイトは search_text 側もカタカナに
 // 寄っているので部分一致に必ず入り、outsideHits の足し込みは 0 のまま（集合・総件数は変わらない）。暫定 search_text（lower のみ）の
 // 行では「部分一致に必ず入る」は成り立たず、完全一致の段のサイトが部分一致に入らないことがあるが、その場合は outsideHits で
 // 足し込まれる（loose 扱いで段を部分一致で絞らないため、一覧・総件数の結果は正しい）。
 export const relevanceKeys = q => {
   const out = [];
-  for (const k of relevanceBase(q)) { out.push(k); const h = toHiragana(k); if (h !== k && !out.includes(h)) out.push(h); }
+  const push = k => { if (k && !out.includes(k)) out.push(k); };
+  for (const k of relevanceBase(q)) {
+    push(k);
+    const fs = synonymForms(k);
+    for (const f of fs) push(f);
+    push(toHiragana(k));
+    for (const f of fs) push(toHiragana(f));
+  }
   return out;
 };
 // 前方一致の段の語: 候補の最後の語から、さらに先頭の www. を除く（打っている途中の www.githu でも github.com に届くように。残りが空なら除かない）。
@@ -281,8 +295,10 @@ export async function planQuery(db, { cc = null, region = null, category = null,
   })());
   await Promise.all(jobs);
   // 全文索引を使うか。稀なタグで引ける（タグの索引から ≤TAG_DRIVE_MAX 件）・小さいカテゴリ（IN 形で ≤TOTAL_CAP 件）のときは、そちらが既に該当数に比例して小さいので索引の該当数を数える分だけ損になる。使わない。
+  // 同義・読み展開（#348）する肯定語があるときも使わない: trigram 索引は 1〜2 文字の形（猫・犬など）を引けず、3 文字以上の形だけの OR では
+  // instr の展開と結果が食い違う（索引の行に instr を重ねても、索引で落ちた行は戻らない）。展開する語の検索は instr の経路で結果を同一に保つ。
   const small = !!plan.driveTag || (category && plan.categoryMode === 'in' && plan.categoryAll <= TOTAL_CAP);
-  if (q && ftsTerms(q) && !small) {
+  if (q && ftsTerms(q) && !small && !queryTerms(q).some(t => synonymForms(t).length > 1)) {
     const extras = !!(cc || region || category || tags.length), cap = extras ? FTS_EXTRA_PROBE : TOTAL_CAP;
     try { // 表が無い（ロールバック後）・未構築のときは instr に落ちる
       const r = await db.prepare(`SELECT (SELECT ready FROM fts_state WHERE name = 'sites_fts') AS ready, (SELECT COUNT(*) FROM (SELECT rowid FROM sites_fts WHERE sites_fts MATCH ?1 LIMIT ?2)) AS n`).bind(ftsTerms(q), cap + 1).first();
@@ -308,9 +324,9 @@ export function filters({ cc, region, category, q, tags, recent }, plan = {}) {
     args.push(category);
   }
   if (q && plan.qMode === 'fts') { where.push('s.rowid IN (SELECT rowid FROM sites_fts WHERE sites_fts MATCH ?)'); args.push(ftsTerms(q)); }
-  if (q) { // 肯定語は含むこと、除外語（#349）は含まないこと。FTS 経路でもこの instr の重ねで除外が効く（MATCH は肯定語だけ）。
-    for (const term of queryTerms(q)) { where.push('instr(s.search_text, ?) > 0'); args.push(term); }
-    for (const term of splitQuery(q).exclude) { where.push('instr(s.search_text, ?) = 0'); args.push(term); }
+  if (q) { // 肯定語は含むこと、除外語（#349）は含まないこと。どちらも同義・読み展開（#348）の形で判定する。FTS 経路でもこの instr の重ねで除外・展開が効く（MATCH は肯定語だけ）。
+    for (const term of queryTerms(q)) { const m = termMatch(term, true); where.push(m.sql); args.push(...m.args); }
+    for (const term of splitQuery(q).exclude) { const m = termMatch(term, false); where.push(m.sql); args.push(...m.args); }
   }
   for (const t of tags ?? []) { // 複数タグは AND（タグごとに 1 条件）
     if (t === plan.driveTag) { where.push('s.id IN (SELECT site_id FROM site_tags WHERE label_ja = ? UNION SELECT site_id FROM site_tags WHERE label_en = ?)'); args.push(t, t); }
@@ -394,7 +410,7 @@ async function runQuery(db, o, basePlan) {
     // 段の鍵・前方一致の語は肯定語だけから作る（除外語を入れない。#349）。絞り込み（ex）も肯定語は posQ で組み、除外の NOT 条件は loose（段を部分一致で絞らない）ときも落ちないよう別に足す。
     const posQ = queryTerms(q).join(' '), ks = relevanceKeys(posQ), pw = prefixWord(posQ), loose = ks.length > 1 || pw !== posQ, ph = ks.map(() => '?').join(', '), hi = pw + '\u{10FFFF}';
     const ex = filters({ cc, region, category, q: loose ? null : posQ, tags, recent }, { ...plan, categoryMode: 'exists', driveTag: null, qMode: 'instr' });
-    for (const term of splitQuery(q).exclude) { ex.where.push('instr(s.search_text, ?) = 0'); ex.args.push(term); }
+    for (const term of splitQuery(q).exclude) { const m = termMatch(term, false); ex.where.push(m.sql); ex.args.push(...m.args); }
     const notExact = `NOT EXISTS (SELECT 1 FROM site_search_keys x WHERE x.key IN (${ph}) AND x.site_id = s.id)`;
     // 鍵の表を引く前に、行の値だけで「その語で始まる鍵を持ちうるか」（ホスト名の先頭・www. の後・名前の先頭。鍵の作り方 0041 と同じ lower / trim）を確かめ、持ちうる行だけ site_id の索引を引く
     // （必要条件なので結果は同じ。1 文字の語でも鍵の表を引く行はその文字で始まるホスト・名前の行だけになる）。
@@ -413,10 +429,11 @@ async function runQuery(db, o, basePlan) {
   // 0042 が無い（DROP 後など）ときだけ、前方一致の段を主キーの範囲で読み直す（同じ集合）。
   async function withIdx(fn) { try { return await fn(tierParts(true)); } catch (e) { if (!NO_INDEX.test(String(e?.message))) throw e; return fn(tierParts(false)); } }
   // 総件数に足す分: loose のとき、部分一致の集合に入らない段のサイトの数（段はそれぞれ上限付きなので、読むのも鍵と段のサイトだけ）。
+  // 「部分一致の集合」は同義・読み展開（#348）込みの一致で判定する（展開で集合に入る段のサイトを二重に数えないため、notHit も展開した形で作る）。
   const outsideHits = async () => {
     if (!rel || !tierParts().loose) return 0;
-    const terms = queryTerms(q), notHit = `NOT (${terms.map(() => 'instr(s.search_text, ?) > 0').join(' AND ')})`;
-    return withIdx(async ({ tiers }) => { let n = 0; for (const t of tiers) if (t) n += (await db.prepare(t.sql('COUNT(*) AS n', [notHit])).bind(...t.args(terms)).first())?.n ?? 0; return n; });
+    const groups = queryTerms(q).map(t => termMatch(t, true)), notHit = `NOT (${groups.map(g => g.sql).join(' AND ')})`, missArgs = groups.flatMap(g => g.args);
+    return withIdx(async ({ tiers }) => { let n = 0; for (const t of tiers) if (t) n += (await db.prepare(t.sql('COUNT(*) AS n', [notHit])).bind(...t.args(missArgs)).first())?.n ?? 0; return n; });
   };
   // 完全一致の段 → 前方一致の段 → その他 の順に limit + 1 行まで集める。段は鍵の索引から引き（CROSS JOIN で外側に固定）、絞り込みは 1 行ずつ確かめる形（EXISTS・instr）にする。
   // カーソルの段の値: 0〜4 = 完全一致の段（rank）、PREFIX_BASE 以上 = 前方一致の段（PREFIX_BASE + score）、RANK_REST = その他。D1 の文の数は段ごとに高々 2（一覧・?page=N の件数）+ その他。
@@ -546,7 +563,7 @@ export async function feedMix(db, o) {
     const max = (await db.prepare(`SELECT MAX(rowid) AS m FROM sites`).bind().first())?.m ?? 0;
     if (!max) return { items: [], total: 0, more: false, sampled };
     // 棄却抽選の 1 回は rowid の点引きだけにする（絞り込みを SQL に足すと、計画器が範囲・カテゴリの索引走査に切り替えて 1 回で数千行読む。実測: JP-13 で 230 回 × 約 5,500 行）。
-    // 絞り込みは filters() と同じ意味を JS で確かめる: 範囲は行の列、カテゴリ・タグは主キー（site_id 先頭）の点引き、検索語は instr と同じ部分文字列（FTS 経路でも最終結果は instr と一致させる決まりなので同じ）。
+    // 絞り込みは filters() と同じ意味を JS で確かめる: 範囲は行の列、カテゴリ・タグは主キー（site_id 先頭）の点引き、検索語は instr と同じ部分文字列＋同義・読み展開（#348。synonymForms で filters と同じ形に広げる。FTS 経路でも最終結果は instr と一致させる決まりなので同じ）。
     const rnd = mixRngOf(seed + ':draw'), pool = new Map();
     const incTerms = q ? queryTerms(q) : [], excTerms = q ? splitQuery(q).exclude : [];
     const nowMs = Date.now(); // 時刻は 1 回だけ取る（文・候補ごとにずれると、SQL 側の recent 境界と食い違う）
@@ -557,7 +574,7 @@ export async function feedMix(db, o) {
       const cand = rows.filter(r =>
         (region ? r.region_code === region : !cc || r.country_code === cc)
         && (!recent || (r.bulk_import === 0 && (t => Number.isFinite(t) && t > recentFrom && t <= nowMs)(Date.parse(r.registered_at))))
-        && incTerms.every(t => (r.search_text || '').includes(t)) && excTerms.every(t => !(r.search_text || '').includes(t)));
+        && incTerms.every(t => synonymForms(t).some(f => (r.search_text || '').includes(f))) && excTerms.every(t => synonymForms(t).every(f => !(r.search_text || '').includes(f))));
       if (cand.length && category) {
         const ids = cand.map(r => r.id), hit = new Set((await db.prepare(`SELECT site_id FROM site_categories WHERE category_id = ? AND site_id IN (${ids.map((_, i) => '?' + (i + 2)).join(',')})`).bind(category, ...ids).all()).results.map(r => r.site_id));
         for (let i = cand.length - 1; i >= 0; i--) if (!hit.has(cand[i].id)) cand.splice(i, 1);

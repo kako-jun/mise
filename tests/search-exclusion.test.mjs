@@ -11,6 +11,8 @@ import { SQL, chunkRanges } from '../scripts/build-search-fts.mjs';
 //  (3) 関連度（#301）の段に除外語は入らず、段の中でも除外が効く
 //  (4) 除外だけの検索は「絞り込み内の全件 − 除外分」で、段なし・通常の並び
 //  (5) 除外があるとき総件数の上限付きショートカット（qOver）で件数がずれない
+//  ※ #348（同義・読み展開）以降、このフィクスチャの語（ネコ・犬・cat.example のドメイン鍵）は辞書と重なる。
+//     除外の同義展開と、関連度の候補への同義形の追加で変わった期待値には、その旨を各テストに注記してある。
 const MIG = new URL('../migrations/', import.meta.url);
 const mkDb = () => {
   const db = new DatabaseSync(':memory:');
@@ -87,12 +89,13 @@ test('除外語にも肯定語と同じ正規化がかかる（ひらがなで�
 
 test('関連度の段: 除外語は段に入らず、完全一致の段の中でも除外が効く', async () => {
   // exact / exactdog はどちらも名前が「ネコ」で完全一致の段の候補。犬を含む exactdog は段からも落ちる。
-  // 並びは従来どおり: 完全一致の段（exact）→ 前方一致の段（cat = ネコカフェ）→ その他（新しい順）。
+  // 並び: 完全一致の段 → その他（新しい順）。#348 以降は「ネコ」の候補に同義形「cat」が入るため、
+  // ドメインの主要部が cat の cat（cat.example）が完全一致の段の rank 2 で名前一致（rank 4）の exact より前に来る。
   const r = await q('ネコ -犬');
-  assert.deepEqual(r.items.map(i => i.id), ['exact', 'cat', 'minuscat', 'hyph']);
+  assert.deepEqual(r.items.map(i => i.id), ['cat', 'exact', 'minuscat', 'hyph']);
   assert.equal(r.total, 4);
   const p = await pagesOf({ q: cleanQuery('ネコ -犬') }, 2); // 段つきカーソルをまたいでも同じ
-  assert.deepEqual(p.ids, ['exact', 'cat', 'minuscat', 'hyph']);
+  assert.deepEqual(p.ids, ['cat', 'exact', 'minuscat', 'hyph']);
   assert.equal(p.first.total, 4);
 });
 
@@ -113,8 +116,9 @@ test('--猫: 除外語は -猫（リテラル）になり、それを含む行�
 
 test('語の途中のハイフンは肯定語としてそのまま効く', async () => {
   assert.deepEqual(await qids('well-being'), ['hyph']);
-  // 除外語の中のハイフンもリテラル（hyph だけが落ちる。並びは従来どおり 完全一致の段 → 前方一致の段（鍵の短い順）→ その他）
-  assert.deepEqual(await qids('ネコ -well-being'), ['exactdog', 'exact', 'cat', 'catdog', 'minuscat']);
+  // 除外語の中のハイフンもリテラル（hyph だけが落ちる。並びは完全一致の段 → 前方一致の段（鍵の短い順）→ その他。
+  // #348 以降は cat が同義形の候補で完全一致の段に入るため先頭）
+  assert.deepEqual(await qids('ネコ -well-being'), ['cat', 'exactdog', 'exact', 'catdog', 'minuscat']);
 });
 
 test('全角マイナスの除外が半角と同じ結果になる', async () => {
@@ -273,7 +277,8 @@ test('追7: 除外語が何にも当たらない場合、結果・並び・total
 
 test('追8: 複数除外語は全ての除外が AND で効く（ネコ -犬 -well-being）', async () => {
   // -犬 で catdog・exactdog、-well-being で hyph が落ちる。片方だけでは残る行が両方で落ちる
-  assert.deepEqual(await qids('ネコ -犬 -well-being'), ['exact', 'cat', 'minuscat']);
+  // （並びは #348 の同義候補で cat が完全一致の段の先頭に来る）
+  assert.deepEqual(await qids('ネコ -犬 -well-being'), ['cat', 'exact', 'minuscat']);
 });
 
 test('追9: 複数肯定語＋除外（肯定 AND が先に絞り、除外がさらに引く）', async () => {
@@ -437,11 +442,13 @@ test('追21: cleanQuery 100 字境界 — 除外記号が 100 字目に来て語
 
 // ---- 関連度の段 ----
 test('追22: 前方一致の段の中でも除外が効く（除外対象は段から落ち、「その他」にも出ない）', async () => {
-  // ネコの前方一致の段の候補は cat（ネコカフェ）・catdog（ネコイヌカフェ）。-イヌ で catdog だけが落ちる
+  // #348 以降: 除外語「イヌ」は同義形（犬・dog）にも広がるため、犬を含む exactdog も落ちる（以前は catdog だけ）。
+  // また「ネコ」の候補に同義形「cat」が入るため cat は完全一致の段に残る。catdog は段の候補から除外で落ちる。
   const ids = await qids('ネコ -イヌ');
-  assert.deepEqual(ids, ['exactdog', 'exact', 'cat', 'minuscat', 'hyph']);
+  assert.deepEqual(ids, ['cat', 'exact', 'minuscat', 'hyph']);
   assert.ok(!ids.includes('catdog'), '段から落ちたサイトは「その他」にも出ない');
-  assert.ok(ids.indexOf('cat') < ids.indexOf('minuscat'), 'cat は前方一致の段に残る（「その他」の新しい minuscat より前）');
+  assert.ok(!ids.includes('exactdog'), '除外の同義展開（#348）で犬を含む exactdog も落ちる');
+  assert.ok(ids.indexOf('cat') < ids.indexOf('minuscat'), 'cat は段に残る（「その他」の新しい minuscat より前）');
 });
 
 test('追23: loose な段（URL 形の語）＋除外 — 部分一致の外にある段のサイトが除外対象なら一覧に出ず、outsideHits にも入らない', async () => {
@@ -454,7 +461,7 @@ test('追23: loose な段（URL 形の語）＋除外 — 部分一致の外に�
 });
 
 test('追24: ?page=N（offset）が段を跨ぐ位置＋除外で、参照の区切りと一致する', async () => {
-  const want = ['exact', 'cat', 'minuscat', 'hyph']; // ネコ -犬 の段つき並び（既存テストで固定）
+  const want = ['cat', 'exact', 'minuscat', 'hyph']; // ネコ -犬 の段つき並び（既存テストで固定。#348 の同義候補で cat が先頭）
   for (const offset of [0, 1, 2, 3]) {
     const r = await querySites(d, { q: cleanQuery('ネコ -犬'), limit: 2, offset });
     assert.deepEqual(r.items.map(i => i.id), want.slice(offset, offset + 2), `offset=${offset}`);
