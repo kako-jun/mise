@@ -104,9 +104,13 @@ class BatchSession:
 
     # -- bookkeeping rows
     def _insert(self, row):
+        # INSERTed as 'submit_unknown' (#284 review S3): until the API answers the submit with a real batch id, the
+        # truth is that the submit result is unknown. _submit moves the row to 'submitted' together with the real id;
+        # a crash in between leaves an honest 'submit_unknown' (polled never, expired after EXPIRY_HOURS), not a
+        # 'submitted' row carrying a placeholder id that pretends the batch exists.
         self.client.query(
             f"INSERT INTO llm_batches (batch_id,custom_id,stage,run,identity_keys,input_hash,model,ledger_id,reserved_usd,status,created_at,updated_at) "
-            f"VALUES (?,?,?,?,?,?,?,?,?,'submitted',{D1_NOW},{D1_NOW})",
+            f"VALUES (?,?,?,?,?,?,?,?,?,'submit_unknown',{D1_NOW},{D1_NOW})",
             [row["batch_id"], row["custom_id"], row["stage"], row["run"], json.dumps(row["identity_keys"], ensure_ascii=False),
              row["input_hash"], row["model"], row["ledger_id"], row["reserved_usd"]])
 
@@ -223,7 +227,7 @@ class BatchSession:
         custom_id = uuid.uuid4().hex
         row = {"batch_id": "local:" + custom_id, "custom_id": custom_id, "stage": stage, "run": self.ledger.run_id,
                "identity_keys": list(identity_keys), "input_hash": ih, "model": model, "ledger_id": rid,
-               "reserved_usd": round(worst_usd, 6), "status": "submitted"}
+               "reserved_usd": round(worst_usd, 6), "status": "submit_unknown"}
         self._insert(row)
         self.submits += 1
         try:
@@ -237,7 +241,8 @@ class BatchSession:
             self.log(f"batch: submit of {custom_id} got no answer ({type(e).__name__}); llm_batches row kept as submit_unknown")
             return None, BATCH_PENDING
         row["batch_id"] = batch["id"]
-        self.client.query(f"UPDATE llm_batches SET batch_id=?, updated_at={D1_NOW} WHERE batch_id=? AND custom_id=?",
+        row["status"] = "submitted"     # the real id is known: the submit is confirmed, so the state may say so
+        self.client.query(f"UPDATE llm_batches SET batch_id=?, status='submitted', updated_at={D1_NOW} WHERE batch_id=? AND custom_id=?",
                           [batch["id"], "local:" + custom_id, custom_id])
         return self._poll(row, note)
 

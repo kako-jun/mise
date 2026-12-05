@@ -1,7 +1,8 @@
 -- オンライン補強パイプラインの LLM 呼び出しを Message Batches API(非同期・半額)へ作り替えるためのバッチ管理表(#284)。
 -- 正本は本番 D1 のみ(ローカルに状態を残さない)。1 行 = バッチ内の 1 リクエスト(custom_id 単位)。
--- 送信前に status='submitted'・batch_id='local:<custom_id>'(仮)で INSERT し、API が返した実 batch_id へ更新する。
--- 送信結果が曖昧(通信断など)なら status='submit_unknown' のまま残し、予約(llm_ledger)も残す。
+-- 送信前に status='submit_unknown'・batch_id='local:<custom_id>'(仮)で INSERT する(実 ID が分かるまでは送信結果は不明、が実態)。
+-- API が実 batch_id を返した時点で batch_id を実 ID に、status を 'submitted' に更新する。送信成功〜更新の間に落ちても行は
+-- 'submit_unknown' のまま正直に残る。送信結果が曖昧(通信断など)も同じく status='submit_unknown' のまま残し、予約(llm_ledger)も残す。
 -- 回収時: 成功は台帳を実費(半額)で確定して status='collected'、errored は予約を解放して 'failed'、
 -- expired / canceled は課金されないので予約を解放して 'expired' に寄せる('canceled' は CHECK に残すだけの予備で、実装は使わない)。
 -- 合議の再試行が回収済みの回答を検証で弾いて送り直すときは、旧行を 'superseded' にする(台帳は確定済みのまま。解放しない)。

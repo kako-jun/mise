@@ -405,6 +405,25 @@ class SubmitUnknownAndRefusedTests(Base):
         self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['expired', 'submitted'])
         self.assertEqual(sorted(r['kind'] for r in self.d1.ledger_rows()), ['release', 'reserve'])
 
+    def test_crash_between_submit_success_and_id_update_leaves_submit_unknown(self):
+        """#284 review S3: the row is INSERTed as submit_unknown and only becomes 'submitted' together with the
+        real batch id. Dying in between must not leave a 'submitted' row with a placeholder id."""
+        class CrashD1(FakeD1):
+            def query(self, sql, params=()):
+                if 'SET batch_id=?' in sql:
+                    raise RuntimeError('died after the API accepted the submit')
+                return super().query(sql, params)
+        d1 = CrashD1()
+        session = bs.BatchSession(d1, js.Ledger(d1, 'run-crash'), self.api, self.logs.append)
+        with self.assertRaises(RuntimeError):
+            session.call(stage='triage', identity_keys=['a.example/'], params=params('a'), model=MODEL,
+                         worst_usd=WORST, note='triagex1')
+        self.assertEqual(len(self.api.submits), 1)                         # the API did accept it...
+        row = d1.batch_rows()[0]
+        self.assertEqual(row['status'], 'submit_unknown')                  # ...but the row honestly says unknown
+        self.assertTrue(row['batch_id'].startswith('local:'))
+        self.assertEqual(d1.ledger_rows()[0]['kind'], 'reserve')           # and the reservation is kept
+
     def test_submit_refused_releases_the_reservation_and_raises_batch_refused(self):
         self.api.submit_errors = [SystemExit('API error 401 on batches: invalid x-api-key')]
         with self.assertRaises(bs.BatchRefused):
