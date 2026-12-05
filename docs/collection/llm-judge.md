@@ -78,7 +78,7 @@ uv run python3 scripts/llm/approve_policy.py --db var/frontier.sqlite --apply   
 uv run python3 scripts/llm/recheck_stale.py --db var/frontier.sqlite   # var/recheck-stale/report.md と var/recheck-stale/delist-candidates.sql を書く
 ```
 
-- 対象は台帳で承認済み（= 既掲載、`fr-` として書き出される行）だけ。判定は `approve_policy.stale_evidence()` をそのまま使うので、候補の条件は自動却下（`reject_stale`）と完全に同じ（個人・`freshness=stale`・信頼度 high・`exempt=none`・決定論の日付が 3 年以上前で © 年だけではない）。兆候が無い・弱い・不明なものは候補にしない。
+- 対象は「既掲載」= 承認済みのうち `export_approved_sql.py` が実際に `fr-` として書き出す行だけ（frontier が `state='candidate'`、verdict が pass / suspect、日英の紹介文あり、有効なカテゴリあり、正規化 URL の重複でない）。承認済みでも書き出されない行は「既掲載でない」として理由つきでレポートに数え、候補にしない。frontier 行が無い承認済み判定は対象の件数から落ち、レポートに注記する。判定は `approve_policy.stale_evidence()` をそのまま使うので、候補の条件は自動却下（`reject_stale`）と完全に同じ（個人・`freshness=stale`・信頼度 high・`exempt=none`・決定論の日付が 3 年以上前で © 年だけではない）。兆候が無い・弱い・不明なものは候補にしない。日付として解釈できない兆候は異常値として内訳に数えて処理を続ける。
 - 台帳は読み取り専用で開き、何も変更しない。本番 D1 には接続しない。成果物はレポート（総件数・候補でない理由の内訳・候補ごとの根拠）と候補 SQL（サイトごとの DELETE 3 文、冪等）。
 - 候補 SQL は**提案**であり、人がレポートを確認してから通常の D1 手順で適用する。再点検自体は非掲載化をしない。
 
