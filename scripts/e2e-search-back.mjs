@@ -33,9 +33,12 @@ const untilSearch = (p, eq) => p.waitForFunction((e) => location.search === e, e
 const untilQ = (p) => p.waitForFunction(() => location.search.includes('q='), null, { timeout: T });
 const untilShown = (p, sel, want) => p.waitForFunction(([s, w]) => (getComputedStyle(document.querySelector(s)).display !== 'none') === w, [sel, want], { timeout: T });
 const len = (p) => p.evaluate(() => history.length);
+// 先頭のカテゴリは「新着」で、そのリンク (.recent-feed) は縦フィード (view=feed) への実遷移。
+// フィード画面では main ごと非表示になり #query が不可視のまま fill がタイムアウトする (#261) ため、通常カテゴリのリンクを選ぶ。
+const CAT_LINK = '#categories a:not(.recent-feed)';
 async function toCategoryAndSearch(page) {
-  await page.goto(BASE + '/'); await page.waitForSelector('#categories a'); topSearch = search(page);
-  await page.click('#categories a'); await page.waitForFunction(() => location.search.includes('category='));
+  await page.goto(BASE + '/'); await page.waitForSelector(CAT_LINK); topSearch = search(page);
+  await page.click(CAT_LINK); await page.waitForFunction(() => location.search.includes('category='));
   const catSearch = search(page);
   await page.fill('#query', WORD); await page.waitForFunction(() => location.search.includes('q='));
   return catSearch;
