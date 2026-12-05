@@ -9,7 +9,9 @@
 投入する範囲: status=active の都道府県・市・町・村・特別区・国の機関・独立行政法人。政令市の行政区は市サイトの配下で
 出典の裏付けも弱いため既定では投入しない(--include-wards で含める。掲載単位は Issue #37 で要判断)。
 適用済みの migration は書き換えない。台帳が変わったら --since で新しい migration を足す。
-  新設 -> INSERT / 廃止・合併・要確認へ降格(active でなくなった) -> 掲載から DELETE / 名称・URL の変更 -> UPDATE。
+  新設 -> INSERT / 廃止・合併・要確認へ降格(active でなくなった) -> 掲載から DELETE / 名称・URL の変更 -> UPDATE /
+  種別の変更(町->市など) -> UPDATE(紹介文も種別に依存する部分がある)に加え、種別の葉カテゴリと種別タグを付け替える
+  (旧葉・旧タグを当該サイト分だけ DELETE してから child_sql と同じ流儀で INSERT OR IGNORE。再適用しても結果は変わらない)。
 id は台帳の団体コードから決まる(pb-<コード>)。ホスト(www. 除去・小文字)+パスが既に別の掲載サイトにある団体は INSERT しない(重複掲載しない)。
 その既存サイトには種別の葉カテゴリ(--since。初回の 0015 は旧カテゴリ政府機関。0021 で葉へ移した #114)だけを追加する(カテゴリは多重所属できる)。
 """
@@ -104,17 +106,27 @@ def generate(rows, old_rows=None, include_wards=False):
     old = listed(old_rows, include_wards) if old_rows is not None else {}
     added = [new[c] for c in sorted(new) if c not in old]
     removed = [old[c] for c in sorted(old) if c not in new]
-    changed = [new[c] for c in sorted(new) if c in old and (new[c]['name_ja'], new[c]['url']) != (old[c]['name_ja'], old[c]['url'])]
+    # 種別だけの変更も changed に含める: 紹介文(describe)が種別に依存する部分(国の機関・独立行政法人など)があるため
+    # UPDATE が要り、名称・URL変更と同時に起きても UPDATE が二重に出ないようにする。葉とタグの付け替えは下の type_changed で別に出す
+    changed = [new[c] for c in sorted(new) if c in old and (new[c]['name_ja'], new[c]['url'], new[c]['type']) != (old[c]['name_ja'], old[c]['url'], old[c]['type'])]
+    type_changed = [(old[c], new[c]) for c in sorted(new) if c in old and new[c]['type'] != old[c]['type']]
     out = ['-- 官公庁・自治体の公式サイト(Issue #37)。data/public-bodies/ledger.csv から scripts/public_bodies_sql.py が生成した派生物。手で編集しない。',
            '-- 根拠は台帳の sources 列(独立した2出典以上の一致)。紹介文は定型で、トップページの内容は読んでいない。last_crawled_at・source_updated_at は未設定。',
            '-- registered_at は出典の確認日。bulk_import=1 は一括投入の印で、直近登録の集計・ACTIVITY・NEW タグ・既定の並びの先頭から外す(ALTER は初回のみ)。',
-           f'-- 新設/追加 {len(added)} 件' + (f' / 掲載から外す {len(removed)} 件 / 名称・URL変更 {len(changed)} 件' if old_rows is not None else '') + '。']
+           f'-- 新設/追加 {len(added)} 件' + (f' / 掲載から外す {len(removed)} 件 / 名称・URL変更 {len(changed)} 件' if old_rows is not None else '') + (f' / 種別変更 {len(type_changed)} 件' if type_changed else '') + '。']
     if old_rows is None: out.append("ALTER TABLE sites ADD COLUMN bulk_import INTEGER NOT NULL DEFAULT 0 CHECK (bulk_import IN (0, 1));")
     for r in added: out.append(insert_sql(r, pen))
     if added: out += child_sql(added, pen, leaf=old_rows is not None)
     for r in changed:
         ja, en = describe(r, pen)
         out.append(f"UPDATE sites SET url={q(r['url'])},name={q(r['name_ja'])},description_ja={q(ja)},description_en={q(en) if en else 'NULL'} WHERE id={q(site_id(r['code']))};")
+    # 種別変更: 旧種別の葉とタグを当該サイト分だけ消してから、新種別を child_sql と同じ流儀(URL 正規化キー・INSERT OR IGNORE)で付ける。
+    # UPDATE の後に出すので、カテゴリ付けは変更後の URL で結合する。DELETE が先・INSERT OR IGNORE なので再適用しても同じ結果(冪等)
+    for o, r in type_changed:
+        i = q(site_id(r['code']))
+        out.append(f"DELETE FROM site_categories WHERE site_id={i} AND category_id={q(LEAF[o['type']])};")
+        out.append(f"DELETE FROM site_tags WHERE site_id={i} AND label_ja={q(o['type'])} AND label_en={q(TYPE_EN[o['type']])};")
+        out += child_sql([r], pen, leaf=True)
     for r in removed:
         i = q(site_id(r['code']))
         out += [f"DELETE FROM site_tags WHERE site_id={i};", f"DELETE FROM site_categories WHERE site_id={i};", f"DELETE FROM sites WHERE id={i};"]

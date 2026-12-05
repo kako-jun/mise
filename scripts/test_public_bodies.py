@@ -116,6 +116,39 @@ class Sql(unittest.TestCase):
         self.assertNotIn('government-government-agencies', sql)
         self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
         self.assertNotIn("'prefectures'", sql)  # 追加は市だけ
+    def test_type_change_only_retags_leaf_and_tag(self):
+        # 種別だけの変更(町->市。名称・URL は同じ)でも検出し、旧葉・旧タグを消して新葉・新タグを付ける(#121)
+        sql = psql.generate([PREF, lrow(type='市')], [PREF, lrow(type='町')])
+        self.assertIn('種別変更 1 件', sql)
+        self.assertIn("UPDATE sites SET url='https://www.city.sapporo.jp/',name='札幌市'", sql)  # 紹介文の追従も含め UPDATE は1回だけ
+        self.assertEqual(sql.count('UPDATE sites SET'), 1)
+        self.assertIn("DELETE FROM site_categories WHERE site_id='pb-011002' AND category_id='towns';", sql)
+        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-011002' AND label_ja='町' AND label_en='Town';", sql)
+        self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
+        self.assertIn("('pb-011002','市','City')", sql)
+        # DELETE が INSERT より先(付け替え)。再適用は DELETE+INSERT OR IGNORE で冪等
+        self.assertLess(sql.index("DELETE FROM site_categories WHERE site_id='pb-011002'"), sql.index("SELECT id,'cities'"))
+    def test_type_change_with_rename_updates_once(self):
+        # 種別変更と名称変更が同時でも UPDATE は二重に出ない(#121)
+        sql = psql.generate([PREF, lrow(type='市', name_ja='札幌新市')], [PREF, lrow(type='町')])
+        self.assertEqual(sql.count('UPDATE sites SET'), 1)
+        self.assertIn("name='札幌新市'", sql)
+        self.assertIn("category_id='towns'", sql)
+    def test_type_change_national_updates_description(self):
+        # 紹介文は種別に依存する(国の機関->独立行政法人)。UPDATE で紹介文も付け替わる(#121)
+        o = lrow(code='nat:abc', name_ja='人事院', name_en='', type='国の機関', prefecture='', url='https://www.jinji.go.jp/')
+        n = dict(o, type='独立行政法人')
+        sql = psql.generate([n], [o])
+        self.assertIn("description_ja='独立行政法人「人事院」の公式サイト。'", sql)
+        self.assertIn("DELETE FROM site_categories WHERE site_id='pb-nat-abc' AND category_id='national-agencies';", sql)
+        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-nat-abc' AND label_ja='国の機関' AND label_en='National government';", sql)
+        self.assertIn("SELECT id,'independent-agencies' FROM sites WHERE rtrim(", sql)
+    def test_no_type_change_no_retag(self):
+        # 種別変更が無い差分では付け替え SQL も件数表示も出ない(従来と同一の生成を保つ)(#121)
+        sql = psql.generate([PREF, lrow(name_ja='札幌新市')], [PREF, lrow()])
+        self.assertNotIn('種別変更', sql)
+        self.assertNotIn('category_id=', sql)
+        self.assertNotIn("label_ja='市'", sql)
     def test_ledger_ids_and_urls_unique(self):
         listed = psql.listed(psql.load(LEDGER), False).values()
         listed = list(listed)
