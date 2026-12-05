@@ -97,7 +97,7 @@ uv run --with pillow python3 scripts/favicon/favicon.py run --limit 50 --apply -
 
 ## 夜間ジョブ
 
-`--favicon-limit N` は `nightly.py` の favicon 段の上限。`scripts/nightly_media.py` へ委譲し、本番 D1 の画像キュー（`site_media_jobs`）から期限が来たファビコン仕事を最大 N 件取得して、画像を R2 へ書き、結果を D1 に記録する（**本番 D1/R2 に触れる**段で、ローカルの `var/favicons/` や再巡回台帳は使わない）。新規掲載分を R2 と D1 まで自動反映するときは `--media-favicon-limit N` を使う（media 段。同じく `nightly_media.py` 経由）。どちらも既定は 0（無効）。設定と再開は [夜間ジョブの手順書](../operations/nightly.md#新規掲載の画像取得) を参照。
+`--favicon-limit N` は `nightly.py` の favicon 段の上限。`scripts/nightly_media.py` へ委譲し、本番 D1 の画像キュー（`site_media_jobs`）から期限が来たファビコン仕事を最大 N 件取得して、画像を R2 へ書き、結果を D1 に記録する（**本番 D1/R2 に触れる**段で、ローカルの `var/favicons/` や再巡回台帳は使わない）。新規掲載分を R2 と D1 まで自動反映するときは `--media-favicon-limit N` を使う（media 段。同じく `nightly_media.py` 経由）。どちらも既定は 0（無効）。設定と再開は [夜間ジョブの手順書](../operations/nightly.md#画像キューd1r2) を参照。
 
 ## 内容ハッシュ名からサイト固定キーへの移行（#163。一回きり）
 

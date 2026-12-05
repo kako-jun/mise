@@ -35,6 +35,8 @@ mise の設計・収集・運用・決定・構想の入口。ここから全フ
 | [collection/thumbnails.md](collection/thumbnails.md) | サムネイルの撮影・配信（#130。台帳・キュー・作法・R2 の置き場・無料枠の見積もり・20 サイトの試行。量産ジョブ `scripts/thumbnail/` と `/thumb/` 配信は実装済み、本番投入は未実施。試験の結果も含む） |
 | [collection/trials.md](collection/trials.md) | 試行の記録（日付つきの観測。数字はここだけ） |
 | **operations/** 運用 | |
+| [operations/runbook.md](operations/runbook.md) | mise-ops 運用ランブック（6 入口: 状態・保留・承認/却下・基準調整・本番投入・ロールバック）の正本 |
+| [operations/nightly.md](operations/nightly.md) | 夜間ジョブ（旧方式の記録。画像キューと URL 発見ランナーの節は現行でも有効） |
 | [operations/deploy.md](operations/deploy.md) | 本番環境、デプロイ、マイグレーション |
 | [operations/requests.md](operations/requests.md) | 申請（推薦・取り下げ・訂正）の受付 API、レート制限、手元スクリプトでの取り込み手順、個人情報の保持期間 |
 | [operations/jobs.md](operations/jobs.md) | 定期処理、LLM の鍵・クレジット・予算、巡回作法 |
