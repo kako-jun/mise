@@ -16,6 +16,9 @@
   // -------------------------------------------------------------------------------------
 
   const L = window.MiseFeedLib;
+  // feed-lib.js の読み込みに失敗した（404・構文エラー等）ときは、feed-mode が本文を隠したまま空画面にしないよう、その場で通常表示に戻す（#160 nit 1。
+  // index.html のフックの onerror はネットワーク失敗しか拾えず、10 秒タイマーまでは真っ白になるため、ここでも落とす）
+  if (!L) { document.documentElement.classList.remove('feed-mode'); return; }
   const $ = (s, r = document) => r.querySelector(s);
   const storage = { get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
     sget(k) { try { return sessionStorage.getItem(k); } catch (_) { return null; } }, sset(k, v) { try { sessionStorage.setItem(k, v); } catch (_) {} } };
@@ -50,6 +53,8 @@
   const filtered = !!filterQuery.trim() || filterTags.length > 0;
   const sort = params.get('sort') === 'new' ? 'new' : 'mix'; // 旧 ?cat= リンクの並び
   let scope, startPage, path = [], categories = [], all = [], list = [], current = 0, cards = [], loadFailed = false, hasMore = false, loadedCount = 0;
+  let serverMixed = false; // おまかせ(mix) をサーバー側抽選(/api/feed-mix)で読んだとき true。このとき並びはサーバーが決めた順のまま（クライアントで混ぜ直さない。#160 nit 2）
+  let reloadMix = null; // start() が入れる「seed を変えてサーバーから読み直す」処理（終了カードの「並びを変えてもう一度」用）
 
   // 「見た」の滞在タイマー。一覧を作り直すとき clearAll() で古いタイマーを止める(止めないと見ていないサイトを数える)
   let root, scroller, bar, observer, globeTimer = 0, lastPlace = '', seenTrigger;
@@ -87,6 +92,7 @@
     return resolved;
   }
   function visible() {
+    if (serverMixed) return all.filter(s => !path.length || s.roots.has(path[0])); // サーバー側抽選の順を保つ（カテゴリの根での絞りだけクライアントで行う。サーバーは末端フォルダで絞っているので結果は同じ）
     if (requestedPath.length || filtered) return all; // 絞り込み時は箇条書きと同じ順序
     return L.order(all, { sort, seed, now: Date.now(), boost: FRESH_BOOST, halfLifeDays: FRESH_HALF_LIFE_DAYS }).filter(s => !path.length || s.roots.has(path[0]));
   }
@@ -245,7 +251,7 @@
     const row = document.createElement('div'); row.className = 'f-end-actions';
     const top = document.createElement('button'); top.type = 'button'; top.textContent = t('top'); top.addEventListener('click', () => { navTarget = 0; clearTimeout(navTimer); navTimer = setTimeout(() => { navTarget = null; }, 900); const c = go(0); if (c) c.focus({ preventScroll: true }); });
     row.append(top);
-    if (!requestedPath.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise-feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
+    if (!requestedPath.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', async () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise-feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); if (reloadMix) { try { await reloadMix(); } catch (_) { loadFailed = true; } } renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
     body.append(h);
     if (loadFailed) { const note = mk('p'); note.textContent = t('noteFail'); body.append(note); }
     if (hasMore || loadFailed) {
@@ -554,7 +560,8 @@
   }
 
   function start() {
-    if (!document.documentElement.classList.contains('feed-mode') || !globalThis.MiseFeedEntry) return; // フックが通常表示へ戻した後（読み込み失敗・遅延到着）は何も起動しない
+    if (!document.documentElement.classList.contains('feed-mode')) return; // フックが通常表示へ戻した後（読み込み失敗・遅延到着）は何も起動しない
+    if (!globalThis.MiseFeedEntry) { document.documentElement.classList.remove('feed-mode'); return; } // 共有(vertical-link.js)が無いと入口リンクを作れない。空画面のままにせず通常表示に戻す（#160 nit 1）
     const { PAGE_SIZE, parsePage, scopeFromPath, validScope } = globalThis.MiseFeedEntry;
     const legacyScope = params.get('scope')?.toLowerCase();
     scope = !requestedPath.length && validScope(legacyScope) ? legacyScope : scopeFromPath(location.pathname);
@@ -631,12 +638,27 @@
       loadedCount = rows.length;
       return rows;
     }
+    // おまかせ(mix) はサーバー側抽選（/api/feed-mix。#160 nit 2）: 母集団全体（範囲・末端フォルダ）から seed で決まる並びで最大 MAX_SITES 件。
+    // 同じ seed では再読み込みでも同じ並び（seed はセッション保存・?seed= で再現）。「並びを変えてもう一度」は seed を変えて読み直す（reloadMix）。
+    async function loadMix() {
+      const query = new URLSearchParams({ scope, seed, limit: String(MAX_SITES) });
+      if (requestedPath.length && path.length) query.set('category', path.at(-1));
+      const response = await fetch('/api/feed-mix?' + query);
+      if (!response.ok) throw Error('API');
+      const data = await response.json();
+      hasMore = !!data.more;
+      loadedCount = data.items.length;
+      return data.items;
+    }
+    reloadMix = async () => { all = build(await loadMix()); };
     fetch('/api/categories').then(async response => {
       if (!response.ok) throw Error('API');
       categories = [globalThis.MiseFeedEntry.recentFolder, ...await response.json()];
       path = resolveCategoryPath();
       $('.f-directory', bar).href = directoryHref();
-      all = build(await loadSites());
+      // 絞り込み（検索語・タグ）時は従来どおり箇条書きと同じ順序で読む。おまかせ(mix) はサーバー側抽選、新着(new) は従来の読み方
+      if (sort === 'mix' && !filtered) { try { all = build(await loadMix()); serverMixed = true; } catch (e) { serverMixed = false; all = build(await loadSites()); } } // 抽選 API が無い・失敗したときは従来の読み方に落とす（表示は変えない）
+      else all = build(await loadSites());
       renderList();
       if (document.activeElement === document.body) scroller.focus({ preventScroll: true });
       // globe.js は load 後に遅延読込されるため、最初のカードの向き移動を一度だけ遅れて再送する

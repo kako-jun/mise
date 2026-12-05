@@ -293,7 +293,7 @@ test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照す
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
   assert.ok(html.includes('/feed.css?v=31'), 'feed.css は ?v=31(サーフィン再設計側の ?v=29 と main 側の ?v=30 が重なったため両側より大きい値へ再解決)');
-  assert.ok(html.includes('/feed.js?v=40'), 'feed.js は ?v=40(サーフィン再設計側の ?v=34 と main 側の ?v=39 が重なったため両側より大きい値へ再解決)');
+  assert.ok(html.includes('/feed.js?v=41'), 'feed.js は ?v=41(#160 のサーバー側抽選・読み込み失敗時の復帰で版上げ。#353 側と重なったら両側より大きい値へ再解決)');
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js は ?v=12(#318 の版上げ。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -1037,7 +1037,8 @@ test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間�
 
 test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体): feed-lib.js は ?v=12(#318 の版上げ。#332 でも lib は無変更のため据え置き)、feed.js は ?v=40(サーフィン再設計側の ?v=34 と main 側の ?v=39 が重なったため、両側より大きい ?v=40 へ再解決)', () => {
   assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js?v=12 は #318 の版上げ(#332 でも lib は無変更のため据え置き)');
-  assert.ok(html.includes('/feed.js?v=40'), 'feed.js?v=40 はサーフィン再設計と main 側変更の合体による再版上げ');
+  assert.ok(html.includes('/feed.js?v=41'), 'feed.js?v=41 は #160 の版上げ')
+  assert.ok(!html.includes('/feed.js?v=40'), 'サーフィン再設計と main 側変更の合体時点の ?v=40 が残っていない');
   assert.ok(!html.includes('/feed.js?v=39'), 'main 側の #267+#327+#328 合体時点の ?v=39 が残っていない');
   assert.ok(!html.includes('/feed.js?v=38'), '#327+#328 合体時点の ?v=38 が残っていない');
   assert.ok(!html.includes('/feed.js?v=37'), '#267/#327/#328 がそれぞれ名乗った ?v=37 が残っていない');
@@ -1431,9 +1432,9 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体): フックのキャッシュ版数は feed.js?v=40 / feed.css?v=31 に上がっている(TC-29。サーフィン再設計側は feed.js ?v=34・feed.css ?v=29、main 側は #267+#327+#328 合体で feed.js ?v=39・タグ行間修正で feed.css ?v=30 を名乗ったため、合体にあたり両側より大きい値へ再解決)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体): フックのキャッシュ版数は feed.js?v=41 / feed.css?v=31 に上がっている(TC-29。feed.js は #160 で ?v=41 に版上げ)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=40'), 'feed.js は v=40');
+  assert.ok(hook.includes('/feed.js?v=41'), 'feed.js は v=41');
   assert.ok(hook.includes('/feed.css?v=31'), 'feed.css は v=31');
 });
 
@@ -1815,7 +1816,7 @@ test('app.js パンくず(#346): 名前が取れるかで分岐する形と app.
   assert.match(crumbsBlock346, /if\(i===path\.length-1\) crumbs\.append\(document\.createTextNode\(label\|\|id\)\);/, '末端は label が無ければ id をテキストで出す');
   assert.match(crumbsBlock346, /else if\(label\) crumbs\.append\(link\(label,path\.slice\(0,i\+1\)/, '中間は label がある場合のみリンクにする');
   assert.match(crumbsBlock346, /else crumbs\.append\(id\);/, '中間で label が無ければリンクを作らず id をテキストで足す');
-  assert.ok(html.includes('/app.js?v=74'), 'index.html の app.js は ?v=74');
+  assert.ok(html.includes('/app.js?v=75'), 'index.html の app.js は ?v=75');
 });
 
 // ---- タグ行間修正: タグの行間(グループ内) < 直前の要素との間隔(グループ間)(近接の原則の逆転防止) ----
