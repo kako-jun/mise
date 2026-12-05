@@ -121,6 +121,28 @@
     const dt = last.t - first.t; return dt > 0 ? (first.y - last.y) / dt : 0;
   }
 
+  // 猫コメントの吹き出し(#307)。API の comments([{cat, ja, en}]。src/sites.js の shape が猫の固定順に並べたもの)を
+  // 表示用の並びに直す。猫の順は固定(白猫 shiro → 黒猫 kuro → よもぎ猫 yomogi)。知らない猫・本文が無い猫・重複は落とす
+  // (材料が無い猫は吹き出しを出さない。サイト全体で 1 件も無ければ空 = 吹き出し欄ごと出さない)。
+  // 左右は出す順に交互(左・右・左。#307 の「左右に振る」)。本文は表示言語の文があればそれ、無ければ日本語で lang='ja' を返す
+  // (説明文の倒し方と同じ。日本語表示では lang は null)。
+  const BUBBLE_CATS = ['shiro', 'kuro', 'yomogi'];
+  function bubblesOf(site, language) {
+    const rows = site && Array.isArray(site.comments) ? site.comments : [];
+    const byCat = new Map();
+    for (const r of rows) {
+      if (!r || !BUBBLE_CATS.includes(r.cat) || byCat.has(r.cat)) continue;
+      const ja = typeof r.ja === 'string' ? r.ja.trim() : '', en = typeof r.en === 'string' ? r.en.trim() : '';
+      const useEn = language === 'en' && !!en, text = useEn ? en : ja;
+      if (!text) continue;
+      byCat.set(r.cat, { cat: r.cat, text, lang: useEn || language !== 'en' ? null : 'ja' });
+    }
+    return BUBBLE_CATS.filter(c => byCat.has(c)).map((c, i) => ({ ...byCat.get(c), side: i % 2 ? 'right' : 'left' }));
+  }
+  // 吹き出しの出現リズム(#307: かなり早くパラパラと、ぽんぽんぽんの等間隔)。i 番目(0 始まり)の遅れ ms。自動送り(12 秒)の計時は変えない
+  const BUBBLE_STEP_MS = 170;
+  const bubbleDelayMs = i => Math.max(0, Math.floor(Number(i) || 0)) * BUBBLE_STEP_MS;
+
   // 寄せるアニメーションの時間(ms): 近いほど短く、1 枚分でも 150〜300ms に収める。ease-out(三次)
   const settleMs = (dist, h) => Math.round(150 + 150 * Math.min(1, Math.abs(dist) / (h || 1)));
   const easeOutCubic = x => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
@@ -172,5 +194,5 @@
     return { body: surfRunsD(body), foam: surfRunsD(foam) };
   }
 
-  g.MiseFeedLib = { windowRange, settleTarget, releaseVelocity, settleMs, easeOutCubic, makeAutoAdvance, panGeometry, fmtCount, navPosition, isPending, safeHttpUrl, thumbOf, hash32, rngOf, updatedOf, order, inScope, covers, validSeenKey, cleanSeen, parseSeenImport, SEEN_MAX_BYTES, SURF_W, SURF_TOP, SURF_BOT, SURF_H, SURF_PERIOD, surfBaseDepth, surfUnd, surfDepth, surfWave };
+  g.MiseFeedLib = { windowRange, settleTarget, releaseVelocity, settleMs, easeOutCubic, makeAutoAdvance, panGeometry, fmtCount, navPosition, isPending, safeHttpUrl, thumbOf, hash32, rngOf, updatedOf, order, inScope, covers, validSeenKey, cleanSeen, parseSeenImport, SEEN_MAX_BYTES, SURF_W, SURF_TOP, SURF_BOT, SURF_H, SURF_PERIOD, surfBaseDepth, surfUnd, surfDepth, surfWave, bubblesOf, bubbleDelayMs, BUBBLE_STEP_MS };
 })(globalThis);
