@@ -1,0 +1,551 @@
+"""Stage batch plumbing (#284): scripts/enrich/batch_stage.py (Message Batches: submit -> pending -> collect).
+
+Fake D1 (in-memory SQLite, the repo's REAL migrations 0038 + 0044) + a fake batch transport
+(submit / status / results, the injectable seam of batch_stage). Never calls the real API or Cloudflare.
+
+観点表 (Issue #284 手順7 + 設計要点から導いた境界 -> 対応テスト)
+  送信:                test_submit_then_pending_while_in_progress / test_submit_and_collect_in_one_call_when_already_ended
+  回収:                test_collect_succeeded_settles_at_half_price
+  順不同:              test_results_are_matched_by_custom_id_out_of_order
+  一部失敗:            test_errored_result_releases_reservation_and_marks_failed /
+                       test_other_results_in_the_list_do_not_settle_mine /
+                       test_ended_without_my_result_stays_pending_and_reserved
+  期限切れ:            test_expired_result_releases_and_resubmits_in_the_same_call /
+                       test_canceled_result_releases_and_resubmits_in_the_same_call /
+                       test_stuck_submitted_batch_is_expired_and_resubmitted_after_25h /
+                       test_batch_younger_than_25h_is_not_expired
+  二重送信なし:        test_second_call_while_pending_does_not_resubmit /
+                       test_collected_result_is_reused_without_resubmit_or_recharge /
+                       test_params_hash_is_order_insensitive_and_param_sensitive
+  予算の予約/確定:     test_submit_then_pending_while_in_progress (半額見積りを mode='batch' で予約) /
+                       test_collect_succeeded_settles_at_half_price (実費は usage_cost(batch=True)) /
+                       test_budget_exceeded_at_reserve_submits_nothing
+  上限:                test_open_batch_limit_blocks_a_new_submit / test_open_batch_limit_counts_distinct_batches /
+                       test_submits_per_run_limit_blocks_a_new_submit
+  settle 失敗の再試行: test_settle_failure_keeps_the_row_submitted_and_the_next_run_collects_without_resubmitting
+  submit_unknown:      test_submit_unknown_keeps_row_and_reservation_and_never_resubmits /
+                       test_submit_unknown_expires_after_25h_and_resubmits
+  API の明示拒否:      test_submit_refused_releases_the_reservation_and_raises_batch_refused
+  status/results 失敗: test_status_error_stays_pending_and_submitted / test_results_error_stays_pending_and_submitted
+  stale reserve 除外:  test_stale_reserves_exclude_open_batches / test_stale_reserves_without_the_batches_table_fall_back
+  migration 0044:      test_migration_0044_applies_to_an_empty_db_and_is_idempotent
+  段との配線:          test_judge_stage_call_uses_the_batch_path_when_batch_api_is_set
+"""
+import json
+import os
+import sqlite3
+import sys
+import threading
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).parents[1]
+sys.path.insert(0, str(ROOT / 'scripts' / 'enrich'))
+sys.path.insert(0, str(ROOT / 'scripts'))
+import batch_stage as bs  # noqa: E402
+import judge  # noqa: E402
+import judge_stage as js  # noqa: E402
+import enrich_online as eo  # noqa: E402
+
+MODEL = judge.MODELS['haiku']
+USAGE = {'input_tokens': 1000, 'output_tokens': 200}
+WORST = 0.01
+
+
+class FakeD1:
+    """client.query over SQLite; applies the real migrations; can be told to fail the ledger settle UPDATE once."""
+
+    def __init__(self, with_batches=True):
+        self.db = sqlite3.connect(':memory:', check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.lock = threading.RLock()
+        self.fail_settle = False
+        self.db.executescript((ROOT / 'migrations' / '0038_llm_ledger.sql').read_text(encoding='utf-8'))
+        if with_batches:
+            self.db.executescript((ROOT / 'migrations' / '0044_llm_batches.sql').read_text(encoding='utf-8'))
+
+    def query(self, sql, params=()):
+        assert len(list(params)) <= 100, 'more than 100 bound parameters'
+        with self.lock:
+            if self.fail_settle and sql.startswith("UPDATE llm_ledger SET kind='call'"):
+                self.fail_settle = False
+                raise RuntimeError('d1 down')
+            cur = self.db.execute(sql, list(params))
+            rows = [dict(r) for r in cur.fetchall()] if cur.description else []
+            self.db.commit()
+            return rows
+
+    def batch_rows(self):
+        return self.query('SELECT * FROM llm_batches ORDER BY rowid')
+
+    def ledger_rows(self):
+        return self.query('SELECT * FROM llm_ledger ORDER BY ts, id')
+
+
+def succeeded(custom_id, marker='ok'):
+    return {'custom_id': custom_id,
+            'result': {'type': 'succeeded',
+                       'message': {'content': [{'type': 'text', 'text': marker}], 'usage': dict(USAGE)}}}
+
+
+class FakeBatchAPI:
+    """The transport seam: submit / status / results. Batches start 'in_progress'; tests end them explicitly
+    (or set auto_end). results are returned in the order the test set them, NOT the submit order."""
+
+    def __init__(self):
+        self.submits = []          # [requests] per submit call
+        self.status_calls = []
+        self.results_calls = []
+        self.batches = {}          # batch_id -> {'status': str, 'results': list | None, 'custom_id': str}
+        self.submit_errors = []    # exceptions raised by the next submits, in order
+        self.status_error = None
+        self.results_error = None
+        self.auto_end = False
+        self.n = 0
+
+    def submit(self, requests):
+        self.submits.append(requests)
+        if self.submit_errors:
+            raise self.submit_errors.pop(0)
+        self.n += 1
+        bid = f'msgbatch_{self.n}'
+        self.batches[bid] = {'status': 'ended' if self.auto_end else 'in_progress',
+                             'results': None, 'custom_id': requests[0]['custom_id']}
+        return {'id': bid}
+
+    def status(self, batch_id):
+        self.status_calls.append(batch_id)
+        if self.status_error is not None:
+            raise self.status_error
+        return {'id': batch_id, 'processing_status': self.batches[batch_id]['status'],
+                'results_url': f'fake://{batch_id}/results'}
+
+    def results(self, batch_id, batch):
+        self.results_calls.append(batch_id)
+        if self.results_error is not None:
+            raise self.results_error
+        b = self.batches[batch_id]
+        if b['results'] is not None:
+            return b['results']
+        return [succeeded(b['custom_id'])]
+
+    def end(self, batch_id, results=None):
+        self.batches[batch_id]['status'] = 'ended'
+        if results is not None:
+            self.batches[batch_id]['results'] = results
+
+
+def params(marker):
+    return {'model': MODEL, 'max_tokens': 100,
+            'messages': [{'role': 'user', 'content': marker}]}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.d1 = FakeD1()
+        self.api = FakeBatchAPI()
+        self.logs = []
+        self.ledger = js.Ledger(self.d1, 'run-284')
+        self.session = bs.BatchSession(self.d1, self.ledger, self.api, self.logs.append)
+
+    def call(self, marker='a', session=None, **kw):
+        kw.setdefault('stage', 'triage')
+        kw.setdefault('identity_keys', [f'{marker}.example/'])
+        kw.setdefault('params', params(marker))
+        kw.setdefault('model', MODEL)
+        kw.setdefault('worst_usd', WORST)
+        kw.setdefault('note', 'triagex1')
+        return (session or self.session).call(**kw)
+
+    def new_session(self):
+        return bs.BatchSession(self.d1, js.Ledger(self.d1, 'run-next'), self.api, self.logs.append)
+
+    def row(self, status=None):
+        rows = self.d1.batch_rows()
+        if status is not None:
+            rows = [r for r in rows if r['status'] == status]
+        self.assertEqual(len(rows), 1, rows)
+        return rows[0]
+
+    def age_batches(self, hours):
+        self.d1.query("UPDATE llm_batches SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ','now',?)",
+                      [f'-{hours} hours'])
+
+
+class SubmitCollectTests(Base):
+    def test_submit_then_pending_while_in_progress(self):
+        msg, problem = self.call()
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 1)
+        req = self.api.submits[0]
+        self.assertEqual(len(req), 1)
+        self.assertEqual(req[0]['params'], params('a'))
+        row = self.row('submitted')
+        self.assertEqual(req[0]['custom_id'], row['custom_id'])
+        self.assertEqual(row['batch_id'], 'msgbatch_1')                    # the local: placeholder was replaced
+        self.assertEqual((row['stage'], row['run']), ('triage', 'run-284'))
+        self.assertEqual(json.loads(row['identity_keys']), ['a.example/'])
+        self.assertEqual(row['input_hash'], bs.params_hash(params('a')))
+        self.assertEqual((row['model'], row['reserved_usd']), (MODEL, WORST))
+        led = self.d1.ledger_rows()
+        self.assertEqual(len(led), 1)
+        self.assertEqual((led[0]['kind'], led[0]['mode'], led[0]['cost_usd']), ('reserve', 'batch', WORST))
+        self.assertEqual(row['ledger_id'], led[0]['id'])
+
+    def test_second_call_while_pending_does_not_resubmit(self):
+        self.call()
+        msg, problem = self.call(session=self.new_session())               # a later run, same params
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 1)                         # no double submit
+        self.assertEqual(len(self.d1.ledger_rows()), 1)                    # no second reservation
+        self.assertEqual(self.api.status_calls, ['msgbatch_1', 'msgbatch_1'])
+
+    def test_submit_and_collect_in_one_call_when_already_ended(self):
+        self.api.auto_end = True
+        msg, problem = self.call()
+        self.assertIsNone(problem)
+        self.assertEqual(msg['content'][0]['text'], 'ok')
+        self.assertEqual(self.row('collected')['batch_id'], 'msgbatch_1')
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'call')
+
+    def test_collect_succeeded_settles_at_half_price(self):
+        self.call()
+        self.api.end('msgbatch_1')
+        msg, problem = self.call(session=self.new_session())
+        self.assertIsNone(problem)
+        self.assertEqual(msg['usage'], USAGE)
+        row = self.row('collected')
+        self.assertEqual(json.loads(row['result_json']), msg)
+        led = self.d1.ledger_rows()
+        self.assertEqual(len(led), 1)
+        expect = judge.usage_cost(MODEL, USAGE, batch=True)
+        self.assertAlmostEqual(expect, judge.usage_cost(MODEL, USAGE) / 2, places=9)   # batch = half price
+        self.assertEqual((led[0]['kind'], led[0]['mode']), ('call', 'batch'))
+        self.assertAlmostEqual(led[0]['cost_usd'], expect, places=6)
+        self.assertEqual((led[0]['input_tokens'], led[0]['output_tokens']), (1000, 200))
+
+    def test_collected_result_is_reused_without_resubmit_or_recharge(self):
+        self.call()
+        self.api.end('msgbatch_1')
+        msg1, _ = self.call(session=self.new_session())
+        counts = (len(self.api.submits), len(self.api.status_calls), len(self.api.results_calls),
+                  len(self.d1.ledger_rows()))
+        msg2, problem = self.call(session=self.new_session())              # yet another run, same params
+        self.assertEqual((msg2, problem), (msg1, None))
+        self.assertEqual((len(self.api.submits), len(self.api.status_calls), len(self.api.results_calls),
+                          len(self.d1.ledger_rows())), counts)             # nothing re-sent, nothing re-billed
+
+    def test_results_are_matched_by_custom_id_out_of_order(self):
+        self.call('a')
+        self.call('b')
+        ra, rb = self.d1.batch_rows()
+        # each batch's results come back reversed / interleaved with other requests' rows
+        self.api.end('msgbatch_1', [succeeded('someone-else', 'other'), succeeded(ra['custom_id'], 'mine-a')])
+        self.api.end('msgbatch_2', [succeeded(rb['custom_id'], 'mine-b'), succeeded('someone-else', 'other')])
+        msg_a, pa = self.call('a', session=self.new_session())
+        msg_b, pb = self.call('b', session=self.new_session())
+        self.assertEqual((pa, pb), (None, None))
+        self.assertEqual(msg_a['content'][0]['text'], 'mine-a')
+        self.assertEqual(msg_b['content'][0]['text'], 'mine-b')
+
+    def test_params_hash_is_order_insensitive_and_param_sensitive(self):
+        self.assertEqual(bs.params_hash({'a': 1, 'b': {'x': 1, 'y': 2}}),
+                         bs.params_hash({'b': {'y': 2, 'x': 1}, 'a': 1}))
+        self.assertNotEqual(bs.params_hash(params('a')), bs.params_hash(params('b')))
+        self.call('a')
+        self.call('b')                                                     # different params: a separate submit
+        self.assertEqual(len(self.api.submits), 2)
+
+
+class PartialFailureTests(Base):
+    def test_errored_result_releases_reservation_and_marks_failed(self):
+        self.call()
+        cid = self.row('submitted')['custom_id']
+        self.api.end('msgbatch_1', [{'custom_id': cid, 'result': {'type': 'errored',
+                     'error': {'type': 'invalid_request_error', 'message': 'too long'}}}])
+        msg, problem = self.call(session=self.new_session())
+        self.assertIsNone(msg)
+        self.assertIn('batch errored', problem)
+        self.assertIn('too long', problem)
+        row = self.row('failed')
+        self.assertIn('too long', row['error'])
+        led = self.d1.ledger_rows()
+        self.assertEqual((led[0]['kind'], led[0]['cost_usd']), ('release', 0))   # errored is not billed
+
+    def test_errored_row_can_be_resubmitted_with_the_same_params(self):
+        self.call()
+        cid = self.row('submitted')['custom_id']
+        self.api.end('msgbatch_1', [{'custom_id': cid, 'result': {'type': 'errored',
+                     'error': {'type': 'overloaded_error', 'message': 'busy'}}}])
+        self.call(session=self.new_session())
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 2)                         # 'failed' does not block a resend
+        self.assertEqual(len(self.d1.batch_rows()), 2)
+
+    def test_other_results_in_the_list_do_not_settle_mine(self):
+        self.call()
+        cid = self.row('submitted')['custom_id']
+        self.api.end('msgbatch_1', [succeeded('someone-else'),
+                                    {'custom_id': cid, 'result': {'type': 'errored',
+                                     'error': {'type': 'api_error', 'message': 'boom'}}}])
+        msg, problem = self.call(session=self.new_session())
+        self.assertIsNone(msg)
+        self.assertIn('boom', problem)
+        self.assertEqual(self.row('failed')['custom_id'], cid)
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'release')      # only my reservation was released
+
+    def test_ended_without_my_result_stays_pending_and_reserved(self):
+        self.call()
+        self.api.end('msgbatch_1', [succeeded('someone-else')])
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(self.row('submitted')['custom_id'], self.d1.batch_rows()[0]['custom_id'])
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'reserve')      # not settled, not released
+
+    def test_status_error_stays_pending_and_submitted(self):
+        self.call()
+        self.api.status_error = ConnectionError('down')
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.d1.batch_rows()), 1)
+        self.assertEqual(self.d1.batch_rows()[0]['status'], 'submitted')
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'reserve')
+
+    def test_status_api_error_stays_pending_and_submitted(self):
+        """judge.http answers an API error with a plain SystemExit (its documented convention, see
+        judge.answered_with_error): a status check is a read, so it must be treated like any other
+        status failure -- pending, the row stays 'submitted', the reservation is kept."""
+        self.call()
+        self.api.status_error = SystemExit('API error 500 on batches/msgbatch_1: overloaded')
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(self.d1.batch_rows()[0]['status'], 'submitted')
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'reserve')
+
+    def test_results_error_stays_pending_and_submitted_then_collects(self):
+        self.call()
+        self.api.end('msgbatch_1')
+        self.api.results_error = ConnectionError('down')
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(self.d1.batch_rows()[0]['status'], 'submitted')
+        self.api.results_error = None
+        msg, problem = self.call(session=self.new_session())
+        self.assertIsNone(problem)
+        self.assertIsNotNone(msg)
+        self.assertEqual(len(self.api.submits), 1)                         # collected later, never re-submitted
+
+
+class ExpiryTests(Base):
+    def _end_with(self, rtype):
+        self.call()
+        cid = self.row('submitted')['custom_id']
+        self.api.end('msgbatch_1', [{'custom_id': cid, 'result': {'type': rtype}}])
+        return self.call(session=self.new_session())
+
+    def test_expired_result_releases_and_resubmits_in_the_same_call(self):
+        msg, problem = self._end_with('expired')
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))         # the resend is still running
+        self.assertEqual(len(self.api.submits), 2)
+        rows = self.d1.batch_rows()
+        self.assertEqual([r['status'] for r in rows], ['expired', 'submitted'])
+        self.assertNotEqual(rows[0]['custom_id'], rows[1]['custom_id'])
+        led = {r['id']: r for r in self.d1.ledger_rows()}
+        self.assertEqual(led[rows[0]['ledger_id']]['kind'], 'release')    # expired is not billed
+        self.assertEqual(led[rows[1]['ledger_id']]['kind'], 'reserve')    # the resend reserved again
+
+    def test_canceled_result_releases_and_resubmits_in_the_same_call(self):
+        msg, problem = self._end_with('canceled')
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 2)
+        self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['expired', 'submitted'])
+        self.assertEqual(sorted(r['kind'] for r in self.d1.ledger_rows()), ['release', 'reserve'])
+
+    def test_stuck_submitted_batch_is_expired_and_resubmitted_after_25h(self):
+        self.call()
+        self.age_batches(26)
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 2)
+        self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['expired', 'submitted'])
+        self.assertEqual(sorted(r['kind'] for r in self.d1.ledger_rows()), ['release', 'reserve'])
+
+    def test_batch_younger_than_25h_is_not_expired(self):
+        self.call()
+        self.age_batches(24)
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 1)                         # still waiting, no resend
+        self.assertEqual(self.d1.batch_rows()[0]['status'], 'submitted')
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'reserve')
+
+
+class SubmitUnknownAndRefusedTests(Base):
+    def test_submit_unknown_keeps_row_and_reservation_and_never_resubmits(self):
+        self.api.submit_errors = [judge.AmbiguousRequest('network error on POST batches')]
+        msg, problem = self.call()
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        row = self.row('submit_unknown')
+        self.assertTrue(row['batch_id'].startswith('local:'))              # no real batch id was ever learned
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'reserve')      # it may have been queued: keep the money
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 1)                         # never re-sent while unknown
+        self.assertEqual(self.api.status_calls, [])                        # and never polled (there is no id to poll)
+
+    def test_submit_unknown_expires_after_25h_and_resubmits(self):
+        self.api.submit_errors = [judge.AmbiguousRequest('network error on POST batches')]
+        self.call()
+        self.age_batches(26)
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 2)
+        self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['expired', 'submitted'])
+        self.assertEqual(sorted(r['kind'] for r in self.d1.ledger_rows()), ['release', 'reserve'])
+
+    def test_submit_refused_releases_the_reservation_and_raises_batch_refused(self):
+        self.api.submit_errors = [SystemExit('API error 401 on batches: invalid x-api-key')]
+        with self.assertRaises(bs.BatchRefused):
+            self.call()
+        row = self.row('failed')
+        self.assertIn('refused', row['error'])
+        led = self.d1.ledger_rows()
+        self.assertEqual((led[0]['kind'], led[0]['cost_usd']), ('release', 0))   # the API refused: nothing billed
+
+
+class LimitAndBudgetTests(Base):
+    def _insert_open(self, batch_id, custom_id):
+        self.d1.query(
+            "INSERT INTO llm_batches (batch_id,custom_id,stage,run,identity_keys,input_hash,model,ledger_id,"
+            "reserved_usd,status,created_at,updated_at) VALUES (?,?, 'triage','other','[]',?, ?, NULL, 0, 'submitted',"
+            "strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+            [batch_id, custom_id, bs.params_hash({'other': custom_id}), MODEL])
+
+    def test_open_batch_limit_blocks_a_new_submit(self):
+        for i in range(bs.MAX_OPEN_BATCHES):
+            self._insert_open(f'other-{i}', f'c{i}')
+        msg, problem = self.call()
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(self.api.submits, [])                             # nothing submitted
+        self.assertEqual(self.d1.ledger_rows(), [])                        # nothing reserved either
+        self.assertEqual(len(self.d1.batch_rows()), bs.MAX_OPEN_BATCHES)
+
+    def test_open_batch_limit_counts_distinct_batches(self):
+        for i in range(bs.MAX_OPEN_BATCHES):                               # many requests, ONE batch id
+            self._insert_open('one-batch', f'c{i}')
+        msg, problem = self.call()
+        self.assertEqual(problem, bs.BATCH_PENDING)                        # pending because it is in progress...
+        self.assertEqual(len(self.api.submits), 1)                         # ...but the cap did not block the submit
+
+    def test_submits_per_run_limit_blocks_a_new_submit(self):
+        self.session.submits = bs.MAX_SUBMITS_PER_RUN
+        msg, problem = self.call()
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(self.api.submits, [])
+        self.assertEqual(self.d1.ledger_rows(), [])
+        self.assertEqual(self.d1.batch_rows(), [])
+        # a fresh session (the next run) may submit again
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual(problem, bs.BATCH_PENDING)
+        self.assertEqual(len(self.api.submits), 1)
+
+    def test_budget_exceeded_at_reserve_submits_nothing(self):
+        poor = js.Ledger(self.d1, 'run-poor', cap=WORST / 2)
+        session = bs.BatchSession(self.d1, poor, self.api, self.logs.append)
+        with self.assertRaises(js.BudgetExceeded):
+            self.call(session=session)
+        self.assertEqual(self.api.submits, [])
+        self.assertEqual(self.d1.batch_rows(), [])                         # reserve comes before the row insert
+
+
+class SettleFailureTests(Base):
+    def test_settle_failure_keeps_the_row_submitted_and_the_next_run_collects_without_resubmitting(self):
+        self.call()
+        self.api.end('msgbatch_1')
+        self.d1.fail_settle = True
+        with self.assertRaises(js.LedgerSettleError):
+            self.call(session=self.new_session())
+        row = self.row('submitted')                                        # NOT collected: the cost is not lost
+        self.assertIsNone(row['result_json'])
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'reserve')
+        msg, problem = self.call(session=self.new_session())               # retry: collect + settle again
+        self.assertIsNone(problem)
+        self.assertIsNotNone(msg)
+        self.assertEqual(len(self.api.submits), 1)                         # still no second submit / charge
+        led = self.d1.ledger_rows()
+        self.assertEqual(len(led), 1)
+        self.assertEqual(led[0]['kind'], 'call')
+        self.assertAlmostEqual(led[0]['cost_usd'], judge.usage_cost(MODEL, USAGE, batch=True), places=6)
+
+
+class StaleReserveTests(Base):
+    def _old_reserve(self, rid, hours=7):
+        self.d1.query("INSERT INTO llm_ledger (id,ts,kind,model,mode,cost_usd) "
+                      "VALUES (?, strftime('%Y-%m-%dT%H:%M:%SZ','now',?), 'reserve', ?, 'batch', 0.01)",
+                      [rid, f'-{hours} hours', MODEL])
+
+    def _link(self, rid, status):
+        self.d1.query("INSERT INTO llm_batches (batch_id,custom_id,stage,run,identity_keys,input_hash,model,ledger_id,"
+                      "reserved_usd,status,created_at,updated_at) VALUES (?, ?, 'triage','r','[]',?, ?, ?, 0.01, ?,"
+                      "strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+                      [f'b-{rid}', f'c-{rid}', bs.params_hash({'k': rid}), MODEL, rid, status])
+
+    def test_stale_reserves_exclude_open_batches(self):
+        self._old_reserve('plain')                                         # no batch: stale
+        self._old_reserve('open-submitted'); self._link('open-submitted', 'submitted')
+        self._old_reserve('open-unknown'); self._link('open-unknown', 'submit_unknown')
+        self._old_reserve('done'); self._link('done', 'collected')         # batch over: stale again
+        self._old_reserve('young', hours=1)                                # too young either way
+        self.assertEqual(eo.stale_reserves(self.d1), 2)                    # plain + done
+
+    def test_stale_reserves_without_the_batches_table_fall_back(self):
+        d1 = FakeD1(with_batches=False)                                    # migration 0044 not applied yet
+        d1.query("INSERT INTO llm_ledger (id,ts,kind,model,mode,cost_usd) "
+                 "VALUES ('x', strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 hours'), 'reserve', ?, 'batch', 0.01)", [MODEL])
+        self.assertEqual(eo.stale_reserves(d1), 1)
+
+
+class MigrationTests(unittest.TestCase):
+    def test_migration_0044_applies_to_an_empty_db_and_is_idempotent(self):
+        sql = (ROOT / 'migrations' / '0044_llm_batches.sql').read_text(encoding='utf-8')
+        db = sqlite3.connect(':memory:')
+        db.executescript(sql)
+        db.executescript(sql)                                              # second apply: no error, nothing lost
+        cols = {r[1] for r in db.execute('PRAGMA table_info(llm_batches)')}
+        self.assertEqual(cols, {'batch_id', 'custom_id', 'stage', 'run', 'identity_keys', 'input_hash', 'model',
+                                'ledger_id', 'reserved_usd', 'status', 'result_json', 'error', 'created_at', 'updated_at'})
+        idx = {r[1] for r in db.execute('PRAGMA index_list(llm_batches)')}
+        self.assertTrue({'idx_llm_batches_batch_custom', 'idx_llm_batches_input_hash',
+                         'idx_llm_batches_status', 'idx_llm_batches_ledger'} <= idx)
+        ins = ("INSERT INTO llm_batches (batch_id,custom_id,stage,identity_keys,input_hash,reserved_usd,status,"
+               "created_at,updated_at) VALUES ('b','c','triage','[]','h',0,'submitted','t','t')")
+        db.execute(ins)
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute(ins)                                                # (batch_id, custom_id) is unique
+        with self.assertRaises(sqlite3.IntegrityError):
+            db.execute("INSERT INTO llm_batches (batch_id,custom_id,stage,identity_keys,input_hash,status,"
+                       "created_at,updated_at) VALUES ('b2','c2','triage','[]','h','bogus','t','t')")   # CHECK on status
+        db.close()
+
+
+class JudgeStageWiringTests(Base):
+    def test_judge_stage_call_uses_the_batch_path_when_batch_api_is_set(self):
+        def sync_llm(params):
+            raise AssertionError('the synchronous LLM must not be called on the batch path')
+        ctx = js.Ctx(sync_llm, self.ledger, self.logs.append, judge.load_categories(), batch_api=self.api)
+        cand = {'id': 'a.example/', 'url': 'https://a.example/', 'title': 't', 'meta_description': 'm',
+                'lang': 'ja', 'body_excerpt': '小さな工房の紹介ページです。作品を公開しています。', 'features': {}}
+        msg, problem = js.call(ctx, 'triage', js.TRIAGE_MODEL, [(cand, None)])
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 1)
+        self.assertIsNotNone(ctx.batch_session)
+        led = self.d1.ledger_rows()
+        self.assertEqual((led[0]['kind'], led[0]['mode']), ('reserve', 'batch'))   # reserved on the batch (half-price) terms
+        self.assertGreater(led[0]['cost_usd'], 0)
+        row = self.row('submitted')
+        self.assertEqual(json.loads(row['identity_keys']), ['a.example/'])
+
+
+if __name__ == '__main__':
+    unittest.main()
