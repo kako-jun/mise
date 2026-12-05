@@ -389,13 +389,15 @@
     // 位相は時計から決め(3.3s 周期・55ms 刻み=従来の steps(60) と同じ進み)、feed-lib の
     // 生成関数で path を差し替える。bob・しっぽ・しぶきの CSS アニメーション(同じ 3.3s)とは
     // このカウンターを作った時刻を起点にそろえる。reduced-motion の間は位相 0 の静止画にし、
-    // 解除されれば時計の位相に復帰する(タイマー自体は止めず、要素が外れたときだけ止める)
+    // 解除されれば位相 0 から再開する(タイマー自体は止めず、要素が外れたときだけ止める)。
+    // 解除の瞬間に CSS アニメーションは 0% から再開始するので、起点もその時刻に合わせ直す
     {
-      const bodyEl = $('.f-surf-body', b), foamEl = $('.f-surf-foam', b), t0 = performance.now();
-      let phase = 0;
+      const bodyEl = $('.f-surf-body', b), foamEl = $('.f-surf-foam', b);
+      let t0 = performance.now(), phase = 0, wasReduced = reduced.matches;
       const timer = setInterval(() => {
         if (!b.isConnected) { clearInterval(timer); return; }
-        if (reduced.matches) { if (phase !== 0) { phase = 0; const w = L.surfWave(0); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); } return; }
+        if (reduced.matches) { wasReduced = true; if (phase !== 0) { phase = 0; const w = L.surfWave(0); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); } return; }
+        if (wasReduced) { wasReduced = false; t0 = performance.now(); }
         const p = Math.floor(((performance.now() - t0) % 3300) / 55);
         if (p !== phase) { phase = p; const w = L.surfWave(p); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); }
       }, 55);
