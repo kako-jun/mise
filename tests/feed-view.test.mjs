@@ -134,11 +134,12 @@ function runHook() {
 test('フック: 読み込みに失敗(onerror)・起動しない(タイムアウト)ときは feed-mode を外して通常表示に戻す', () => {
   const a = runHook();
   assert.ok(a.classes.has('feed-mode'));
-  const scripts = a.head.filter(e => e.tag === 'script'); assert.equal(scripts.length, 2);
-  scripts[1].onerror();
+  const scripts = a.head.filter(e => e.tag === 'script'); assert.equal(scripts.length, 3);
+  assert.match(scripts[0].src, /\/romaji\.js\?v=\d+/, 'romaji.js を最初に読む（feed.js のローマ字変換が MiseRomaji を使うため。#9）');
+  scripts[2].onerror();
   assert.ok(!a.classes.has('feed-mode'), 'feed.js の失敗');
   assert.ok(a.head.find(e => e.tag === 'link').removed, 'feed.css も外す');
-  const b = runHook(); b.head.filter(e => e.tag === 'script')[0].onerror();
+  const b = runHook(); b.head.filter(e => e.tag === 'script')[1].onerror();
   assert.ok(!b.classes.has('feed-mode'), 'feed-lib.js の失敗');
   const c = runHook(); assert.equal(c.timers.length, 1); assert.equal(c.timers[0].ms, 10000);
   c.timers[0].fn();
@@ -293,7 +294,7 @@ test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照す
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
   assert.ok(html.includes('/feed.css?v=35'), 'feed.css は ?v=35(#160 合体時に #353 の ?v=32 と #260 の ?v=34 の両側より大きい値へ再解決)');
-  assert.ok(html.includes('/feed.js?v=43'), 'feed.js は ?v=43(#160 と #260 がどちらも ?v=42 を名乗ったため、両側より大きい値へ再解決)');
+  assert.ok(html.includes('/feed.js?v=44'), 'feed.js は ?v=44(#9 レビュー対応でフィードにもローマ字変換を通したため版上げ)');
   assert.ok(html.includes('/feed-lib.js?v=13'), 'feed-lib.js は ?v=13(#353 で surf 生成関数を追加。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -941,10 +942,11 @@ test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間�
   assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '35', '版数は 35(#260 の ?v=34 の後、#160 合体時の再解決)');
 });
 
-test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260+#160合体): feed-lib.js は ?v=13(#353 で surf 生成関数を追加)、feed.js は ?v=43(#160 と #260 がどちらも ?v=42 を名乗ったため、両側より大きい ?v=43 へ再解決)', () => {
+test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260+#160合体+#9レビュー対応): feed-lib.js は ?v=13(#353 で surf 生成関数を追加)、feed.js は ?v=44(#160 と #260 の合体再解決 ?v=43 の後、#9 レビュー対応で版上げ)', () => {
   assert.ok(html.includes('/feed-lib.js?v=13'), 'feed-lib.js?v=13 は #353 の版上げ');
   assert.ok(!html.includes('/feed-lib.js?v=12'), '#318 時点の feed-lib.js?v=12 が残っていない');
-  assert.ok(html.includes('/feed.js?v=43'), 'feed.js?v=43 は #160 と #260 の合体再解決');
+  assert.ok(html.includes('/feed.js?v=44'), 'feed.js?v=44 は #9 レビュー対応の版上げ');
+  assert.ok(!html.includes('/feed.js?v=43'), '#160 と #260 の合体再解決時点の ?v=43 が残っていない');
   assert.ok(!html.includes('/feed.js?v=42'), '#160 と #260 がそれぞれ名乗った ?v=42 が残っていない');
   assert.ok(!html.includes('/feed.js?v=41'), '#160 と #353 がそれぞれ名乗った ?v=41 が残っていない');
   assert.ok(!html.includes('/feed.js?v=40'), '合体再解決時点の ?v=40 が残っていない');
@@ -1337,9 +1339,9 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体): フックのキャッシュ版数は feed.js?v=43 / feed.css?v=35 に上がっている(TC-29。feed.js は #160 と #260 がどちらも ?v=42 を名乗ったため ?v=43 へ、feed.css は #353 の ?v=32 と #260 の ?v=34 の両側より大きい ?v=35 へ再解決)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#9レビュー対応): フックのキャッシュ版数は feed.js?v=44 / feed.css?v=35 に上がっている(TC-29。feed.js は #160 と #260 の合体再解決 ?v=43 の後、#9 レビュー対応で ?v=44 へ、feed.css は #353 の ?v=32 と #260 の ?v=34 の両側より大きい ?v=35 へ再解決)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=43'), 'feed.js は v=43');
+  assert.ok(hook.includes('/feed.js?v=44'), 'feed.js は v=44');
   assert.ok(hook.includes('/feed.css?v=35'), 'feed.css は v=35');
   assert.ok(hook.includes('/feed-lib.js?v=13'), 'feed-lib.js は v=13');
 });
@@ -1887,7 +1889,7 @@ test('index.html(#160): フックは feed.css の読み込み失敗（onerror）
 
 test('feed(#160): おまかせは /api/feed-mix で読み、使えないときは従来の読み方に落とす。「並びを変えてもう一度」は seed を変えて読み直す', () => {
   assert.match(appJs, /const response = await fetch\('\/api\/feed-mix\?' \+ query\);/, 'サーバー側抽選の API を使う');
-  assert.match(appJs, /catch \(e\) \{ serverMixed = false; all = build\(await loadSites\(\)\); \}/, '抽選 API が失敗したら従来の「新しい方 + クライアント抽選」にフォールバック');
+  assert.match(appJs, /catch \(e\) \{ serverMixed = false; all = build\(await loadFilteredSites\(\)\); \}/, '抽選 API が失敗したら従来の「新しい方 + クライアント抽選」にフォールバック');
   assert.match(appJs, /reloadMix = async \(\) => \{ all = build\(await loadMix\(\)\); serverMixed = true; \};/, '再抽選は seed を変えてサーバーから読み直し、成功した並びはサーバー抽選として扱う（初回フォールバック時もクライアントで混ぜ直さない）');
   assert.match(appJs, /if \(serverMixed\) return all\.filter/, 'サーバー側抽選のときは並びをクライアントで混ぜ直さない');
 });

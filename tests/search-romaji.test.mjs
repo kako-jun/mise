@@ -48,6 +48,8 @@ test('ケース3 toKatakana: 拗音と外来語の音節（kya・ja・fa・vu・
   assert.equal(toKatakana('je'), 'ジェ');
   assert.equal(toKatakana('wi'), 'ウィ');
   assert.equal(toKatakana('we'), 'ウェ');
+  assert.equal(toKatakana('nyi'), 'ニィ'); // ny 行は a/i/u/e/o がそろう（ui.md の撥音の記述どおり）
+  assert.equal(toKatakana('nye'), 'ニェ');
   assert.equal(toKatakana('wo'), 'ヲ');
 });
 
@@ -123,8 +125,8 @@ test('ケース12 expandQuery: 1 語も変換できなければ入力をその�
 // ---- C. 配線（静的） ----
 test('配線: index.html は romaji.js を app.js より前に読み、package.json の check に入っている', () => {
   const html = read('public/index.html');
-  const romajiAt = html.indexOf('/romaji.js?v=1'), appAt = html.indexOf('/app.js?v=76');
-  assert.ok(romajiAt >= 0, 'index.html に /romaji.js?v=1 がある');
+  const romajiAt = html.indexOf('/romaji.js?v=2'), appAt = html.indexOf('/app.js?v=76');
+  assert.ok(romajiAt >= 0, 'index.html に /romaji.js?v=2 がある');
   assert.ok(appAt > romajiAt, 'romaji.js を app.js より前に読む（defer は記載順に実行される）');
   const pkg = JSON.parse(read('package.json'));
   assert.match(pkg.scripts.check, /node --check public\/romaji\.js/);
@@ -136,6 +138,17 @@ test('配線: app.js は API へ渡す q だけを変換し、見出し・URL �
   assert.match(app, /params:\{q,/, '一覧の params の q は変換後の変数');
   assert.match(app, /setResultTitle\(query\)/, '見出しは利用者の入力（query）のまま');
   assert.match(app, /if\(retry\) run\(query,true\)/, '変換した検索が 0 件なら変換前の入力で再検索する');
+});
+
+test('配線: 縦フィード（feed.js）も ?q= に同じ変換と受け皿を通し、フックが romaji.js を feed.js より先に読む', () => {
+  const feed = read('public/feed.js');
+  assert.match(feed, /MiseRomaji\.expandQuery\(filterQuery\)/, 'フィードも URL の q を変換してから API へ渡す');
+  assert.match(feed, /if \(!rows\.length && convertedQuery !== filterQuery\) return loadSites\(filterQuery\);/, '変換した検索が 0 件なら変換前の入力で読み直す（一覧の受け皿と同じ）');
+  const html = read('public/index.html');
+  const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
+  assert.ok(hook, 'フィードの読み込みフックがある');
+  const romajiAt = hook.indexOf('/romaji.js?v=2'), feedAt = hook.indexOf('/feed.js?v=44');
+  assert.ok(romajiAt >= 0 && feedAt > romajiAt, 'フックは romaji.js を feed.js より先に読む（動的挿入でも MiseRomaji の読込順を担保）');
 });
 
 test('配線: サーバー側（src/）に変換辞書を持たない（#9 の決定どおりブラウザ側だけ）', () => {
