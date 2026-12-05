@@ -143,7 +143,10 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
   #feed .f-body > * { flex: none; }
   #feed .f-body > .f-cap { flex: 1 1 auto; min-height: 0; }
   #feed .f-long { display: block; -webkit-line-clamp: none; line-clamp: none; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 6px; scrollbar-width: thin; }
-  #feed .f-tags { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  /* 展開時の基本ルール(max-height: 34dvh)は横向きの確保量より詳細度が高く、要素の少ないカードでは確保量が 34dvh を超えて「開くと縮む」逆転が起きる(実測: 844×490・タグ無しで 176px → 167px)。横向きでは上限を外し、配分どおりの高さを保つ */
+  #feed .f-cap.is-open .f-long { max-height: none; }
+  /* タグ容器の上下 padding 9px は、.f-tag の縦 36px のタップ範囲(#238。padding 9px / margin -9px のはみ出し)を容器の padding box の内側に収めるため: overflow-x: auto にすると overflow-y の計算値も auto になり、はみ出しが容器(高さ 18px)で切り取られて実効タップ高が約 18px に落ちる(実測: 中心 ±9px 以遠は .f-body が返る)。容器側に 9px ずつ持たせると .f-tag の 36px がちょうど内側に収まり、増えた 18px は .f-cap が吸収する */
+  #feed .f-tags { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 9px 0; }
   #feed .f-tags::-webkit-scrollbar { display: none; }
   #feed .f-tags li { flex: none; }
   #feed .f-cats { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
