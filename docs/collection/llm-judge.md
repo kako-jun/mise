@@ -16,6 +16,7 @@
 | `scripts/llm/import_results.py` | 判定結果 JSON を frontier 台帳の `llm_judgement` に取り込む（冪等）。API なし |
 | `scripts/llm/review_state.py` | `llm_judgement.review_state` の一覧と承認・却下・差し戻し。API なし |
 | `scripts/llm/export_approved_sql.py` | 承認済みを `sites` / `site_categories` / `site_tags` への冪等な INSERT SQL として `var/` に書き出す（旧カテゴリ id は新 id に写す）。API なし |
+| `scripts/llm/export_comment_inputs.py` `cat_comments.py` `export_comment_sql.py` | #307 の猫コメント生成周回（審査とは別の周回）: 材料の合成 → 3 匹分の一括生成（バッチ・台帳は judge と共有）→ `site_comments` への冪等な INSERT SQL の書き出し。設計と見積もりは [cat-comments.md](cat-comments.md) |
 | `scripts/llm/merge_ledgers.py` | 旧 `<var-dir>/llm-ledger.jsonl` を共有台帳へ統合（繰り返し可） |
 | `scripts/llm/ledger_release.py` | 開いたままの予約の一覧と手動解放 |
 | `scripts/llm/compare.py` `review_long.py` `exp_summary.py` | 人手の値との並置、長い紹介文の根拠突き合わせ表、実験の費用・一致率の表 |
