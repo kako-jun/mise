@@ -14,6 +14,7 @@
   → CauseClassification.test_each_cause / test_error_takes_precedence_over_status / test_status_fallback_and_unknown
 - 再取得可能の判定（試行 2/3 回の境界、バックオフ明けの境界は --now 相当で固定、next_fetch_at 無しの扱い、上限はバックオフ中より優先）
   → Retryable.test_attempts_boundary / test_backoff_boundary / test_no_next_fetch_at_is_retryable / test_exhausted_beats_backing_off
+- 再試行上限の複写（RETRY_MAX_ATTEMPTS）が正本 run.py の MAX_ATTEMPTS と一致 → RetryConstantSync.test_retry_max_attempts_matches_run_py
 - deferred の集計（reject_reason 別・NULL は '-'、行単位の一覧は作らず再判定しない前提と矛盾しない）
   → Deferred.test_deferred_counted_by_reason_only
 - サンプル抽出（key 順・等間隔・決定的・件数が母数を超える場合・母数で割り切れない場合）
@@ -328,6 +329,14 @@ class Retryable(unittest.TestCase):
         report = lr.build_report(data(failed=[row]), p, NOW, 'ledger.sqlite')
         self.assertIn('再取得可能（試行 3 回未満でバックオフ明け）: 1 件', report)
         self.assertIn('| a.jp | https://a.jp/ | http_5xx | 1 |', report)
+
+
+class RetryConstantSync(unittest.TestCase):
+    """RETRY_MAX_ATTEMPTS は run.py の MAX_ATTEMPTS の複写なので、正本と一致することを機械的に担保する。"""
+
+    def test_retry_max_attempts_matches_run_py(self):
+        import run as pipeline_run   # scripts/pipeline/run.py（正本）
+        self.assertEqual(lr.RETRY_MAX_ATTEMPTS, pipeline_run.MAX_ATTEMPTS)
 
 
 class Deferred(unittest.TestCase):
