@@ -14,7 +14,7 @@ D1 の現行スキーマ（実装済み）と、将来案（未実装）を分�
 | `url` | 訪問先 URL、必須・一意 | 0001 |
 | `name` | 表示名（言語共通のフォールバック。画面の言語の名前が無いときに出す） | 0001 |
 | `name_ja` | 日本語の画面で出す名前、NULL 可（#167。例: 日本語の正式名が『せおはやみ』のサイト）。NULL か非空（空文字は不可。`empty_text` 検査）。API は `name_ja`（無ければ null） | 0030 |
-| `name_en` | 英語の画面で出す名前、NULL 可。SSR（英語固定）は `name_en ?? name`。API は `name_en`（無ければ null） | 0030 |
+| `name_en` | 英語の画面で出す名前、NULL 可。SSR は `SSR_LANG`（英語）の名前を #167 の規則で選ぶ（`name_en` が無ければ `name`）。API は `name_en`（無ければ null） | 0030 |
 | `description_ja` | 日本語の一文紹介、必須 | 0001 |
 | `description_en` | 英語の一文紹介、NULL 可。日本語に書かれた事実だけを訳し、情報を足さない | 0010 |
 | `favicon_path` | 自前取得した 32px WebP の R2 キー名。**新: サイト固定のキー名 `<sha256(site_id) の先頭32桁>.webp`（1 サイト 1 画像・上書き。#163）**。旧データ（切替前）は内容ハッシュ名 `<hash>.webp`。取れていなければ NULL。取得・更新は [collection/favicons.md](../collection/favicons.md)。配信は Worker の `/icon/<名前>.webp`（R2 バケット `mise-media`。API は `favicon_path` をそのまま返し、配信 URL を `favicon_url` に足す。`favicon_v` があれば `?v=<favicon_v>` 付き。形が `<32桁16進>.webp` でない値は `favicon_url` を null にする） | 0002 |
