@@ -44,7 +44,7 @@ import judge  # noqa: E402
 BATCH_PENDING = "batch:pending"          # problem marker: submitted (or still running); not a failure, no attempt is counted
 BATCH_EXPIRED = "batch:expired"          # internal marker: the request may be submitted again (reservation already released)
 MAX_OPEN_BATCHES = 20                    # distinct unfinished batch ids in D1, across runs (bounds API queue + reserved money)
-MAX_SUBMITS_PER_RUN = 100                # new batches one stage run (one BatchSession) may submit
+MAX_SUBMITS_PER_RUN = 100                # new batches ONE STAGE RUN may submit in total (counted in D1 by llm_batches.run, see _submit)
 EXPIRY_HOURS = 25                        # API batches end within 24h; +1h grace before a stuck row is treated as expired
 OPEN_STATUSES = ("submitted", "submit_unknown")
 D1_NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
@@ -205,8 +205,16 @@ class BatchSession:
             return self._submit(stage, identity_keys, params, model, worst_usd, note, ih)
         return None, BATCH_PENDING
 
+    def _run_submit_count(self):
+        """New submits of this stage RUN so far, counted in D1 by the shared run id (llm_batches.run = ledger.run_id).
+        One stage run can hold several BatchSessions -- the deliberation stage has two (the cats' ctx and the
+        describe ctx, on ledgers that share one run id) -- so a per-session counter would double the cap (#284
+        review S2). Counting the rows makes the cap a property of the run, not of the session object."""
+        rows = self.client.query("SELECT COUNT(*) AS n FROM llm_batches WHERE run=?", [self.ledger.run_id])
+        return int(rows[0]["n"]) if rows else 0
+
     def _submit(self, stage, identity_keys, params, model, worst_usd, note, ih):
-        if self.submits >= MAX_SUBMITS_PER_RUN:
+        if self.submits >= MAX_SUBMITS_PER_RUN or self._run_submit_count() >= MAX_SUBMITS_PER_RUN:
             return None, BATCH_PENDING
         if open_batch_count(self.client) >= MAX_OPEN_BATCHES:
             self.log(f"batch: {MAX_OPEN_BATCHES} batches already open; submitting nothing more this run")

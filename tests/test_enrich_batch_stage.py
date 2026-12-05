@@ -451,6 +451,26 @@ class LimitAndBudgetTests(Base):
         self.assertEqual(problem, bs.BATCH_PENDING)
         self.assertEqual(len(self.api.submits), 1)
 
+    def test_submits_per_run_counts_all_sessions_of_the_run(self):
+        """#284 review S2: the cap is per stage RUN, not per BatchSession. The deliberation stage runs two
+        sessions (cats + describe) on ledgers that share one run id, so their submits add up to the same cap."""
+        from unittest import mock
+        with mock.patch.object(bs, 'MAX_SUBMITS_PER_RUN', 2):
+            led_a = js.Ledger(self.d1, 'run-shared')
+            led_b = js.Ledger(self.d1, 'run-shared')                        # the describe ledger of the same stage run
+            sa = bs.BatchSession(self.d1, led_a, self.api, self.logs.append)
+            sb = bs.BatchSession(self.d1, led_b, self.api, self.logs.append)
+            self.call('s1', session=sa)
+            self.call('s2', session=sb)
+            self.assertEqual(len(self.api.submits), 2)
+            msg, problem = self.call('s3', session=sa)                     # a third submit by EITHER session is over the run's cap
+            self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+            msg, problem = self.call('s4', session=sb)
+            self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+            self.assertEqual(len(self.api.submits), 2)
+            self.call('s5', session=self.new_session())                    # a different run ('run-next') has its own cap
+            self.assertEqual(len(self.api.submits), 3)
+
     def test_budget_exceeded_at_reserve_submits_nothing(self):
         poor = js.Ledger(self.d1, 'run-poor', cap=WORST / 2)
         session = bs.BatchSession(self.d1, poor, self.api, self.logs.append)
