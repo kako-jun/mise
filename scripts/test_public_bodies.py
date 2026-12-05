@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """名簿スクリプトのテスト。実行: uv run --with openpyxl python3 -m unittest scripts/test_public_bodies.py -v
 ネットワークには出ない。コミット済み台帳（data/public-bodies/ledger.csv）の整合も検査する。"""
-import csv, pathlib, sys, unittest
+import csv, pathlib, sqlite3, sys, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import public_bodies_common as common
 import public_bodies_diff as pdiff
@@ -13,7 +13,7 @@ LEDGER = pathlib.Path(__file__).resolve().parent.parent / 'data' / 'public-bodie
 
 def row(**kw):
     base = {'code': '010006', 'name_ja': 'A', 'url': 'https://a.example.jp/', 'host': 'a.example.jp', 'status': 'active',
-            'status_date': '', 'successor_code': '', 'note': ''}
+            'type': '町', 'status_date': '', 'successor_code': '', 'note': ''}
     base.update(kw); return base
 
 class HostKey(unittest.TestCase):
@@ -39,6 +39,16 @@ class Diff(unittest.TestCase):
     def test_url_only_change(self):
         self.assertEqual(self.kinds([row(url='http://a.example.jp/')], [row(url='https://a.example.jp/')]), ['URL変更(url)'])
         self.assertEqual(self.kinds([row()], [row(url='https://a.example.jp/new/')]), ['URL変更(url)'])
+    def test_type_change(self):
+        self.assertEqual(self.kinds([row()], [row(type='市')]), ['種別変更'])
+        self.assertEqual(pdiff.diff({'010006': row()}, {'010006': row(type='市')}), [('種別変更', '010006', 'A', '町', '市', '')])
+    def test_type_change_with_rename_reports_both(self):
+        # 種別変更と名称変更が同時なら両方出て、列の形式(name_ja は新名称、old/new は変更前後の値)も既存と揃う(#121)
+        rows = pdiff.diff({'010006': row()}, {'010006': row(name_ja='B', type='市')})
+        self.assertEqual(rows, [('名称変更', '010006', 'B', 'A', 'B', ''), ('種別変更', '010006', 'B', '町', '市', '')])
+    def test_type_change_with_status_change_reports_both(self):
+        # 状態変更(廃止/合併)を伴う種別変更でも、レポート側は両方出す(SQL 側の扱いは Sql.test_type_change_with_demotion_is_removal_only)(#121)
+        self.assertEqual(self.kinds([row()], [row(status='merged', type='市')]), ['廃止/合併', '種別変更'])
     def test_rename_merge_new_vanish(self):
         self.assertEqual(self.kinds([row()], [row(name_ja='B')]), ['名称変更'])
         self.assertEqual(self.kinds([row()], [row(status='merged')]), ['廃止/合併'])
@@ -116,6 +126,75 @@ class Sql(unittest.TestCase):
         self.assertNotIn('government-government-agencies', sql)
         self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
         self.assertNotIn("'prefectures'", sql)  # 追加は市だけ
+    def test_type_change_only_retags_leaf_and_tag(self):
+        # 種別だけの変更(町->市。名称・URL は同じ)でも検出し、旧葉・旧タグを消して新葉・新タグを付ける(#121)
+        sql = psql.generate([PREF, lrow(type='市')], [PREF, lrow(type='町')])
+        self.assertIn('種別変更 1 件', sql)
+        self.assertIn('名称・URL変更 0 件', sql)  # 種別のみの変更は「名称・URL変更」に数えない(種別変更と二重計上にしない。#121)
+        self.assertIn("UPDATE sites SET url='https://www.city.sapporo.jp/',name='札幌市'", sql)  # 紹介文の追従も含め UPDATE は1回だけ
+        self.assertEqual(sql.count('UPDATE sites SET'), 1)
+        # 葉の DELETE は付けるときと同じ URL 正規化キーで対象サイトを引く(重複掲載で別 id の既存サイトにも届かせるため。#121)
+        self.assertIn("DELETE FROM site_categories WHERE category_id='towns' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
+        self.assertIn("='city.sapporo.jp');", sql)
+        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-011002' AND label_ja='町';", sql)
+        self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
+        self.assertIn("('pb-011002','市','City')", sql)
+        # DELETE が INSERT より先(付け替え)。再適用は DELETE+INSERT OR IGNORE で冪等
+        self.assertLess(sql.index("DELETE FROM site_categories WHERE category_id='towns'"), sql.index("SELECT id,'cities'"))
+    def test_type_change_with_rename_updates_once(self):
+        # 種別変更と名称変更が同時でも UPDATE は二重に出ない(#121)
+        sql = psql.generate([PREF, lrow(type='市', name_ja='札幌新市')], [PREF, lrow(type='町')])
+        self.assertEqual(sql.count('UPDATE sites SET'), 1)
+        self.assertIn("name='札幌新市'", sql)
+        self.assertIn("category_id='towns'", sql)
+    def test_type_change_national_updates_description(self):
+        # 紹介文は種別に依存する(国の機関->独立行政法人)。UPDATE で紹介文も付け替わる(#121)
+        o = lrow(code='nat:abc', name_ja='人事院', name_en='', type='国の機関', prefecture='', url='https://www.jinji.go.jp/')
+        n = dict(o, type='独立行政法人')
+        sql = psql.generate([n], [o])
+        self.assertIn("description_ja='独立行政法人「人事院」の公式サイト。'", sql)
+        self.assertIn("DELETE FROM site_categories WHERE category_id='national-agencies' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
+        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-nat-abc' AND label_ja='国の機関';", sql)
+        self.assertIn("SELECT id,'independent-agencies' FROM sites WHERE rtrim(", sql)
+    def test_type_change_with_demotion_is_removal_only(self):
+        # 種別変更と同時に active でなくなったら、種別変更ではなく掲載から外す処理だけ(二重処理にしない)(#121)
+        sql = psql.generate([PREF, lrow(type='市', status='merged')], [PREF, lrow(type='町')])
+        self.assertNotIn('種別変更', sql)
+        self.assertNotIn('UPDATE sites SET', sql)
+        self.assertNotIn('category_id=', sql)  # 付け替え用の部分 DELETE は出ない(removed の全 DELETE のみ)
+        self.assertIn("DELETE FROM sites WHERE id='pb-011002';", sql)
+    def test_type_change_from_inactive_is_addition_only(self):
+        # 非 active から active への復帰時に種別も変わっていたら、新設として新種別で入るだけ(付け替えは出ない)(#121)
+        sql = psql.generate([PREF, lrow(type='市')], [PREF, lrow(type='町', status='merged')])
+        self.assertNotIn('種別変更', sql)
+        self.assertNotIn('UPDATE sites SET', sql)
+        self.assertNotIn('category_id=', sql)
+        self.assertIn("INSERT INTO sites", sql); self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
+    def test_ward_type_change_shares_city_leaf(self):
+        # 行政区の葉は市と同じ cities。--include-wards のときだけ種別変更として扱い、葉は付け替え(同値)、タグは 市->行政区 に変わる(#121)
+        sql = psql.generate([PREF, lrow(type='行政区')], [PREF, lrow()], include_wards=True)
+        self.assertIn('種別変更 1 件', sql)
+        self.assertIn("DELETE FROM site_categories WHERE category_id='cities' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
+        self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
+        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-011002' AND label_ja='市';", sql)
+        self.assertIn("('pb-011002','行政区','Ward')", sql)
+        # 行政区を載せない指定では、行政区への変更は種別変更ではなく掲載から外れる扱いになる
+        sql = psql.generate([PREF, lrow(type='行政区')], [PREF, lrow()])
+        self.assertNotIn('種別変更', sql)
+        self.assertIn("DELETE FROM sites WHERE id='pb-011002';", sql)
+    def test_prefecture_to_city_type_change(self):
+        # 都道府県->市: 葉は prefectures->cities、都道府県タグを消し、市タグと都道府県タグ(所属)を付ける(#121)
+        sql = psql.generate([dict(PREF, type='市')], [PREF])
+        self.assertIn("DELETE FROM site_categories WHERE category_id='prefectures' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
+        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-010006' AND label_ja='都道府県';", sql)
+        self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
+        self.assertIn("('pb-010006','市','City')", sql); self.assertIn("('pb-010006','北海道',NULL)", sql)  # 新台帳に都道府県行が無いので英語名は引けない
+    def test_no_type_change_no_retag(self):
+        # 種別変更が無い差分では付け替え SQL も件数表示も出ない(従来と同一の生成を保つ)(#121)
+        sql = psql.generate([PREF, lrow(name_ja='札幌新市')], [PREF, lrow()])
+        self.assertNotIn('種別変更', sql)
+        self.assertNotIn('category_id=', sql)
+        self.assertNotIn("label_ja='市'", sql)
     def test_ledger_ids_and_urls_unique(self):
         listed = psql.listed(psql.load(LEDGER), False).values()
         listed = list(listed)
@@ -157,6 +236,64 @@ class Sql(unittest.TestCase):
             if r['code'].startswith('nat:') and r['status'] == 'active':
                 # 到達確認で最終 URL に置換された行は note に旧→新が残る。それ以外は台帳の URL がそのまま Wikidata の P856 にある
                 self.assertTrue(common.url_key(r['url']) in keys or 'URL移転' in r['note'], r['name_ja'])
+
+class SqlApply(unittest.TestCase):
+    """生成した差分 SQL を最小スキーマの sqlite に実際に適用し、付け替え後の状態を見る(#121)。"""
+    SCHEMA = ("CREATE TABLE sites (id TEXT PRIMARY KEY, url TEXT, name TEXT, description_ja TEXT, description_en TEXT);"
+              "CREATE TABLE site_categories (site_id TEXT, category_id TEXT, PRIMARY KEY (site_id, category_id));"
+              "CREATE TABLE site_tags (site_id TEXT, label_ja TEXT, label_en TEXT, PRIMARY KEY (site_id, label_ja));")
+    def db(self, site_id='pb-011002'):
+        con = sqlite3.connect(':memory:'); con.executescript(self.SCHEMA)
+        con.execute("INSERT INTO sites VALUES (?, 'https://www.city.sapporo.jp/', '札幌市', '', NULL)", (site_id,))
+        return con
+    def cats(self, con, site_id): return {r[0] for r in con.execute("SELECT category_id FROM site_categories WHERE site_id=?", (site_id,))}
+    def tags(self, con, site_id): return {r[0] for r in con.execute("SELECT label_ja FROM site_tags WHERE site_id=?", (site_id,))}
+    def test_type_change_apply_twice_is_idempotent(self):
+        # 通常の pb 行: 町->市 の差分 SQL を2回適用しても、葉は cities だけ・タグは 市+北海道 で変わらない(#121)
+        con = self.db()
+        con.execute("INSERT INTO site_categories VALUES ('pb-011002', 'towns')")
+        con.execute("INSERT INTO site_tags VALUES ('pb-011002', '町', 'Town')")
+        con.execute("INSERT INTO site_tags VALUES ('pb-011002', '北海道', 'Hokkaido')")
+        sql = psql.generate([PREF, lrow(type='市')], [PREF, lrow(type='町')])
+        con.executescript(sql); first = (self.cats(con, 'pb-011002'), self.tags(con, 'pb-011002'))
+        con.executescript(sql)
+        self.assertEqual(first, ({'cities'}, {'市', '北海道'}))
+        self.assertEqual((self.cats(con, 'pb-011002'), self.tags(con, 'pb-011002')), first)
+    def test_type_change_on_duplicate_listing_replaces_leaf_on_existing_site(self):
+        # 【回帰テスト】かつては実装の不足を示す失敗するテストだった: 重複掲載で pb-<code> の行が無く、
+        # URL が一致する既存サイト(別 id)に旧葉が付いている場合、付け替えの DELETE が pb-<code> の id 指定
+        # だったため既存サイトに届かず、INSERT(URL キー)だけが効いて新旧両方の葉が付いた状態になっていた。
+        # 葉の DELETE も URL 正規化キーで引くよう修正済みで、2回適用しても cities だけになることを固定する(#121)
+        con = self.db(site_id='ext-1')
+        con.execute("INSERT INTO site_categories VALUES ('ext-1', 'towns')")
+        sql = psql.generate([PREF, lrow(type='市')], [PREF, lrow(type='町')])
+        con.executescript(sql); con.executescript(sql)
+        self.assertEqual(self.cats(con, 'ext-1'), {'cities'})
+    def test_type_change_to_prefecture_drops_prefecture_tag(self):
+        # 【回帰テスト】かつては実装の不足を示す失敗するテストだった: 市->都道府県では都道府県タグ(北海道)の
+        # 有無も種別に依存する(tags() は都道府県行に付けない)が、付け替えの DELETE が旧種別タグしか消さず、
+        # 都道府県タグが残っていた。DELETE を「旧タグ集合にあって新タグ集合に無いもの」全部に広げて修正済みで、
+        # 同じ理由で LOCAL->国の機関・独立行政法人でも都道府県タグが消える(#121)
+        con = self.db()
+        con.execute("INSERT INTO site_categories VALUES ('pb-011002', 'cities')")
+        con.execute("INSERT INTO site_tags VALUES ('pb-011002', '市', 'City')")
+        con.execute("INSERT INTO site_tags VALUES ('pb-011002', '北海道', 'Hokkaido')")
+        sql = psql.generate([PREF, lrow(type='都道府県')], [PREF, lrow(type='市')])
+        con.executescript(sql)
+        self.assertEqual(self.cats(con, 'pb-011002'), {'prefectures'})
+        self.assertEqual(self.tags(con, 'pb-011002'), {'都道府県'})
+    def test_type_change_with_prefecture_en_rename_drops_prefecture_tag(self):
+        # 市->都道府県の種別変更と同時に都道府県の英語名も変わった差分でも、都道府県タグが消える(#121)。
+        # タグ DELETE が label_en(新台帳の pen で計算)まで条件に含むと、DB 内の旧タグ(Hokkaido)と
+        # 食い違って DELETE が外れ、タグが残っていた。DELETE は label_ja のみで引く
+        con = self.db()
+        con.execute("INSERT INTO site_categories VALUES ('pb-011002', 'cities')")
+        con.execute("INSERT INTO site_tags VALUES ('pb-011002', '市', 'City')")
+        con.execute("INSERT INTO site_tags VALUES ('pb-011002', '北海道', 'Hokkaido')")
+        sql = psql.generate([dict(PREF, name_en='Hokkaido Prefecture'), lrow(type='都道府県')], [PREF, lrow(type='市')])
+        con.executescript(sql)
+        self.assertEqual(self.cats(con, 'pb-011002'), {'prefectures'})
+        self.assertEqual(self.tags(con, 'pb-011002'), {'都道府県'})
 
 class Reach(unittest.TestCase):
     ROW = {'host': 'city.x.lg.jp'}

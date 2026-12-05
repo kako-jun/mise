@@ -27,6 +27,19 @@ npm run check        # 構文確認 + API ヘッダ自己検査
 
 収集・台帳のスクリプトは `uv run python3` で実行する（[docs/collection/procedures.md](docs/collection/procedures.md)）。
 
+### Python テスト（pytest）
+
+`tests/test_*.py` は pytest でも unittest でも実行できる。**全件実行は非常に遅い**（実測では 1 ファイルで数分かかるものがある: `tests/test_cleanup_quality.py`、`tests/test_llm_ledger.py`）。変更した実装に関係するファイルに絞って実行すること。
+
+```sh
+uv run --with pytest python3 -m pytest tests/test_nightly.py              # ファイル単位（基本）
+uv run --with pytest python3 -m pytest tests/test_nightly.py -k favicon   # テスト名でさらに絞る
+uv run --with pytest python3 -m pytest tests/                             # 全件（数十分かかることがある）
+```
+
+- ネットワークに依存するテストは分けて考える: `tests/test_discover_online.py` などのオンライン系と、`tests/test_favicon.py` の `RealLaunch`（`uv` 本体と Pillow の取得が要る）は、実行環境によっては失敗する（実装の退行とは限らない）。
+- pytest が手元にある環境では `python3 -m pytest ...` でもよい（uv 経由でなくてよい）。
+
 ## 本番
 
 Cloudflare Workers + D1。main へのマージで Workers Builds が自動デプロイし、migration はマージ前に手動で適用する。手順は [docs/operations/deploy.md](docs/operations/deploy.md)。
