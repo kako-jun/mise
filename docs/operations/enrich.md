@@ -32,6 +32,18 @@
 - 失敗: LLM の硬い失敗は `fetched` のまま次回再試行（回数は `notes` の `judge_attempts=N`）。3 回で `failed`（`review_reason=judge_failed`）。
 - `apply=False` は読むだけ（LLM も書き込みも無し）。`ANTHROPIC_API_KEY` は環境変数のみ。値は表示しない。
 
+### LLM のバッチ呼び出し（Message Batches、#284）
+
+判定・合議・説明生成（describe-after-approve）・是正（requalify）の LLM 呼び出しは、Message Batches API（非同期・全利用 50% 引き）を通す。共通部品は `scripts/enrich/batch_stage.py`（`BatchSession.call`）で、判定段は `judge_stage.call`、合議段は `deliberate_stage.one_call` がこれを使う。バッチ transport はランナー（`enrich_online.run_pipeline`）が本番経路（`llm=` を差し込まない `--apply` 実行）で生成して各段へ渡し、`llm=` を差し込んだ呼び出し（テスト）は従来の同期呼び出しのまま。品質検査（`quality.py`）・成人向けの扱い・注入対策（山括弧の無害化）・原則（規模や知名度で判断しない）は同期のときと同じ検証を通す。
+
+- **状態は D1 だけ**: 送信したバッチは migration 0044 の `llm_batches`（1 行 = バッチ内の 1 リクエスト。`batch_id`・`custom_id`・段・送った行の `identity_key`（JSON 配列）・`input_hash`（params 全体の SHA-256）・予約した台帳行・予約額・状態・作成時刻）に置く。ローカルに状態は残さない。結果は `custom_id` で突き合わせる（順不同）。回収した応答は `result_json` に残し、同じ `input_hash` の再呼び出しは再送せずそれを返す（再課金しない）。
+- **流れ**: 送る → 終わっていないバッチがある行は claim（判定は `reviewing`、合議は claim）を保ったまま別の行を進める → 次の周回・次の実行で同じ呼び出しが再入したときに回収して結果を書く。統計は `batch_pending`（未完了で待っている件数）と `batch_submits`（この実行で送った件数）。
+- **上限**: 同時に未完了のバッチは D1 全体で 20 件まで（`batch_stage.MAX_OPEN_BATCHES`）、1 回の段の実行で新規に送るのは 100 件まで（`MAX_SUBMITS_PER_RUN`）。達したらその実行では送らず、行は待つだけになる（失敗ではない）。
+- **費用台帳**: 送るときに半額の最悪見積りで予約し（`llm_ledger.mode='batch'`）、回収時に実費（半額）で確定する。`errored`・期限切れ・取り消しは課金されないので予約を解放する。確定できないときは従来どおり `LedgerSettleError` で exit 5（予約は残り、バッチ行も未回収のまま残るので、次の実行が回収と確定をやり直す）。
+- **再送の条件**: 未完了の同じ `input_hash` があれば再送しない。API が `expired` / `canceled` を返したとき、または行が 25 時間（API の上限 24 時間 + 猶予 1 時間。`EXPIRY_HOURS`）を超えて終わらないときに、予約を解放して期限切れにし、再送できる。送信結果が曖昧（通信断）な送信は `submit_unknown` として予約ごと残し、同じく 25 時間を超えたら期限切れ扱いで解放・再送する（元のバッチが実在しても結果を取りには行けないため。その分の費用は台帳に残らない前提で運用する）。
+- **プロンプトキャッシュ**: バッチ経路では 1 時間 TTL を採用する（同期経路は 5 分のまま）。理由: バッチ内のリクエストは最大で約 1 時間にわたって実行され、5 分では同じ指示文のキャッシュが実行前に切れることが多い。書き込み単価は上がる（入力の 2 倍）が、読み出しは 0.1 倍で、予約額も 1 時間 TTL の単価で見積もるので月の上限の計算は安全側のまま。
+- **前提**: バッチを使う段がある実行は、開始時チェックで `llm_batches` が無ければ開始しない（exit 1。migration 0044 を先に本番へ適用する）。古い `reserve` 行の開始時チェック（6 時間）では、未完了バッチに紐づく reserve は数えない（バッチの間は残るのが正常）。
+
 ### 空ページの却下（`empty_content`、LLM 無し）
 
 本文が空で**載せるものがまだ無い**ページだけを却下する。サイトの種類（個人・小規模・成人向け・ブログ）では判断しない。規模・人気も見ない。`text_len` は可視本文だけを数え、title・meta description・画像の alt・noscript・frame は数えない。SPA の殻・frameset・画像ギャラリー・画像の中に文字がある店・リンクだけのトップ・ENTER ページ・Flash ページは本文が短くても空ではないので、**次を全部満たす行だけ**を却下し、それ以外は従来どおり LLM に回す（`judge_stage.is_empty_content`）:
@@ -56,7 +68,7 @@ UPDATE url_candidates SET review_state=NULL, review_reason=NULL, reviewed_at=NUL
 
 ## 合議段（`scripts/enrich/deliberate_stage.py`、migration 0039）
 
-判定段の審査（`approve_policy`）で決まらず `url_progress.state='candidate'` / `url_candidates.review_state='pending'` に残った行（`review_reason` が `not_pass`・`suspect_spam`・`suspect_parking`・`no_description` など）を、3 匹の猫が投票して終点へ進める。`run(client, *, limit, apply, log, llm, budget_month, concurrency, heartbeat, llm_enabled)`。ランナーでは判定段と掲載段の間（`--stages fetch,judge,deliberate,requalify,publish`、既定は全段、`--deliberate-limit` 既定 20・上限 200）。
+判定段の審査（`approve_policy`）で決まらず `url_progress.state='candidate'` / `url_candidates.review_state='pending'` に残った行（`review_reason` が `not_pass`・`suspect_spam`・`suspect_parking`・`no_description` など）を、3 匹の猫が投票して終点へ進める。`run(client, *, limit, apply, log, llm, budget_month, concurrency, heartbeat, llm_enabled)`。ランナーでは判定段と掲載段の間（`--stages fetch,judge,deliberate,requalify,publish`、既定は全段、`--deliberate-limit` 既定 20・上限 200）。猫の呼び出しも Message Batches 経由（#284。判定段の「LLM のバッチ呼び出し」参照）: バッチが終わっていない猫がいる行は claim を戻して次回に投票し直し（同じ `input_hash` のバッチは再送せず回収する）、統計に `batch_pending` を出す。
 
 - 3 匹（性格は Issue #53 で確定、指示文は `PROMPTS`）: **白猫** = 用心深い番猫（安全と法。なりすまし・著作権・個人情報・マルウェア/誘導。厳しめ、迷えば保留/却下。モデル sonnet）/ **黒猫** = 潔癖な審査員（独立性と質。広告中心・量産・パーキング。中庸。haiku）/ **よもぎ猫** = 好奇心旺盛な探検家（手作り感・個性・ニッチ・長続き。寛容、迷えば承認。haiku）。各猫は `{vote: approve|hold|reject, reason, evidence_quote?}` を返す。理由は事実の短い日本語 1 文（「スパム」などのレッテルは検証で弾く）。成人向けは属性にすぎず、それだけで reject しない（指示文に明記。成人向けの行への reject で理由が成人向けを挙げていれば無効票として 1 回再試行）。人気・流入・規模・フォロワー・被リンクは基準にしない（各指示文に明記）。入力は取得・判定段が保存した材料（`<candidate>` と `<judge_notes>`）を「信用できないデータ」として渡す。LLM にツールは無い。`evidence_quote` はサイト本文の逐語であること（`judge.quote_source` で検査）。
 - 追加の歯止め（すべて自動決定を止めて人へ回す向き。#53 の素の 2/3 多数決からの変更）:
@@ -287,7 +299,7 @@ uv run python scripts/enrich_online.py --backfill-empty [--apply]        # 判�
 - 1 回動かして `url_progress` の件数が 1 件も変わらない（対象はあるが進まない）→ `WARNING` 行を出して exit 0
 - 掲載の保護（異常ガード。定数は `enrich_online.py` 冒頭）→ exit 1: バッチ失敗が 5 件以上または選択の 50% 超（選択 4 件以上）／ゲート保留が選択の 50% 超（選択 10 件以上）／読み戻し検証の不一致・整合チェック違反（違反の種類と行、その回に掲載した id を表示。bookmark で復元を検討。掲載が例外で途中終了しても整合結果は表示する）
 - 判定段の費用ガード: 直近 6 時間（`JUDGE_GUARD_HOURS`、D1 時刻の `judged_at`）の判定が 100 件（`JUDGE_GUARD_WINDOW`）以上あり `approved` が 0 件なら、LLM を呼ばない（判定段は `llm_enabled=False` で動き、`review_state` を持つ行の LLM を使わない移動だけ行う。取得・掲載は止めない）。最後に exit 1。**回復**: 判定の内容（`url_candidates` の最近の `review_reason`）を確認して原因を直し、6 時間待つと窓が空になり自然に再開する（窓は広げない）
-- 費用台帳を確定できない（`LedgerSettleError`）→ 予約は残したまま exit 5。開始時にも、6 時間より古い `llm_ledger` の `reserve` 行が残っていれば開始せず exit 5（解消するまで再開しない）
+- 費用台帳を確定できない（`LedgerSettleError`）→ 予約は残したまま exit 5。開始時にも、6 時間より古い `llm_ledger` の `reserve` 行が残っていれば開始せず exit 5（解消するまで再開しない）。ただし未完了の Message Batches に紐づく reserve は数えない（#284。「LLM のバッチ呼び出し」）
 - レート制限 → exit 3（判定段が止まった理由に 429 / rate limit を含むときも exit 3。HTTP ステータス 429 を例外から取れればそれ、無ければ文言 `HTTP 429` / `API 429` / `rate limit`）、リース喪失 → exit 4
 - リースは段の境目に更新し、段の内部（取得は claim ごと、判定は chunk ごと・書き込み前、掲載はサイトごと）でも 2 分ごとに更新する。失っていれば次の書き込みの前に中断する（各段の `run(..., heartbeat=None)`）。D1 の一時エラーでの更新失敗は次の拍で再試行し、3 回連続で失敗したときだけリース喪失（exit 4）扱い。判定段が中断したときは、課金済みの結果を claim 条件つきで書いてから、残りの claim を `fetched` に戻す（古い `reviewing` を残さない）
 
