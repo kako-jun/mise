@@ -267,14 +267,21 @@ test('progress screen follows the top page design and opens the council delibera
   const screenHtml = readFileSync(new URL('../public/progress.html', import.meta.url), 'utf8');
   const screenJs = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
   const screenCss = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
-  // トップページと共通の style.css・テーマ/言語の初期化・ロゴ・フッタを引き継ぎ、地球の背景は持たない
+  // トップページと共通の style.css・テーマ/言語の初期化を引き継ぎ、地球の背景は持たない
   assert.match(screenHtml, /\/style\.css\?v=70/);
   assert.match(screenHtml, /mise-theme/);
-  assert.match(screenHtml, /class="progress-logo"/);
+  // ロゴはトップページの .logo そのまま(.logo-row でセンタリング、実測スクリプトも本体と同一)
+  assert.match(screenHtml, /class="logo-row"><a href="\/jp\/" id="home-link" class="logo" aria-label="MISE Home"><span>M<\/span><span>I<\/span><span>S<\/span><span>E<\/span><\/a>/);
+  assert.match(screenHtml, /window\.__miseLogo/);
+  assert.doesNotMatch(screenHtml, /progress-logo/);
+  // 一番下は作者リンク列だけ。説明文(.note・フッタの一文)と「MISE に戻る」は置かない
   assert.match(screenHtml, /class="author-links"/);
-  assert.match(screenHtml, /class="footer-meta"/);
-  assert.match(screenHtml, /progress\.css\?v=3/);
-  assert.match(screenHtml, /progress\.js\?v=5/);
+  assert.doesNotMatch(screenHtml, /class="footer-meta"/);
+  assert.doesNotMatch(screenHtml, /class="note"/);
+  assert.doesNotMatch(screenHtml, /<footer>/);
+  assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
+  assert.match(screenHtml, /progress\.css\?v=4/);
+  assert.match(screenHtml, /progress\.js\?v=6/);
   assert.doesNotMatch(screenHtml, /globe-background/);
   assert.doesNotMatch(screenCss, /#101619/);
   assert.match(screenCss, /html\[data-theme="dark"\]/);
@@ -300,6 +307,12 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenJs, /detail\.id = controls/);
   assert.match(screenJs, /shiro/); assert.match(screenJs, /kuro/); assert.match(screenJs, /yomogi/);
   assert.match(screenCss, /\.council-cats/);
+  // スマホ幅では横スクロール前提にしない: 表は1行=1カードに積み上げ、列見出しはセルの data-label で出す
+  assert.match(screenJs, /colLabels/);
+  assert.match(screenJs, /data-label="\$\{esc\(L\(1\)\)\}"/);
+  assert.match(screenCss, /@media\(max-width:700px\)\{[\s\S]*?\.table-wrap\{overflow:visible/);
+  assert.match(screenCss, /thead\{display:none\}/);
+  assert.match(screenCss, /content:attr\(data-label\)/);
 });
 
 test('GET /api/progress sets the browser API cache policy and database failures are not cached', async () => {
