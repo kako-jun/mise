@@ -37,6 +37,7 @@ UPDATE url_candidates SET notes = NULLIF(REPLACE(notes, 'nofetch_hold=no_materia
        updated_at=datetime('now')
  WHERE identity_key=? AND notes LIKE 'nofetch_hold=no_material%';
 ```
+上の再開 SQL は理由が `no_material` の行の例で、`wikidata_no_label` の行にはそのまま使えない（`REPLACE` の対象文字列と `LIKE` の条件が理由を含んでいるため、理由の違う行には一致せず何も外れない）。`wikidata_no_label` の行を再開するときは、SQL 中の `no_material` の 3 か所すべてを `wikidata_no_label` に書き換えてから実行する。理由を取り違えると接頭辞が外れず再選択もされないので、一覧 SQL で対象行の理由を先に確認すること。
 - 画像は取らない: 掲載段は `material_source` のある行の favicon・サムネイルのジョブを、サイト行と同じバッチで `excluded` にする（publish_stage）。画像なしで掲載する。
 
 ## 判定段
