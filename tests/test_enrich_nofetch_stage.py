@@ -12,6 +12,7 @@ in-memory SQLite、Wikidata は全て偽関数/偽 http_get で差し替える�
        Claim.test_claim_loses_after_updated_at_moved
        Claim.test_claim_skips_non_blocked
        Run.test_competitor_touch_after_claim_blocks_the_write
+       Run.test_claim_lost_is_counted_in_stats(claim に負けた行が統計 lost_claim に残る)
   材料ありで fetched へ進み各列(title/description/text_head/lang/material_source/reject_reason/state)が置かれる
     -> Run.test_material_moves_to_fetched_and_writes_all_columns
        Run.test_material_en_only_fallbacks
@@ -23,6 +24,9 @@ in-memory SQLite、Wikidata は全て偽関数/偽 http_get で差し替える�
   問い合わせ失敗は印を付けず次回再試行できる / WikidataAbort(429/503)で残りを止める
     -> Run.test_lookup_failure_leaves_no_hold_and_retries_next_run
        Run.test_wikidata_abort_stops_the_rest
+       Run.test_abort_leaves_unprocessed_rows_of_the_group_unclaimed(中断時、未処理行は claim されず updated_at も進まない)
+  候補側ホストの正規化(末尾ドット・ポート・大文字の変形も normalize_host で畳んでから引く。P856 側と片側だけ揃えない)
+    -> Run.test_candidate_host_variants_are_normalized_before_lookup
   dry-run は問い合わせも書き込みもしない
     -> Run.test_dry_run_no_lookup_no_writes
   Wikidata のホスト完全一致(www・大文字・末尾ドット・ポートの正規化は一致、見せかけ/サブドメイン/別ホストは排除)
@@ -34,6 +38,8 @@ in-memory SQLite、Wikidata は全て偽関数/偽 http_get で差し替える�
        ParseResults.test_ranking_complete_ja_then_en_then_label_then_numeric_qid
   material_source の記録形式(wikidata:Q<n>)と build_material の組み立て
     -> BuildMaterial.test_source_format_and_text_head (Run.test_material_moves_to_fetched_and_writes_all_columns でも確認)
+  title / description の上限(取得経路 features.py と同じ 300 字 / 500 字。取得しない経路だけ無制限にしない)
+    -> ParseResults.test_title_and_description_are_capped_like_the_fetch_path
   Wikidata クライアント(クエリ形、状態コードの扱い、呼び出し間隔)
     -> WikidataClient.test_lookup_builds_query_and_parses
        WikidataClient.test_status_codes
@@ -41,9 +47,10 @@ in-memory SQLite、Wikidata は全て偽関数/偽 http_get で差し替える�
        WikidataClient.test_interval_sleeps_between_calls
   WDQS のページング(ORDER BY + LIMIT/OFFSET で全件をたどる。50 件超でも一致が漏れず、境目で抜け・重複が無く、
   途中ページの 429/503 は中断、上限到達は材料なしに倒さず LookupError)
-    -> WikidataClient.test_query_is_ordered_and_paged
+    -> WikidataClient.test_query_is_ordered_and_paged(ORDER BY は選択変数全体)
        WikidataClient.test_paging_finds_match_beyond_the_first_page
        WikidataClient.test_paging_boundary_neither_loses_nor_duplicates_rows
+       WikidataClient.test_paging_tie_rows_crossing_boundary_are_not_lost(同一 (?item, ?url) の同点行が境界を跨いでも欠落しない)
        WikidataClient.test_paging_abort_on_a_later_page_still_aborts
        WikidataClient.test_paging_cap_is_a_lookup_error_not_no_material
   掲載段で material_source のある行のメディアジョブが excluded になること(通常行は従来どおり)

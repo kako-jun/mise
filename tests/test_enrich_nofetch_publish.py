@@ -1,5 +1,28 @@
-"""#305 の掲載段・migration 0045・preflight。観点表は tests/test_enrich_nofetch_stage.py の冒頭コメントにある。
-D1 は実マイグレーション全部から作った in-memory SQLite(test_enrich_publish_stage.FakeD1)。ネットワーク・本番には出ない。"""
+"""#305 の掲載段・migration 0045・preflight・ランナーの停止伝播。
+D1 は実マイグレーション全部から作った in-memory SQLite(test_enrich_publish_stage.FakeD1)。ネットワーク・本番には出ない。
+取得しない段そのものの観点表は tests/test_enrich_nofetch_stage.py の冒頭コメントにある。
+
+観点表(確認項目 -> 対応テスト名):
+  掲載段で material_source のある行のメディアジョブが excluded になること(通常行は従来どおり pending)
+    -> PublishNoFetch.test_no_fetch_publish_excludes_both_media_jobs
+       PublishNoFetch.test_plan_marks_no_fetch_only_when_material_source_present
+       PublishNoFetch.test_normal_row_without_material_source_keeps_pending_jobs
+       PublishNoFetch.test_verify_checks_no_fetch_media_job_exclusion(verify() も除外状態まで確認する)
+       PublishNoFetch.test_already_listed_no_fetch_row_leaves_existing_jobs_alone(既掲載に寄せる行では除外は走らない)
+       PublishNoFetch.test_no_fetch_adult_row_excludes_both_jobs_too
+  ランナーの停止伝播(nofetch 段の Wikidata 中断は終了コード 3、検証不一致は終了コード 1 で中断より優先)
+    -> RunnerStopped.test_wikidata_abort_becomes_exit_3
+       RunnerStopped.test_no_stop_stays_exit_0
+       RunnerStopped.test_verify_failed_wins_over_stopped(verify_failed と stopped が両方立ったら exit 1)
+  migration 0045 が空に近い DB・全 migration の流れのどちらでも適用できること
+    -> Migration0045.test_applies_to_a_fresh_candidates_table_and_preserves_rows
+       Migration0045.test_full_migration_set_from_empty_db_has_the_column
+  preflight(material_source 列が無い場合に nofetch 段を含む実行だけが止まること)
+    -> Preflight.test_missing_material_source_stops_apply_run_with_nofetch
+       Preflight.test_missing_material_source_warns_only_on_dry_run
+       Preflight.test_missing_material_source_does_not_stop_run_without_nofetch
+       Preflight.test_column_present_passes_with_nofetch
+"""
 import sqlite3
 import sys
 import unittest
