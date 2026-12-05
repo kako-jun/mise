@@ -42,7 +42,7 @@ app.get('/api/sites', async c => {
 // ピックアップ用のランダム 3 件（範囲内）。
 app.get('/api/picks', async c => { const sc = scopeOf(c); return sc ? c.json(await randomSites(c.env.DB, sc.cc, 3, sc.region)) : c.json({ error: 'invalid scope' }, 400); });
 // 縦フィードの「おまかせ」（mix）用: 範囲・カテゴリ・タグ・検索語に合う母集団全体からのサーバー側抽選（#160。設計は src/sites.js の feedMix）。
-// `seed`（1〜64 文字の英数字・-_）が必須で、同じ seed・同じデータなら同じ並びが返る（再読み込みでの安定・「並びを変えてもう一度」は seed を変える）。
+// `seed`（1〜64 文字の英数字・-_）が必須で、同じ seed・同じデータ・近い時刻なら同じ並びが返る（重みは現在時刻で計算するため、時間が経てば並びは変わりうる。再読み込みでの安定・「並びを変えてもう一度」は seed を変える）。
 // `limit` は 1〜FEED_MIX_MAX（500）。省略時は上限。既存の /api/sites・/api/picks のパラメータ・応答は変えない（追加のみ）。
 app.get('/api/feed-mix', async c => {
   const sc = scopeOf(c); if (!sc) return c.json({ error: 'invalid scope' }, 400);

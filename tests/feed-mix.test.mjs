@@ -215,3 +215,24 @@ test('feed-mix: sampled 経路でも scope（区画）・q・category の絞り�
   assert.equal(cat.sampled, true);
   assert.ok(cat.items.every(i => i.category_ids.includes(LEAF_B)), 'カテゴリ外の 500 件が混ざらない');
 });
+test('feed-mix: sampled 経路でも除外語（マイナス検索）が JS 照合で効く', async () => {
+  // 'site' は全 7,000 件に一致し、除外語 'plain' は母集団外 500 件だけが持つ。
+  // 除外後の母集団は 6,500 件 > 6,000 件で sampled 経路に入り、除外が効かなければ母集団外が混ざる。
+  // 注意: このテストは次のタグのテストより前に置く（タグを入れるとトリガが search_text を名前・URL 等から作り直し、'site' を含まなくなるため）。
+  const r = await feedMix(dB, { q: 'site -plain', seed: 'big-1', limit: 50 });
+  assert.equal(r.sampled, true); assert.equal(r.items.length, 50);
+  assert.ok(r.items.every(i => i.region_code === 'JP-13' && i.name.includes('zzwide')), '除外されたサイトが混ざらない');
+});
+test('feed-mix: sampled 経路でもタグの絞り込みが JS 照合で効く', async () => {
+  // タグ「星空」は母集団 6,500 件全部と、母集団外の先頭 100 件（b06500〜b06599）に付ける。
+  // タグ該当は 6,600 件 > 6,000 件で sampled 経路に入り、タグの無い b06600 以降が混ざれば検出できる。
+  const insT = dbB.prepare('INSERT INTO site_tags (site_id,label_ja,label_en) VALUES (?,?,?)');
+  dbB.exec('BEGIN');
+  for (let i = 0; i < 6600; i++) insT.run('b' + String(i).padStart(5, '0'), '星空', 'stars');
+  dbB.exec('COMMIT');
+  const r = await feedMix(dB, { tags: ['星空'], seed: 'big-1', limit: 50 });
+  assert.equal(r.sampled, true); assert.equal(r.items.length, 50);
+  assert.ok(r.items.every(i => Number(i.id.slice(1)) < 6600), 'タグの無いサイトが混ざらない');
+  const en = await feedMix(dB, { tags: ['stars'], seed: 'big-1', limit: 50 });
+  assert.deepEqual(ids(en), ids(r), '英語ラベルでも同じタグとして引ける');
+});

@@ -503,15 +503,15 @@ export async function randomSites(db, cc, n = 3, region = null) {
 // それまでは feed.js が「範囲の新しい方から最大 500 件」を読んでクライアントで混ぜていたため、10 万件規模では古いサイトが永遠に出なかった。
 // ここでは範囲・カテゴリ・タグ・検索語に合う母集団全体から抽選する。並びの重み（更新が新しいサイトの優遇）は feed-lib.js の order と同じ
 //   （Efraimidis-Spirakis。key = u^(1/w)、w = 1 + FRESH_BOOST * 0.5^(経過日 / 半減期)）。u は seed から決まる決定論の乱数（feed-lib.js の hash32 / rngOf と同じ計算）で引くので、
-//   同じ seed・同じデータなら再読み込みでも「並びを変えてもう一度」（seed を変える）でも再現する。データが変われば結果も変わる（カーソルと同じ考え方）。
+//   同じ seed・同じデータなら再読み込みでも「並びを変えてもう一度」（seed を変える）でも再現する。ただし重みは現在時刻で計算するので、再現は「同じ seed・同じデータ・近い時刻」の範囲で、時間が経てば並びは変わりうる。データが変われば結果も変わる（カーソルと同じ考え方）。
 // 母集団の数え方と抽選（読み取りが母集団に比例しないように）:
 //   - 該当が FEED_MIX_EXACT_MAX 以下: 軽い列（id・日付）だけを id 順に全部読み、重み付き抽選で選ぶ（該当数に比例する読み取りで済む範囲）。
 //   - それより多い: seed から決まる乱数 rowid の棄却抽選（randomSites と同じ流儀。rowid の点引きだけで引き、絞り込みは JS で確かめる）で候補プールを作り、プールに重み付き抽選をかける。
-//     プールは一様抽出なので古いサイトも出る。抽選回数には上限があり、上限までに上限件数が集まらなければ集まった分だけ返す（more はその分で判定する）。
+//     プールは一様抽出なので古いサイトも出る。重みはプールの中で効くので、母集団全体への重み付き抽選と厳密には一致しない（二段抽選）。抽選回数には上限があり、上限までに上限件数が集まらなければ集まった分だけ返す（more は母集団 > 上限 ≥ 返却数のため true に倒す）。
 // bulk_import は除外しない（フィードは台帳の一括投入も含めて出すのが従来の挙動）。
 export const FEED_MIX_MAX = 500; // 1 回で返す上限（feed.js の MAX_SITES と同じ）
 const FEED_MIX_EXACT_MAX = 6000; // この件数以下なら母集団を軽い列で全部読む（棄却抽選は密度が低い範囲では引き直しが増え、数千件規模では全部読む方が安い。実測: JP-13 の 5,762 件は抽選経路で約 18,800 行、全読み経路で約 12,500 行〔500 件分の全列取得を含む〕）
-const FEED_MIX_BATCH = 40, FEED_MIX_ROUNDS_MAX = 400; // 棄却抽選: 1 回に引く rowid 数（D1 のバインド値は 1 文 100 個まで。randomSites の PICK_BATCHES と同じ）と引き直しの上限（最大 16,000 回抽選）
+const FEED_MIX_BATCH = 40, FEED_MIX_ROUNDS_MAX = 400; // 棄却抽選: 1 回に引く rowid 数（D1 のバインド値は 1 文 100 個まで。randomSites の PICK_BATCHES と同じ）と引き直しの上限（最大 16,000 回抽選）。最悪ケースは 400 ラウンド × 最大 3 文 ≒ 1,200 文の逐次実行で、読み取り行数は小さいが応答時間の上限はこのラウンド数が決める。密度の低い絞り込みでは上限まで回りうることを承知で置く（上限到達時は集まった分だけ返し、more は true に倒す）
 const MIX_BOOST = 1.5, MIX_HALF_LIFE_DAYS = 60; // feed.js の FRESH_BOOST / FRESH_HALF_LIFE_DAYS と同じ値（変えるときは両方）
 function mixHash32(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 function mixRngOf(seedStr) { let a = mixHash32(String(seedStr)); return () => { a = (a + 0x6D2B79F5) | 0; let x = Math.imul(a ^ (a >>> 15), 1 | a); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; }; }
@@ -549,13 +549,14 @@ export async function feedMix(db, o) {
     // 絞り込みは filters() と同じ意味を JS で確かめる: 範囲は行の列、カテゴリ・タグは主キー（site_id 先頭）の点引き、検索語は instr と同じ部分文字列（FTS 経路でも最終結果は instr と一致させる決まりなので同じ）。
     const rnd = mixRngOf(seed + ':draw'), pool = new Map();
     const incTerms = q ? queryTerms(q) : [], excTerms = q ? splitQuery(q).exclude : [];
-    const recentFrom = recent ? Date.now() - RECENT_DAYS * 86400000 : null;
+    const nowMs = Date.now(); // 時刻は 1 回だけ取る（文・候補ごとにずれると、SQL 側の recent 境界と食い違う）
+    const recentFrom = recent ? nowMs - RECENT_DAYS * 86400000 : null;
     for (let round = 0; round < FEED_MIX_ROUNDS_MAX && pool.size < limit; round++) {
       const rowids = Array.from({ length: FEED_MIX_BATCH }, () => Math.floor(rnd() * max) + 1);
       const rows = (await db.prepare(`SELECT s.id, s.source_updated_at, s.registered_at, s.country_code, s.region_code, s.bulk_import${q ? ', s.search_text' : ''} FROM sites s WHERE s.rowid IN (${rowids.map((_, i) => '?' + (i + 1)).join(',')})`).bind(...rowids).all()).results;
       const cand = rows.filter(r =>
         (region ? r.region_code === region : !cc || r.country_code === cc)
-        && (!recent || (r.bulk_import === 0 && (t => Number.isFinite(t) && t > recentFrom && t <= Date.now())(Date.parse(r.registered_at))))
+        && (!recent || (r.bulk_import === 0 && (t => Number.isFinite(t) && t > recentFrom && t <= nowMs)(Date.parse(r.registered_at))))
         && incTerms.every(t => (r.search_text || '').includes(t)) && excTerms.every(t => !(r.search_text || '').includes(t)));
       if (cand.length && category) {
         const ids = cand.map(r => r.id), hit = new Set((await db.prepare(`SELECT site_id FROM site_categories WHERE category_id = ? AND site_id IN (${ids.map((_, i) => '?' + (i + 2)).join(',')})`).bind(category, ...ids).all()).results.map(r => r.site_id));
@@ -568,13 +569,14 @@ export async function feedMix(db, o) {
       }
       for (const r of cand) if (!pool.has(r.id)) pool.set(r.id, r);
     }
-    chosen = mixOrder([...pool.values()], seed).slice(0, limit);
+    // プールの挿入順は D1 の行順（保証されない）に依存するので、mixOrder の前に id 順へ整列して決定的にする（同じ seed・同じデータで同じ並び）
+    chosen = mixOrder([...pool.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0), seed).slice(0, limit);
   }
   if (!chosen.length) return { items: [], total, more: false, sampled };
   const full = [];
   for (let i = 0; i < chosen.length; i += 90) { const part = chosen.slice(i, i + 90); full.push(...(await db.prepare(`SELECT ${COLUMNS} FROM sites s WHERE s.id IN (${part.map((_, j) => '?' + (j + 1)).join(',')})`).bind(...part.map(r => r.id)).all()).results); } // バインド上限 100 に分ける
   const byId = new Map(full.map(r => [r.id, r]));
   const items = chosen.map(r => byId.get(r.id)).filter(Boolean).map(shape);
-  // more: 正確に数えられたときは total と比べる。抽選のときは「上限まで集まった＝母集団はまだある」が最良の推定（母集団 > EXACT_MAX ≥ limit のため）。
-  return { items, total: exact ? total : null, more: exact ? total > items.length : chosen.length >= limit, sampled };
+  // more: 正確に数えられたときは total と比べる。抽選のときは母集団 > EXACT_MAX ≥ limit ≥ 返却数なので、返却し切れていない分が常にある（ラウンド上限で集め切れなかった場合も、母集団が残っている側に倒す）。
+  return { items, total: exact ? total : null, more: exact ? total > items.length : true, sampled };
 }

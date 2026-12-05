@@ -656,7 +656,7 @@
       return rows;
     }
     // おまかせ(mix) はサーバー側抽選（/api/feed-mix。#160 nit 2）: 母集団全体（範囲・末端フォルダ）から seed で決まる並びで最大 MAX_SITES 件。
-    // 同じ seed では再読み込みでも同じ並び（seed はセッション保存・?seed= で再現）。「並びを変えてもう一度」は seed を変えて読み直す（reloadMix）。
+    // 同じ seed・近い時刻では再読み込みでも同じ並び（seed はセッション保存・?seed= で再現。重みは時刻で変わるため、時間が経てば並びは変わりうる）。「並びを変えてもう一度」は seed を変えて読み直す（reloadMix）。
     async function loadMix() {
       const query = new URLSearchParams({ scope, seed, limit: String(MAX_SITES) });
       if (requestedPath.length && path.length) query.set('category', path.at(-1));
@@ -667,7 +667,7 @@
       loadedCount = data.items.length;
       return data.items;
     }
-    reloadMix = async () => { all = build(await loadMix()); };
+    reloadMix = async () => { all = build(await loadMix()); serverMixed = true; }; // 読み直しが成功したらサーバー抽選の並びとして扱う（初回がフォールバックでも、ここで成功した並びをクライアントで混ぜ直さない）
     fetch('/api/categories').then(async response => {
       if (!response.ok) throw Error('API');
       categories = [globalThis.MiseFeedEntry.recentFolder, ...await response.json()];
