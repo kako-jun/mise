@@ -36,6 +36,14 @@
     { key:'yomogi', name: lang === 'ja' ? 'よもぎ猫' : 'Yomogi cat', view: lang === 'ja' ? '発見の面白さ' : 'Delight of discovery' },
   ];
   const councilVotes = lang === 'ja' ? {approve:'承認', hold:'保留', reject:'却下'} : {approve:'Approve', hold:'Hold', reject:'Reject'};
+  // 猫の顔アイコンは、縦フィードの吹き出し(#307、feed.js の CAT_FACE / .f-bubble-icon)と同型・同色にする。
+  // 白猫: 白い顔。黒猫: 濃い顔に明るい目。よもぎ猫: 淡い顔によもぎ色の斑。輪郭の濃色は使わない(既存の猫絵の流儀)
+  const CAT_FACE = {
+    shiro: { face: '#fff8e9', patch: null, eye: '#17252b' },
+    kuro: { face: '#252c30', patch: null, eye: '#fff3df' },
+    yomogi: { face: '#fff3df', patch: '#7c9a52', eye: '#17252b' },
+  };
+  const catFaceSvg = cat => { const c = CAT_FACE[cat] || CAT_FACE.shiro; return `<svg viewBox="0 0 16 16" width="26" height="26" aria-hidden="true" shape-rendering="crispEdges"><path fill="${c.face}" d="M2 1.5 6 4 3 6.5z"/><path fill="${c.face}" d="M14 1.5 10 4l3 2.5z"/><path d="M3 5.5h10v6.5c0 1.5-1.6 2.5-5 2.5s-5-1-5-2.5z" fill="${c.face}"/>${c.patch ? `<path d="M3 5.5h4.5l-1 4H3z" fill="${c.patch}"/>` : ''}<circle cx="6" cy="9.5" r=".9" fill="${c.eye}"/><circle cx="10" cy="9.5" r=".9" fill="${c.eye}"/></svg>`; };
 
   function readUrl() {
     const p = new URLSearchParams(location.search), lim = Number(p.get('limit'));
@@ -91,7 +99,7 @@
           return `<td data-label="${esc(label)}" class="${value === 'ok' || value === 'none' || value === 'excluded' ? 'done' : 'wait'}">${esc(mediaStates[value] || '—')}</td>`;
         };
         const request = x.request_type ? `${kinds[x.request_type]}: ${statuses[x.request_status]}` : '—';
-        return `<tr class="site-row" data-url="${esc(x.url)}"><td class="url"><button type="button" class="detail-toggle" aria-expanded="false" aria-controls="progress-detail-${i}" aria-label="${lang === 'ja' ? `${esc(x.url)} の審議の詳細` : `Deliberation details for ${esc(x.url)}`}">▸</button><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a></td>`+
+        return `<tr class="site-row" data-url="${esc(x.url)}" tabindex="0" role="button" aria-expanded="false" aria-controls="progress-detail-${i}" aria-label="${lang === 'ja' ? `${esc(x.url)} の審議の詳細` : `Deliberation details for ${esc(x.url)}`}"><td class="url"><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a></td>`+
           `<td data-label="${esc(L(1))}">${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</td>`+
           `${done(rank >= 2, false, L(2))}${done(rank >= 5, false, L(3))}`+
           `<td data-label="${esc(L(4))}" class="desc ${x.description_ja || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_ja || (rank >= 5 ? '✓' : '…'))}</td><td data-label="${esc(L(5))}" class="desc ${x.description_en || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_en || (rank >= 5 ? '✓' : '…'))}</td>`+
@@ -116,7 +124,7 @@
     const date = post.decided_at ? `（${esc(String(post.decided_at).slice(0, 10))}）` : '';
     const cats = councilCats.map(cat => {
       const vote = post[`${cat.key}_vote`], reason = post[`${cat.key}_reason`];
-      return `<section class="council-cat"><h3>${cat.name}<span class="council-view">${cat.view}</span></h3>` +
+      return `<section class="council-cat"><h3><span class="council-icon">${catFaceSvg(cat.key)}</span>${cat.name}<span class="council-view">${cat.view}</span></h3>` +
         `<p class="council-vote ${vote ? `vote-${esc(vote)}` : ''}">${vote ? esc(councilVotes[vote] || vote) : '—'}</p>` +
         (reason ? `<p class="council-reason">${esc(reason)}</p>` : '') + `</section>`;
     }).join('');
@@ -145,15 +153,14 @@
   }
   async function toggleDetail(row) {
     const next = row.nextElementSibling;
-    const button = row.querySelector('.detail-toggle');
-    if (next && next.classList.contains('detail-row')) { next.remove(); if (button) button.setAttribute('aria-expanded', 'false'); return; }
+    if (next && next.classList.contains('detail-row')) { next.remove(); row.setAttribute('aria-expanded', 'false'); return; }
     const detail = document.createElement('tr');
     detail.className = 'detail-row';
-    const controls = button && button.getAttribute('aria-controls');
+    const controls = row.getAttribute('aria-controls');
     if (controls) detail.id = controls;
     detail.innerHTML = `<td colspan="12">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</td>`;
     row.after(detail);
-    if (button) button.setAttribute('aria-expanded', 'true');
+    row.setAttribute('aria-expanded', 'true');
     const url = row.dataset.url;
     try {
       const post = await fetchCouncil(url);
@@ -167,6 +174,15 @@
     if (e.target.closest('a')) return;
     const row = e.target.closest('tr.site-row');
     if (row) toggleDetail(row);
+  });
+  // 開閉の操作子は行自身(ボタンは置かない)。行にフォーカスして Enter / Space でも開閉できる。
+  // URL リンクにフォーカスがあるときのキーは、リンクの既定動作に任せる。
+  tbody.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const row = e.target.closest('tr.site-row');
+    if (!row || e.target !== row) return;
+    e.preventDefault();
+    toggleDetail(row);
   });
   form.addEventListener('submit', e => { e.preventDefault(); filters = {q:queryInput.value.trim(),source:sourceSelect.value,state:stateSelect.value,missing:missingSelect.value}; page=1; load(true); });
   document.querySelector('#clear-filters').addEventListener('click', () => { filters = {q:'',source:'all',state:'all',missing:'all'}; page=1; syncForm(); load(true); });

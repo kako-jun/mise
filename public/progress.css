@@ -3,23 +3,20 @@
 html[data-theme="dark"]{color-scheme:dark}
 main{max-width:1500px;margin:0 auto;padding:8px 16px 24px;position:relative;z-index:1}
 /* 背景(#53): 地球そのものは置かず、トップの地球と同じ色合いの地に、顔のない巨大な猫のシルエット
-   3匹(輪郭と模様のみ、一部が見切れる)を固定する。配置はマギへのオマージュの三角形:
+   3匹(輪郭と模様のみ、一部が見切れる)を固定する。猫は図形描画でなく画像生成で作り、透過シルエットに
+   整えた素材(public/progress-bg-*.png。顔と首まで、3匹の大きさはそろえる)を使う。半透明にし、
+   ダークでもライトでも馴染む濃さにする。配置はマギへのオマージュの三角形:
    真上から見た白猫(猫耳が逆さま)を上、黒猫を左下、縞模様のよもぎ猫を右下に、いずれも画面中心へ向ける。
    本文の裏で主張しない薄さにし、可読性は損なわない */
 .progress-bg{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:linear-gradient(180deg,#f5fcfc,#e0f2f3)}
 .progress-bg .bg-cat{position:absolute;display:block}
-.bg-cat-top{width:min(600px,130vw);left:50%;top:-160px;transform:translateX(-50%) rotate(180deg)}
-.bg-cat-bl{width:min(440px,82vw);left:-95px;bottom:-85px;transform:rotate(17deg)}
-.bg-cat-br{width:min(440px,82vw);right:-95px;bottom:-85px;transform:scaleX(-1) rotate(17deg)}
-.paint-shiro{fill:#ffffff;fill-opacity:.8;stroke:none}
-.paint-kuro{fill:#10303e;fill-opacity:.13;stroke:none}
-.paint-yomogi{fill:#77813d;fill-opacity:.15;stroke:none}
-.cat-stripes{stroke:#4c5626;stroke-opacity:.16;stroke-width:13;fill:none;stroke-linecap:round}
+.bg-cat-top{width:min(520px,120vw);left:50%;top:-200px;transform:translateX(-50%) rotate(180deg);opacity:.8}
+.bg-cat-bl{width:min(460px,110vw);left:-105px;bottom:-250px;transform:rotate(17deg);opacity:.13}
+.bg-cat-br{width:min(460px,110vw);right:-105px;bottom:-130px;transform:scaleX(-1) rotate(17deg);opacity:.16}
 html[data-theme="dark"] .progress-bg{background:linear-gradient(180deg,#07141c,#0b212d)}
-html[data-theme="dark"] .paint-shiro{fill:#d7ecef;fill-opacity:.12;stroke:none}
-html[data-theme="dark"] .paint-kuro{fill:#000000;fill-opacity:.40;stroke:none}
-html[data-theme="dark"] .paint-yomogi{fill:#a3a95e;fill-opacity:.12;stroke:none}
-html[data-theme="dark"] .cat-stripes{stroke:#79803f;stroke-opacity:.14}
+html[data-theme="dark"] .bg-cat-top{opacity:.12}
+html[data-theme="dark"] .bg-cat-bl{opacity:.40}
+html[data-theme="dark"] .bg-cat-br{opacity:.12}
 /* ロゴはトップページの .logo そのまま(style.css の .logo / .logo-row が中央に置く)。
    テーマ・言語ボタンも style.css の .preferences(右上)の作りに従う。 */
 .preferences[hidden]{display:none}
@@ -43,6 +40,7 @@ td.desc{min-width:200px;max-width:300px}
 .filters label{flex-direction:column;align-items:stretch;gap:3px}
 .filters input,.filters select,.pager input,.pager select{padding:6px 8px;border:1px solid #94b5be;border-radius:6px;background:rgba(255,255,255,.94);color:#12272c;font:inherit;box-sizing:border-box}
 .filters #query{width:min(34vw,360px);min-width:220px}
+.filters button[type="submit"]{margin-left:auto}
 .filters .quiet{background:transparent;border-color:transparent;color:inherit}
 .filters .quiet:hover{background:rgba(8,123,144,.14)}
 .summary{margin:10px 2px;color:#555;font-variant-numeric:tabular-nums}
@@ -51,12 +49,13 @@ td.desc{min-width:200px;max-width:300px}
 .pager .page-input{width:5.2em;text-align:center;font-variant-numeric:tabular-nums}
 .pager .page-size{margin-left:auto}
 .pager button:disabled{opacity:.4;cursor:default}
-.filters select:focus-visible,.pager select:focus-visible,.detail-toggle:focus-visible{outline:2px solid #007f98;outline-offset:2px}
+.filters select:focus-visible,.pager select:focus-visible{outline:2px solid #007f98;outline-offset:2px}
+.site-row:focus-visible{outline:2px solid #007f98;outline-offset:-2px}
 
-/* 審議の詳細(#53)。行クリックで開く詳細行と、3匹の票と理由。 */
+/* 審議の詳細(#53)。行クリック(と行へのキー操作)で開く詳細行と、3匹の票と理由。
+   開閉の操作子は行自身で、行頭にボタンは置かない。 */
 .site-row{cursor:pointer}
-.detail-toggle{border:1px solid #72a3af;border-radius:6px;background:#eff9fa;color:#075364;font:inherit;padding:2px 8px;margin-right:8px;min-height:30px}
-.detail-toggle[aria-expanded="true"]{background:#d7f0f3}
+.site-row[aria-expanded="true"]{background:#eef7f8}
 .detail-row td{background:#fafafa}
 .council-head{margin:.2rem 0}
 .council-host{color:#555}
@@ -64,6 +63,8 @@ td.desc{min-width:200px;max-width:300px}
 .council-cats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .council-cat{background:#fff;border:1px solid #d8dcdc;border-radius:8px;padding:10px 12px}
 .council-cat h3{margin:0 0 6px;font-size:1rem}
+.council-icon{display:inline-block;vertical-align:-6px;margin-right:8px;width:26px;height:26px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}
+.council-icon svg{display:block}
 .council-view{margin-left:.5em;color:#555;font-size:.85em;font-weight:400}
 .council-vote{display:inline-block;margin:0;padding:1px 10px;border:1px solid #b9c0c2;border-radius:999px}
 .vote-approve{color:#177245;border-color:#177245}
@@ -83,8 +84,7 @@ html[data-theme="dark"] .summary,html[data-theme="dark"] .council-host,html[data
 html[data-theme="dark"] .filters input,html[data-theme="dark"] .filters select,html[data-theme="dark"] .pager input,html[data-theme="dark"] .pager select{background:#0d2430;border-color:#3d6674;color:#effaff}
 html[data-theme="dark"] .filters .quiet{background:transparent;border-color:transparent;color:inherit}
 html[data-theme="dark"] .filters .quiet:hover{background:rgba(130,221,234,.18)}
-html[data-theme="dark"] .detail-toggle{background:#173a47;border-color:#4e8e9b;color:#d1f9ff}
-html[data-theme="dark"] .detail-toggle[aria-expanded="true"]{background:#205564}
+html[data-theme="dark"] .site-row[aria-expanded="true"]{background:#0d2a38}
 html[data-theme="dark"] .detail-row td{background:#0a1e29}
 html[data-theme="dark"] .council-cat{background:#0d2430;border-color:#2a4550}
 html[data-theme="dark"] .council-vote{border-color:#3d6674}

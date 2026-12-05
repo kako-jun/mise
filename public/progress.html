@@ -11,14 +11,14 @@
 <script>(function () { var l = null; try { l = localStorage.getItem("mise-language"); } catch (_) {} try { if (l !== "ja" && l !== "en") l = ((navigator.languages && navigator.languages[0]) || navigator.language || "").toLowerCase().indexOf("ja") === 0 ? "ja" : "en"; document.documentElement.lang = l; } catch (_) {} })();</script>
 <link rel="preload" href="/fonts/anton-mise-v1.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css?v=70">
-<link rel="stylesheet" href="/progress.css?v=5">
-<script src="/progress.js?v=6" defer></script>
+<link rel="stylesheet" href="/progress.css?v=6">
+<script src="/progress.js?v=7" defer></script>
 </head>
 <body>
 <div class="progress-bg" aria-hidden="true">
-  <svg class="bg-cat bg-cat-top" viewBox="0 0 300 360" focusable="false"><defs><g id="bgcat-down"><path d="M142 296 C 138 330, 168 352, 198 342 C 172 338, 160 322, 162 294 Z"/><ellipse cx="150" cy="180" rx="86" ry="118"/><circle cx="150" cy="54" r="48"/><polygon points="114,28 102,2 138,12"/><polygon points="186,28 198,2 162,12"/><ellipse cx="56" cy="116" rx="15" ry="26" transform="rotate(-12 56 116)"/><ellipse cx="244" cy="116" rx="15" ry="26" transform="rotate(12 244 116)"/><ellipse cx="62" cy="246" rx="15" ry="26" transform="rotate(-10 62 246)"/><ellipse cx="238" cy="246" rx="15" ry="26" transform="rotate(10 238 246)"/></g></defs><use href="#bgcat-down" class="paint-shiro"/></svg>
-  <svg class="bg-cat bg-cat-bl" viewBox="0 0 300 300" focusable="false"><defs><g id="bgcat-sit-a"><path d="M66 268 C 26 262, 10 226, 26 192 C 34 176, 50 168, 62 176 C 44 190, 40 224, 58 244 C 66 253, 76 258, 86 260 C 82 266, 74 269, 66 268 Z"/><path d="M150 88 C 198 88, 226 148, 233 205 C 239 250, 224 278, 150 278 C 76 278, 61 250, 67 205 C 74 148, 102 88, 150 88 Z"/><circle cx="150" cy="58" r="42"/><polygon points="118,32 108,4 140,18"/><polygon points="182,32 192,4 160,18"/><ellipse cx="118" cy="272" rx="15" ry="8"/><ellipse cx="182" cy="272" rx="15" ry="8"/></g></defs><use href="#bgcat-sit-a" class="paint-kuro"/></svg>
-  <svg class="bg-cat bg-cat-br" viewBox="0 0 300 300" focusable="false"><defs><g id="bgcat-sit-b"><path d="M66 268 C 26 262, 10 226, 26 192 C 34 176, 50 168, 62 176 C 44 190, 40 224, 58 244 C 66 253, 76 258, 86 260 C 82 266, 74 269, 66 268 Z"/><path d="M150 88 C 198 88, 226 148, 233 205 C 239 250, 224 278, 150 278 C 76 278, 61 250, 67 205 C 74 148, 102 88, 150 88 Z"/><circle cx="150" cy="58" r="42"/><polygon points="118,32 108,4 140,18"/><polygon points="182,32 192,4 160,18"/><ellipse cx="118" cy="272" rx="15" ry="8"/><ellipse cx="182" cy="272" rx="15" ry="8"/></g><clipPath id="bgclip-b"><use href="#bgcat-sit-b"/></clipPath></defs><use href="#bgcat-sit-b" class="paint-yomogi"/><g clip-path="url(#bgclip-b)"><path class="cat-stripes" d="M84 150 C 120 138, 180 138, 216 150 M76 190 C 118 178, 182 178, 224 190 M78 230 C 120 218, 180 218, 222 230 M132 22 L136 40 M150 16 L150 36 M168 22 L164 40"/></g></svg>
+  <img class="bg-cat bg-cat-top" src="/progress-bg-shiro.png" alt="">
+  <img class="bg-cat bg-cat-bl" src="/progress-bg-kuro.png" alt="">
+  <img class="bg-cat bg-cat-br" src="/progress-bg-yomogi.png" alt="">
 </div>
 <main>
   <header>
@@ -46,7 +46,7 @@ window.__miseLogo = () => { const l = [...document.querySelectorAll('.logo span'
 </script>
     <div class="preferences" hidden><button id="theme-toggle" type="button" aria-label="Dark / light" title="Dark / light" data-ja-label="ダーク/ライト" data-en-label="Dark / light"><svg aria-hidden="true" class="theme-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button><button id="language-toggle" type="button" aria-label="Switch language" title="Switch language" data-ja-label="English" data-en-label="日本語">文</button></div>
     <h1 data-ja="収集・掲載の進捗" data-en="Collection and publishing progress">Collection and publishing progress</h1>
-  <p data-ja="URL ごとの処理状況です。右端の公開が完了していれば掲載済みです。行をクリックすると、3匹の猫の審議が行われたサイトでは、その票と理由が見られます。" data-en="Processing status by URL. A completed Published cell means the site is live in the directory. Click a row to see the three cats' votes and reasons for sites that went through their council.">Processing status by URL. A completed Published cell means the site is live in the directory. Click a row to see the three cats' votes and reasons for sites that went through their council.</p>
+  <p data-ja="URL ごとの処理状況です。公開が完了していれば掲載済みです。行をクリックすると、3匹の猫の審議が行われたサイトでは、その票と理由が見られます。" data-en="Processing status by URL. A completed Published cell means the site is live in the directory. Click a row to see the three cats' votes and reasons for sites that went through their council.">Processing status by URL. A completed Published cell means the site is live in the directory. Click a row to see the three cats' votes and reasons for sites that went through their council.</p>
   <p id="summary" aria-live="polite"></p></header>
   <form id="filters" class="filters">
     <label><span data-ja="検索" data-en="Search">Search</span><input id="query" type="search" maxlength="100" placeholder="URL, name, or description" data-ja-placeholder="URL・サイト名・説明" data-en-placeholder="URL, name, or description"></label>
