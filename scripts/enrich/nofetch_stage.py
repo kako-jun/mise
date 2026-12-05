@@ -239,7 +239,7 @@ def hold_statements(row, reason):
 def run(client, *, limit, apply, log=print, wikidata=None, now=_utcnow, heartbeat=None):
     """取得しない段の 1 回分。戻り: 件数の dict。apply=False は選択のみ(問い合わせも書き込みもしない)。"""
     rows = select_rows(client, limit)
-    stats = {'selected': len(rows), 'moved': 0, 'held': 0, 'lookup_failed': 0, 'verify_failed': 0, 'stopped': None, 'dry_run': not apply}
+    stats = {'selected': len(rows), 'moved': 0, 'held': 0, 'lookup_failed': 0, 'verify_failed': 0, 'lost_claim': 0, 'stopped': None, 'dry_run': not apply}
     if not apply:
         log(f'nofetch dry-run: {len(rows)} 件が対象(問い合わせ・書き込みなし)')
         return stats
@@ -251,6 +251,7 @@ def run(client, *, limit, apply, log=print, wikidata=None, now=_utcnow, heartbea
             # claim は処理の直前に 1 行ずつ行う(グループ一括 claim だと、中断時に未処理行の updated_at だけが進んでしまう)
             mine = claim(client, [r], now())
             if not mine:
+                stats['lost_claim'] += 1   # 他の処理が先に触った行。selected と各カウンタの差分でなく名前で残す(他段の流儀)
                 continue
             r = mine[0]
             host = host_of(r['url'])

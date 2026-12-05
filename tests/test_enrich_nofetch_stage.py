@@ -320,6 +320,20 @@ class Run(unittest.TestCase):
             self.assertEqual(d.updated(k), OLD)   # claim 印(updated_at)も付いていない
             self.assertEqual(d.state(k), 'blocked')
 
+    def test_claim_lost_is_counted_in_stats(self):
+        # claim に負けた行は問い合わせず、統計の lost_claim に残る(selected との差分で推測させない)
+        d = FakeD1(); calls = []
+        d.add('https://lost1.jp/', reject_reason='robots')
+        d.add('https://lost2.jp/', reject_reason='robots')
+        orig_claim = nf.claim
+        nf.claim = lambda client, rows, now: []   # 全行 claim に負けた状態
+        try:
+            s = go(d, {}, calls=calls)
+        finally:
+            nf.claim = orig_claim
+        self.assertEqual((s['selected'], s['lost_claim'], s['moved'], s['held']), (2, 2, 0, 0))
+        self.assertEqual(calls, [])   # claim に負けた行は Wikidata へ問い合わせない
+
     def test_dry_run_no_lookup_no_writes(self):
         d = FakeD1()
         k = d.add('https://dry.jp/', reject_reason='robots')
