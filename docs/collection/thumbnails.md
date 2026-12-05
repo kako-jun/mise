@@ -8,7 +8,7 @@
 
 | 実装済み（#130 第1段） | 未実装（後続） |
 |---|---|
-| 量産ジョブ `scripts/thumbnail/`（台帳・キュー・1 日の上限・除外・`sql`・`upload`・`delete`）、検査付きフィルタリングプロキシ（`netfilter.py`）とサンドボックス（bwrap）での撮影、配信ルート `/thumb/<k>.webp`、API の `thumb_url` / `thumb_lqip`、migration 0028、デプロイ前の適用確認（`scripts/check-migrations-applied.mjs`）、[夜間ジョブでの新規掲載分の取得・配信](../operations/nightly.md#新規掲載の画像取得) | 全件の撮影、更新検知・閲覧トリガの再撮影、既掲載サイトの成人向け属性による自動除外、取り下げ申請（#29）の画面・API からの `delete` 呼び出し、カード側の見た目（#52・#160）、ファビコンの孤児掃除（#163） |
+| 量産ジョブ `scripts/thumbnail/`（台帳・キュー・1 日の上限・除外・`sql`・`upload`・`delete`）、再撮影キュー（期限・更新検知・閲覧トリガ。下の「キュー（再撮影）」）、検査付きフィルタリングプロキシ（`netfilter.py`）とサンドボックス（bwrap）での撮影、配信ルート `/thumb/<k>.webp`、API の `thumb_url` / `thumb_lqip`、migration 0028、デプロイ前の適用確認（`scripts/check-migrations-applied.mjs`）、[夜間ジョブでの新規掲載分の取得・配信](../operations/nightly.md#新規掲載の画像取得) | 全件の撮影、既掲載サイトの成人向け属性による自動除外、取り下げ申請（#29）の画面・API からの `delete` 呼び出し、カード側の見た目（#52・#160）、ファビコンの孤児掃除（#163） |
 
 ## 設計（決定）
 
@@ -27,7 +27,7 @@
 実装は `scripts/thumbnail/thumbnail.py`（台帳・キュー・robots・保存・SQL）・`netfilter.py`（検査付きフィルタリングプロキシ）・`capture.mjs`（ブラウザの中で守ること。1 サイトにつき 1 プロセス）・`selftest.py`（実 Chromium での自己検査）、テストは `tests/test_thumbnail.py`・`tests/test_netfilter.py`・`tests/thumb-migration.test.mjs`。画像の縮小に Pillow を使う（リポの依存には足さず、**必ず `uv run --with pillow python3` で起動する**）。撮影には playwright（リポには入れない。環境変数 `PLAYWRIGHT_DIR` で `node_modules/playwright` を指す）、chrome-headless-shell（`~/.cache/ms-playwright` の最新、`CHROMIUM_PATH` で上書き）、`bwrap`、（任意）`systemd-run --user` が要る。
 
 ```sh
-uv run --with pillow python3 scripts/thumbnail/thumbnail.py import --sites sites.json              # [{id,url}] の JSON を台帳へ(状態は保つ)
+uv run --with pillow python3 scripts/thumbnail/thumbnail.py import --sites sites.json              # [{id,url}] の JSON を台帳へ(状態は保つ。任意で source_updated_at・view_count も取り込む)
 uv run --with pillow python3 scripts/thumbnail/thumbnail.py import --exclude id1,id2               # 手動の除外(id のカンマ区切り、または id の JSON ファイル。--unexclude で解除。台帳に無い id は警告)
 uv run --with pillow python3 scripts/thumbnail/thumbnail.py run --limit 50                         # 計画だけ(ネットワークなし。台帳もディレクトリも作らない)
 uv run --with pillow python3 scripts/thumbnail/thumbnail.py run --limit 50 --apply                 # 撮る(実サイトにアクセスする。保存先は var/thumbnails/)
@@ -41,15 +41,18 @@ PLAYWRIGHT_DIR=... uv run --with pillow python3 scripts/thumbnail/selftest.py   
 
 - オプション: `--limit N`（1 回の上限）、`--per-day N`（1 日［UTC］の試行数の上限、既定 **3,000**。成功・失敗とも数え、台帳の `day_counts` に持つ）、`--concurrency N`（同時に撮る数、既定 **2**。同じサイトは常に直列）、`--db`・`--store-dir`（試行用に場所を替える）、`--no-bwrap`（**サンドボックスなし**。信頼できる環境・テスト用。既定は使う）、`--no-limits`（メモリ・CPU の上限なし。上限を掛けられない環境でだけ明示）。
 - **既定は dry-run**。`--apply` を付けたときだけ実サイトにアクセスする。R2 へ書くのは `--store r2`（または `upload`）を明示したときだけで、**本番バケットへは `--r2-remote` を明示したときだけ**（`--r2-remote` が無ければ常に `--local`）。この段の作業では `--r2-remote` を実行していない。
-- 台帳（`var/thumbnails.sqlite`、`.gitignore`、再生成可能）は 1 サイト 1 行: `site_id`・`url`・`state`（`pending`/`ok`/`failed`）・`last_error`（失敗コード。`robots_unavailable` には HTTP ステータスと上流プロキシの有無が付く）・`http_status`・`final_url`・`thumb_hash`（画像の内容ハッシュ。変更検知用）・`lqip`・`bytes`・`obscured`/`obscured_ratio`・`exclude`/`exclude_reason`・`consecutive_failures`・`captured_at`・`changed_at`・`last_checked_at`・`next_check_at`。保存先ごとの「置いた印」は `thumb_stored`（キー × `local`/`r2-local`/`r2-remote` → 置いた内容。キーごとに最後の内容 1 つ）。
+- 台帳（`var/thumbnails.sqlite`、`.gitignore`、再生成可能）は 1 サイト 1 行: `site_id`・`url`・`state`（`pending`/`ok`/`failed`）・`last_error`（失敗コード。`robots_unavailable` には HTTP ステータスと上流プロキシの有無が付く）・`http_status`・`final_url`・`thumb_hash`（画像の内容ハッシュ。変更検知用）・`lqip`・`bytes`・`obscured`/`obscured_ratio`・`exclude`/`exclude_reason`・`consecutive_failures`・`captured_at`・`changed_at`・`last_checked_at`・`next_check_at`・`source_updated_at`（元サイトの更新日時。再撮影の優先判定用）・`view_count`（閲覧数の累計）/`view_baseline`（前回の閲覧トリガ成立時点の閲覧数）/`view_triggered_at`（前回の閲覧トリガ試行時刻）。保存先ごとの「置いた印」は `thumb_stored`（キー × `local`/`r2-local`/`r2-remote` → 置いた内容。キーごとに最後の内容 1 つ）。
 - **`sql` の出力**: `UPDATE sites SET thumb_path='<k>.webp', thumb_lqip='...', thumb_captured_at='<撮影時刻>' WHERE id=... AND thumb_captured_at IS NOT '<撮影時刻>';`。**`thumb_path` は撮り直しでも変わらないので、冪等判定は `thumb_captured_at` の変化**（同じ撮影時刻なら書かない。撮り直すと `?v` が変わり、ブラウザが新しい画像を取る）。取れていないサイトには触れない。**既定は `--store r2-remote` の印があり、その内容が現在の内容と一致する画像だけ**（R2 が古い内容のまま D1 だけ新しくならない）。`--since` は撮影時刻基準。
 
 ## キュー（再撮影）
 
-- 対象は台帳で `exclude=0` かつ `next_check_at` が来た（または未撮影の）サイト。**未撮影を先、次に期限の古い順**。`--limit` と、その日の残り枠（`--per-day` − 今日の試行数）の小さい方だけ撮る。
-- 次回: 成功は撮影の **30 日後（月次）**。失敗は恒久的なもの（robots 不許可・内部 IP・別サイトへのリダイレクト・`noindex` 等・HTTP 4xx・白紙・壊れた画像・受信量の上限超過・上流プロキシ環境で IP を固定できない平文 HTTP［`upstream_dns_unpinned`］）が 30 日後、一時的なもの（タイムアウト・5xx・429・robots 取得不能・ブラウザの異常）は **3 日後**で、連続 3 回失敗したら 30 日後にする。
+- 対象は台帳で `exclude=0` のサイト。優先順位は **未撮影 → 更新検知 → 閲覧トリガ → 期限の古い順**（`thumbnail.py` の `reshoot_reason`。未撮影・期限は期限の古い順、更新検知は画像の古い順、閲覧トリガは閲覧増分の多い順）。1 サイト 1 行なので理由が複数立っても重複せず、最も優先の理由を 1 つだけ付ける（重複排除）。`--limit` と、その日の残り枠（`--per-day` − 今日の試行数）の小さい方だけ撮る（全体の 1 日上限は従来どおり `day_counts` / `--per-day`）。dry-run の一覧と `status` の `reshoot_update` / `reshoot_view` で優先分の内訳が見える。
+- 次回（期限）: 成功は撮影の **30 日後（月次）**。失敗は恒久的なもの（robots 不許可・内部 IP・別サイトへのリダイレクト・`noindex` 等・HTTP 4xx・白紙・壊れた画像・受信量の上限超過・上流プロキシ環境で IP を固定できない平文 HTTP［`upstream_dns_unpinned`］）が 30 日後、一時的なもの（タイムアウト・5xx・429・robots 取得不能・ブラウザの異常）は **3 日後**で、連続 3 回失敗したら 30 日後にする。失敗の再試行待ち（`next_check_at` が未来で最後の試行が失敗）の間は、下の優先トリガでも前倒ししない。
+- **更新検知**: 台帳の `source_updated_at` が現在の画像の `captured_at` より新しければ、期限前でも優先して撮り直す。`source_updated_at` は `import` で取り込む（入力は `data/source-updated.json` と同じ形 = D1 の `sites.source_updated_at` 由来。日付だけでもよい。値が無い入力では既知の値を消さない）。ETag は台帳に取り込まない（更新日で代表する）。撮り直しが成功すれば `captured_at` が進むので、同じ更新では再び成立しない。
+- **閲覧トリガ**: 次の全部を満たしたら期限前でも優先して撮り直す（定数は `thumbnail.py` の `VIEW_TRIGGER_*`）。(1) 前回の閲覧トリガ成立（成功）時点からの閲覧増分が **20 回**以上（`view_count` − `view_baseline`）、(2) 現在の画像が撮影から **14 日超**、(3) 前回の閲覧トリガ試行から **7 日**のサイト冷却を過ぎている。成功したら `view_baseline` をその時点の `view_count` へ前進させるので、同じ閲覧数では繰り返し成立しない（失敗では消費しない）。
+  - **閲覧数の取り込み方**: リポ内に閲覧計測は無いので、閲覧数は**手元で集計した累計**を `import` の入力 JSON の `view_count` で渡す（`[{id, url, view_count}]`。台帳では大きい方を採り、古い集計で数が戻らない）。**閲覧数の自動収集基盤は範囲外**（公開サーバー側に計測を足すことはしない）。
 - **失敗しても前回の画像は消さない**（`thumb_hash` は残り、`sql` にも出る。一時的な不具合で絵が消えないことを優先。消すのは取り下げ・除外）。撮り直して画像が同じなら保存先に書かず `changed_at` も更新しない（`captured_at` は更新する）。
-- 更新検知（`source_updated_at`・ETag）による優先再撮影、閲覧トリガ（#130 本文の 4 項）は**後続**。今回は期限だけ。キューの消化は手元ジョブのみで、公開サーバーから外部へ撮影要求は送らない。
+- キューの消化は手元ジョブのみで、公開サーバーから外部へ撮影要求は送らない。
 
 ## 作法（量産ジョブ）
 
