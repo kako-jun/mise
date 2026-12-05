@@ -1,6 +1,9 @@
 """Stage "council" (scripts/enrich/council_stage.py): project finished deliberations into the
 public council_posts table (#53). D1 is an in-memory SQLite built from the repo's REAL migrations.
-No network, no production D1, no files."""
+No network, no production D1, no files.
+Also covers the runner side of #53: preflight's migration 0046 check (only runs including the
+council stage stop when council_posts is missing) and the absence of a --council-limit option
+(the stage projects the full set, deletions included, so it takes no per-run cap)."""
 import sys
 import unittest
 from pathlib import Path
@@ -8,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'tests'))
+import enrich_online as eo
 from enrich import council_stage as cs
 from test_enrich_publish_stage import FakeD1, add_candidate
 
@@ -107,6 +111,54 @@ class Council(unittest.TestCase):
         res = self.run_stage()
         self.assertEqual(res['removed'], 1)
         self.assertIsNone(self.post())
+
+
+class Preflight(unittest.TestCase):
+    def setUp(self):
+        self.d1 = FakeD1()
+        self.out = []
+
+    def preflight(self, apply, council_active=True):
+        return eo.preflight(self.d1, apply, lambda c: 'bm-1', self.out.append,
+                            judge_active=False, llm_active=False, council_active=council_active)
+
+    def test_missing_council_posts_stops_apply_run_with_council(self):
+        self.d1.db.execute('DROP TABLE council_posts')
+        with self.assertRaises(eo.Stop) as cm:
+            self.preflight(apply=True)
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn('council_posts', cm.exception.message)
+        self.assertIn('migration 0046', cm.exception.message)
+
+    def test_missing_council_posts_warns_only_on_dry_run(self):
+        self.d1.db.execute('DROP TABLE council_posts')
+        self.preflight(apply=False)
+        self.assertTrue(any('WARNING' in m and 'council_posts' in m for m in self.out), self.out)
+
+    def test_missing_council_posts_does_not_stop_run_without_council(self):
+        self.d1.db.execute('DROP TABLE council_posts')
+        counts = self.preflight(apply=True, council_active=False)   # council 段を含まない実行は止まらない
+        self.assertIsNotNone(counts)
+
+    def test_table_present_passes_with_council(self):
+        counts = self.preflight(apply=True)
+        self.assertIsNotNone(counts)
+        self.assertFalse(any('council_posts' in m for m in self.out), self.out)
+
+    def test_pipeline_stops_before_council_stage_when_table_missing(self):
+        self.d1.db.execute('DROP TABLE council_posts')
+        code, *_ = eo.run_pipeline(self.d1, stages=('council',), apply=True, out=self.out.append, bookmark_fn=lambda c: 'bm-1')
+        self.assertEqual(code, 1)
+        self.assertTrue(any('migration 0046' in m for m in self.out), self.out)
+
+
+class CouncilLimitOption(unittest.TestCase):
+    def test_council_limit_is_not_accepted(self):
+        with self.assertRaises(SystemExit):   # 未知の引数として引数エラーになる(無言で無視されない)
+            eo.main(['--council-limit', '5'], client=FakeD1())
+
+    def test_council_has_no_default_limit(self):
+        self.assertNotIn('council', eo.DEFAULT_LIMITS)
 
 
 if __name__ == '__main__':
