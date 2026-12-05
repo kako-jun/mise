@@ -15,9 +15,13 @@
   const validStates = ['all','discovered','queued','fetched','candidate','reviewing','approved','rejected','failed','blocked','published'];
   const validSources = ['all','discovered','request'], validMissing = ['all','favicon','thumbnail','media'], validLimits = [25,50,100];
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const cell = (ok, yes, no='…') => `<td class="${ok ? 'done' : 'wait'}">${ok ? yes : no}</td>`;
+  // スマホ幅では表を積み上げて見せる(progress.css の media query)。列見出しは thead から取る
+  // (上の多言語化で現在の言語になっている)。各セルに data-label で付けておき、CSS が表示する。
+  const colLabels = [...document.querySelectorAll('thead th')].map(th => th.textContent.trim());
+  const L = i => colLabels[i] || '';
+  const cell = (ok, yes, no='…', label) => `<td${label ? ` data-label="${esc(label)}"` : ''} class="${ok ? 'done' : 'wait'}">${ok ? yes : no}</td>`;
   const states = {discovered:0,queued:1,fetched:2,candidate:3,reviewing:4,approved:5,rejected:5,failed:2,blocked:2,published:8};
-  const done = (ok, dash=false) => cell(ok, '✓', dash ? '—' : '…');
+  const done = (ok, dash=false, label) => cell(ok, '✓', dash ? '—' : '…', label);
   let total = 0, page = 1, pageSize = 50, loadSeq = 0;
   let filters = { q:'', source:'all', state:'all', missing:'all' };
   // 審議(#53): 行を開いたときにだけ GET /api/council(公開投影)を読む。結果は URL ごとに覚える。
@@ -81,20 +85,20 @@
         const kinds = lang === 'ja' ? {add:'追加',remove:'取り下げ',correct:'訂正'} : {add:'Add',remove:'Remove',correct:'Correct'};
         const statuses = lang === 'ja' ? {pending:'審査待ち',approved:'承認',rejected:'却下'} : {pending:'Pending',approved:'Approved',rejected:'Rejected'};
         const mediaStates = lang === 'ja' ? {pending:'待機',failed:'再試行待ち',none:'なし',ok:'完了',excluded:'除外'} : {pending:'Queued',failed:'Retrying',none:'None',ok:'Ready',excluded:'Excluded'};
-        const mediaCell = (state, present) => {
-          if (!state && !live) return `<td class="">—</td>`;
+        const mediaCell = (state, present, label) => {
+          if (!state && !live) return `<td data-label="${esc(label)}" class="">—</td>`;
           const value = state || (present ? 'ok' : 'pending');
-          return `<td class="${value === 'ok' || value === 'none' || value === 'excluded' ? 'done' : 'wait'}">${esc(mediaStates[value] || '—')}</td>`;
+          return `<td data-label="${esc(label)}" class="${value === 'ok' || value === 'none' || value === 'excluded' ? 'done' : 'wait'}">${esc(mediaStates[value] || '—')}</td>`;
         };
         const request = x.request_type ? `${kinds[x.request_type]}: ${statuses[x.request_status]}` : '—';
         return `<tr class="site-row" data-url="${esc(x.url)}"><td class="url"><button type="button" class="detail-toggle" aria-expanded="false" aria-controls="progress-detail-${i}" aria-label="${lang === 'ja' ? `${esc(x.url)} の審議の詳細` : `Deliberation details for ${esc(x.url)}`}">▸</button><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a></td>`+
-          `<td>${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</td>`+
-          `${done(rank >= 2)}${done(rank >= 5)}`+
-          `<td class="desc ${x.description_ja || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_ja || (rank >= 5 ? '✓' : '…'))}</td><td class="desc ${x.description_en || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_en || (rank >= 5 ? '✓' : '…'))}</td>`+
-          `${cell(x.tags_count > 0 || rank >= 5, x.tags_count ? `${x.tags_count}${lang === 'ja' ? '件' : ''}` : rank >= 5 ? '✓' : '…')}`+
-          `${cell(x.categories_count > 0 || rank >= 5, x.categories_count ? `${x.categories_count}${lang === 'ja' ? '件' : ''}` : rank >= 5 ? '✓' : '…')}`+
-          `<td class="${x.request_status === 'pending' ? 'wait' : x.request_status ? 'done' : ''}">${esc(request)}</td>`+
-          `${mediaCell(x.favicon_state, !!x.favicon)}${mediaCell(x.thumbnail_state, !!x.thumbnail)}${cell(live, lang === 'ja' ? '掲載済み' : 'Live')}</tr>`;
+          `<td data-label="${esc(L(1))}">${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</td>`+
+          `${done(rank >= 2, false, L(2))}${done(rank >= 5, false, L(3))}`+
+          `<td data-label="${esc(L(4))}" class="desc ${x.description_ja || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_ja || (rank >= 5 ? '✓' : '…'))}</td><td data-label="${esc(L(5))}" class="desc ${x.description_en || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_en || (rank >= 5 ? '✓' : '…'))}</td>`+
+          `${cell(x.tags_count > 0 || rank >= 5, x.tags_count ? `${x.tags_count}${lang === 'ja' ? '件' : ''}` : rank >= 5 ? '✓' : '…', '…', L(6))}`+
+          `${cell(x.categories_count > 0 || rank >= 5, x.categories_count ? `${x.categories_count}${lang === 'ja' ? '件' : ''}` : rank >= 5 ? '✓' : '…', '…', L(7))}`+
+          `<td data-label="${esc(L(8))}" class="${x.request_status === 'pending' ? 'wait' : x.request_status ? 'done' : ''}">${esc(request)}</td>`+
+          `${mediaCell(x.favicon_state, !!x.favicon, L(9))}${mediaCell(x.thumbnail_state, !!x.thumbnail, L(10))}${cell(live, lang === 'ja' ? '掲載済み' : 'Live', '…', L(11))}</tr>`;
       }).join('') || `<tr><td colspan="12">${lang === 'ja' ? '該当するURLはありません。' : 'No matching URLs.'}</td></tr>`;
       const start = total ? (page - 1) * pageSize + 1 : 0, end = Math.min(page * pageSize, total);
       document.querySelector('#summary').textContent = lang === 'ja' ? `${start.toLocaleString()}〜${end.toLocaleString()} 件 / ${total.toLocaleString()} 件` : `Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${total.toLocaleString()}`;

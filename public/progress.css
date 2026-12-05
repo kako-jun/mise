@@ -2,12 +2,9 @@
 :root{color-scheme:light}
 html[data-theme="dark"]{color-scheme:dark}
 main{max-width:1500px;margin:0 auto;padding:8px 16px 24px}
-.progress-head{display:flex;align-items:center;justify-content:space-between;min-height:48px;margin-bottom:8px}
-.progress-head .preferences[hidden]{display:none}
-.progress-head .preferences{position:static;flex-direction:row;margin:0}
-.progress-logo,.progress-logo:visited{color:#c90018;font:1000 34px/1 "Mise Logo",Impact,"Arial Narrow",sans-serif;letter-spacing:3px;text-decoration:none;text-shadow:1px 1px #73000b;padding:4px 0}
-@supports (text-box: trim-both cap alphabetic){.progress-logo,.progress-logo:visited{padding:.2em 0;text-box:trim-both cap alphabetic}}
-html[data-theme="dark"] .progress-logo,html[data-theme="dark"] .progress-logo:visited{color:#ff9a55;text-shadow:none}
+/* ロゴはトップページの .logo そのまま(style.css の .logo / .logo-row が中央に置く)。
+   テーマ・言語ボタンも style.css の .preferences(右上)の作りに従う。 */
+.preferences[hidden]{display:none}
 h1{margin:.6rem 0 .25rem;font-size:clamp(1.4rem,3.5vw,2rem)}
 main>header{text-align:left}
 header p{margin:.4rem 0}
@@ -21,7 +18,6 @@ td.desc{min-width:200px;max-width:300px}
 .done{color:#177245}
 .wait{color:#9a6a00}
 .pager{display:flex;justify-content:center;align-items:center;gap:1rem;padding:1rem}
-.note{margin-top:1.5rem;color:#555;font-size:.9rem}
 
 /* 絞り込みとページ移動の部品は、トップページのフォーム部品(style.css の button / input / .request-form の欄)とそろえる。囲みのパネルは持たない。 */
 .filters{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:22px 0 12px}
@@ -65,7 +61,7 @@ html[data-theme="dark"] th{background:#0d2430}
 html[data-theme="dark"] tbody tr:hover{background:#0a1e29}
 html[data-theme="dark"] .done{color:#91d5a8}
 html[data-theme="dark"] .wait{color:#e6ad60}
-html[data-theme="dark"] .note,html[data-theme="dark"] .summary,html[data-theme="dark"] .council-host,html[data-theme="dark"] .council-view,html[data-theme="dark"] .council-none{color:#c6cecb}
+html[data-theme="dark"] .summary,html[data-theme="dark"] .council-host,html[data-theme="dark"] .council-view,html[data-theme="dark"] .council-none{color:#c6cecb}
 html[data-theme="dark"] .filters input,html[data-theme="dark"] .filters select,html[data-theme="dark"] .pager input,html[data-theme="dark"] .pager select{background:#0d2430;border-color:#3d6674;color:#effaff}
 html[data-theme="dark"] .filters .quiet{background:transparent;border-color:transparent;color:inherit}
 html[data-theme="dark"] .filters .quiet:hover{background:rgba(130,221,234,.18)}
@@ -79,4 +75,17 @@ html[data-theme="dark"] .vote-hold{color:#e6ad60;border-color:#e6ad60}
 html[data-theme="dark"] .vote-reject{color:#ff9aa8;border-color:#ff9aa8}
 html[data-theme="dark"] .council-adult{color:#e6ad60}
 
-@media(max-width:700px){main{padding:8px 8px 16px}.filters{align-items:stretch}.filters label{flex:1 1 145px}.filters #query{width:100%;min-width:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}.council-cats{grid-template-columns:1fr}}
+@media(max-width:700px){main{padding:8px 8px 16px}.filters{align-items:stretch}.filters label{flex:1 1 145px}.filters #query{width:100%;min-width:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}.council-cats{grid-template-columns:1fr}
+/* スマホでは横スクロール前提にしない(#53): 表は1行=1カードに積み上げ、列見出しは各セルの data-label で出す。審議の詳細も電話幅に収める */
+.table-wrap{overflow:visible;border:0;border-radius:0}
+table,tbody{display:block;min-width:0;width:auto}
+thead{display:none}
+tbody tr{display:block}
+.site-row{border:1px solid #b9c0c2;border-radius:8px;margin-bottom:10px;padding:8px 12px}
+.site-row td{display:block;border-bottom:0;padding:3px 0}
+.site-row td[data-label]::before{content:attr(data-label);display:block;font-size:.78rem;color:#555;margin-bottom:1px}
+td.url,td.desc{min-width:0;max-width:none}
+.detail-row{margin-bottom:10px}
+.detail-row td{display:block;border:1px solid #d8dcdc;border-radius:8px;padding:10px 12px}}
+html[data-theme="dark"] .site-row{border-color:#3d6674}
+@media(max-width:700px){html[data-theme="dark"] .site-row td[data-label]::before{color:#c6cecb}html[data-theme="dark"] .detail-row td{border-color:#2a4550}}
