@@ -35,6 +35,8 @@ const untilShown = (p, sel, want) => p.waitForFunction(([s, w]) => (getComputedS
 const len = (p) => p.evaluate(() => history.length);
 // 先頭のカテゴリは「新着」で、そのリンク (.recent-feed) は縦フィード (view=feed) への実遷移。
 // フィード画面では main ごと非表示になり #query が不可視のまま fill がタイムアウトする (#261) ため、通常カテゴリのリンクを選ぶ。
+// 注意: この除外は .recent-feed への依存のみ。特殊なリンク（実遷移するもの等）を #categories の先頭に足す場合は、このセレクタの除外条件も見直すこと。
+// 前提: このスクリプトは seed 済みローカル D1 でカテゴリ遷移を検証する目的であり、通常カテゴリの存在は保証される。
 const CAT_LINK = '#categories a:not(.recent-feed)';
 async function toCategoryAndSearch(page) {
   await page.goto(BASE + '/'); await page.waitForSelector(CAT_LINK); topSearch = search(page);
