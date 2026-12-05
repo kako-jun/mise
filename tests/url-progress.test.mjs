@@ -274,7 +274,7 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenHtml, /class="author-links"/);
   assert.match(screenHtml, /class="footer-meta"/);
   assert.match(screenHtml, /progress\.css\?v=3/);
-  assert.match(screenHtml, /progress\.js\?v=4/);
+  assert.match(screenHtml, /progress\.js\?v=5/);
   assert.doesNotMatch(screenHtml, /globe-background/);
   assert.doesNotMatch(screenCss, /#101619/);
   assert.match(screenCss, /html\[data-theme="dark"\]/);
@@ -284,11 +284,20 @@ test('progress screen follows the top page design and opens the council delibera
   // インラインスクリプトは CSP のハッシュでだけ許可される
   const screen = await api(db, '/progress/');
   assert.match(screen.headers.get('content-security-policy'), /script-src 'self' 'sha256-/);
-  // 審議は公開 API(GET /api/council)だけから読み、ホストで引いて URL の完全一致で選ぶ
-  assert.match(screenJs, /fetch\(`\/api\/council\?q=\$\{encodeURIComponent\(host\)\}&limit=100`\)/);
+  // 審議は公開 API(GET /api/council)だけから読み、ホストで引いて URL の完全一致で選ぶ。
+  // 同じホストの審議が100件を超えても取りこぼさないよう、見つかるか全件を引き終えるまで
+  // offset でページングし、上限(COUNCIL_MAX_PAGES)に達したら諦める
+  assert.match(screenJs, /fetch\(`\/api\/council\?q=\$\{encodeURIComponent\(host\)\}&limit=\$\{COUNCIL_PAGE_SIZE\}&offset=\$\{offset\}`\)/);
   assert.match(screenJs, /data\.results\.find\(p => p\.url === url\)/);
+  assert.match(screenJs, /offset \+ data\.results\.length >= data\.total/);
+  assert.match(screenJs, /COUNCIL_MAX_PAGES/);
   assert.match(screenJs, /detail-toggle/);
   assert.match(screenJs, /aria-expanded/);
+  // 詳細ボタンは行ごとにサイトを識別できるラベルを持ち、aria-controls で詳細行と結ばれる
+  assert.match(screenJs, /aria-controls="progress-detail-\$\{i\}"/);
+  assert.match(screenJs, /esc\(x\.url\)\} の審議の詳細/);
+  assert.match(screenJs, /Deliberation details for \$\{esc\(x\.url\)\}/);
+  assert.match(screenJs, /detail\.id = controls/);
   assert.match(screenJs, /shiro/); assert.match(screenJs, /kuro/); assert.match(screenJs, /yomogi/);
   assert.match(screenCss, /\.council-cats/);
 });
