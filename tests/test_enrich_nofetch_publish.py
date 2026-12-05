@@ -58,6 +58,31 @@ class PublishNoFetch(unittest.TestCase):
         self.assertEqual({k: (v['state'], v['eligible'], v['excluded']) for k, v in js.items()},
                          {'favicon': ('pending', 1, 0), 'thumbnail': ('pending', 1, 0)})
 
+    def test_verify_checks_no_fetch_media_job_exclusion(self):
+        add_candidate(self.d1, material_source='wikidata:Q866')
+        row = dict(self.d1.query("SELECT p.identity_key,c.* FROM url_progress p JOIN url_candidates c USING(identity_key) "
+                                 "WHERE p.identity_key='alpha.example.jp/'")[0])
+        p = ps.plan(row)
+        res = self.run_stage()
+        self.assertEqual(res['published'], 1, self.logs)
+        self.assertEqual(ps.verify(self.d1, p), [])
+        self.d1.db.execute("UPDATE site_media_jobs SET state='pending', eligible=1, excluded=0 WHERE site_id=? AND kind='favicon'", (p['id'],))
+        problems = ps.verify(self.d1, p)
+        self.assertTrue(any('no_fetch media jobs not excluded' in x for x in problems), problems)
+
+    def test_already_listed_no_fetch_row_leaves_existing_jobs_alone(self):
+        # 境界: 既掲載として寄せる経路(media_and_state)では除外処理は走らない。既存サイトのジョブが
+        # 通常行由来なら対象外で、掲載済みサイト行を変更しない原則どおりジョブも触らない(docs/operations/enrich.md)
+        add_candidate(self.d1, material_source='wikidata:Q866')
+        self.d1.db.execute("INSERT INTO sites(id,url,name,description_ja,description_en) VALUES('manual-1','http://www.Alpha.example.jp','Hand name','手書き','Hand')")
+        self.d1.db.execute("INSERT INTO site_categories VALUES('manual-1','arts')")
+        self.d1.db.execute("UPDATE url_progress SET state='approved' WHERE identity_key='alpha.example.jp/'")   # sites INSERT のトリガが published に寄せるので戻す(既存テストと同じ)
+        res = self.run_stage()
+        self.assertEqual((res['already_listed'], res['published']), (1, 0), self.logs)
+        js = jobs(self.d1, 'manual-1')
+        self.assertEqual({k: (v['state'], v['eligible'], v['excluded']) for k, v in js.items()},
+                         {'favicon': ('pending', 1, 0), 'thumbnail': ('pending', 1, 0)})
+
     def test_no_fetch_adult_row_excludes_both_jobs_too(self):
         add_candidate(self.d1, adult='yes', material_source='wikidata:Q866')
         res = self.run_stage()

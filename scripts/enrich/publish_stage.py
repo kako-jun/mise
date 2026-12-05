@@ -400,6 +400,8 @@ def verify(client, p):
     r = client.query("SELECT s.id,s.progress_key,"
                      "(SELECT COUNT(*) FROM site_categories WHERE site_id=s.id) nc,(SELECT COUNT(*) FROM site_tags WHERE site_id=s.id) nt,"
                      "(SELECT COUNT(*) FROM site_media_jobs WHERE site_id=s.id AND identity_key=s.progress_key AND kind IN ('favicon','thumbnail')) nj,"
+                     "(SELECT COUNT(*) FROM site_media_jobs WHERE site_id=s.id AND kind IN ('favicon','thumbnail') "
+                     "AND state='excluded' AND eligible=0 AND excluded=1) nex,"
                      "(SELECT state FROM site_media_jobs WHERE site_id=s.id AND kind='thumbnail') thumb_state,"
                      "(SELECT eligible FROM site_media_jobs WHERE site_id=s.id AND kind='thumbnail') thumb_eligible,"
                      "s.adult_content ad FROM sites s WHERE s.id=?", [p["id"]])
@@ -412,6 +414,9 @@ def verify(client, p):
         problems.append(f"tags {r['nt']}!={len(p['tags'])}")
     if r["nj"] != 2:
         problems.append(f"media jobs {r['nj']}!=2")
+    if p.get("no_fetch") and r["nex"] != 2:
+        # #305: この段が新規掲載した no_fetch 行だけが対象(既掲載として寄せた行は media_and_state の経路で、除外処理は走らない)
+        problems.append(f"no_fetch media jobs not excluded {r['nex']}!=2")
     if r["ad"] == 1 and (r["thumb_state"] != "excluded" or r["thumb_eligible"] != 0):
         problems.append("adult thumbnail not excluded")
     st = client.query("SELECT state FROM url_progress WHERE identity_key=?", [p["identity_key"]])

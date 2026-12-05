@@ -118,7 +118,7 @@ DELETE FROM deliberations WHERE identity_key=? AND status='meeting';
 3. `site_categories`（最大 3、旧 id の変換と祖先の除去済み、D1 の `categories` に存在する id のみ）。2・3 は `changes()` を使わず、「その sites 行があり、そのサイトの行がまだ無い」で守る（カテゴリ 0 件の sites 行はこのトランザクション内にしか存在しえない）。バッチの最後に、sites があるのにカテゴリが 0 件なら NOT NULL 違反を起こす文を置き、全体をロールバックする
 4. `site_media_jobs`（favicon・thumbnail、`pending`、`identity_key=progress_key`。成人サイトは thumbnail が `excluded`/`eligible=0`。migration 0033/0035 のトリガが作るので、同じ規則の `INSERT OR IGNORE` を保険として添える）
 5. `url_progress.state='published'`
-6. 取得しない経路（#305。`material_source` のある行）は、同じバッチで favicon・thumbnail の両ジョブを `excluded`/`eligible=0` にする（拒否されたオリジンへ取得に行かない。画像なしで掲載する）
+6. 取得しない経路（#305。`material_source` のある行）は、同じバッチで favicon・thumbnail の両ジョブを `excluded`/`eligible=0` にする（拒否されたオリジンへ取得に行かない。画像なしで掲載する）。読み戻し検証（`verify()`）も、この段が新規掲載した行については両ジョブの `excluded` 状態まで確認する。**境界**: 既に掲載済みのサイトとして寄せた行（`already_listed`）では除外処理は走らない。掲載済みのサイト行は変更しない原則どおりで、そのサイトのメディアジョブが通常行由来（通常の取得経路で掲載されたサイト）なら対象外。除外の対象は、この段が新規に掲載した `material_source` のある行だけ
 
 件数表（`category_counts`・`scope_counts`）、`search_text`・FTS、`registered_at` は既存トリガが同じトランザクションで更新する。`bulk_import` は既定の 0。
 
