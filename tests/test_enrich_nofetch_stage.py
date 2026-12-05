@@ -478,9 +478,48 @@ class WikidataClient(unittest.TestCase):
 
     def test_query_is_ordered_and_paged(self):
         q = nf.build_query('example.jp')
-        self.assertIn('ORDER BY ?item ?url', q)
+        # 全順序は選択変数全体にかける((?item, ?url) だけでは OPTIONAL の有無で同点行が残る)
+        self.assertIn('ORDER BY ?item ?url ?label_ja ?label_en ?desc_ja ?desc_en', q)
         self.assertIn('LIMIT 50 OFFSET 0', q)
         self.assertIn('LIMIT 50 OFFSET 100', nf.build_query('example.jp', 50, 100))
+
+    def test_paging_tie_rows_crossing_boundary_are_not_lost(self):
+        # 同一 (?item, ?url) でラベル/説明の有無だけが違う同点行がページ境界(50 行目)を跨ぐケース。
+        # 偽 WDQS はクエリの ORDER BY の変数で並べ、同点行の並びはページごとに逆転させうるものとする
+        # (全順序でない ORDER BY では WDQS の返す同点行の順序は保証されない、という前提の再現)。
+        # ORDER BY が選択変数全体なら同点は完全な重複行だけになり、どの行も欠落しない。
+        tie = [binding('Q999', 'https://example.jp/', label_ja='本物'),
+               binding('Q999', 'https://example.jp/', label_en='Real'),
+               binding('Q999', 'https://example.jp/', desc_ja='説明です'),
+               binding('Q999', 'https://example.jp/', desc_en='Description')]
+        master = [binding(f'Q{i + 1}', f'https://other{i}.example.jp/', label_en=f'Other {i}') for i in range(48)]
+        master += tie   # 49〜52 行目: 境界を跨ぐ
+        master += [binding(f'Q{2000 + i}', f'https://more{i}.example.jp/') for i in range(3)]
+
+        def get(url):
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)['query'][0]
+            limit = int(re.search(r'LIMIT (\d+)', q).group(1))
+            offset = int(re.search(r'OFFSET (\d+)', q).group(1))
+            order_vars = re.findall(r'\?(\w+)', re.search(r'ORDER BY (.+?) LIMIT', q).group(1))
+            rows = sorted(master, key=lambda b: tuple((b.get(v) or {}).get('value', '') for v in order_vars))
+            if offset:   # 同点行の並びはページごとに変わりうる: 同点グループを逆転させる
+                flipped, i = [], 0
+                while i < len(rows):
+                    j = i
+                    key = tuple((rows[j].get(v) or {}).get('value', '') for v in order_vars)
+                    while j < len(rows) and tuple((rows[j].get(v) or {}).get('value', '') for v in order_vars) == key:
+                        j += 1
+                    flipped += rows[i:j][::-1]
+                    i = j
+                rows = flipped
+            return 200, json.dumps({'results': {'bindings': rows[offset:offset + limit]}}).encode()
+
+        c = nf.Wikidata(http_get=get, sleep=lambda s: None, clock=lambda: 0.0, interval=0)
+        got = c.lookup('example.jp')
+        self.assertEqual(got['qid'], 'Q999')
+        # 境界の向こう側の同点行(desc_ja / desc_en)も含め、4 行すべての材料がそろう
+        self.assertEqual((got.get('label_ja'), got.get('label_en'), got.get('description_ja'), got.get('description_en')),
+                         ('本物', 'Real', '説明です', 'Description'))
 
     def test_paging_finds_match_beyond_the_first_page(self):
         # 先行 87 行は別ホスト(CONTAINS で拾われるが突き合わせで落ちる行)。LIMIT 50 の打ち切りでは材料ありを取りこぼす

@@ -46,7 +46,7 @@ HOLD_PREFIX = 'nofetch_hold='
 WDQS_ENDPOINT = 'https://query.wikidata.org/sparql'
 WDQS_TIMEOUT = 60                          # discover_wikidata と同じ(WDQS のサーバー側も 60 秒)
 WDQS_INTERVAL = 5.0                        # ネットワークに出る呼び出しの最小間隔(秒)。discover_wikidata の作法に合わせる
-WDQS_PAGE_SIZE = 50                        # 1 ページの行数。ORDER BY ?item ?url で全順序にし、OFFSET で全ページをたどる
+WDQS_PAGE_SIZE = 50                        # 1 ページの行数。ORDER BY(選択変数全体)で全順序にし、OFFSET で全ページをたどる
 WDQS_MAX_PAGES = 20                        # ページングの上限(50 x 20 = 1,000 行)。超えたら「材料なし」にせず LookupError で次回に回す
 FMT = '%Y-%m-%d %H:%M:%S'
 
@@ -72,8 +72,11 @@ class WikidataAbort(Exception):
 def build_query(host, limit=WDQS_PAGE_SIZE, offset=0):
     """公式サイト(P856)の URL にホスト文字列を含む項目と、日英のラベル・説明を取る。
     ホストの一致そのものは文字列の含有では決めず、結果の URL を Python 側で正規化して突き合わせる(parse_results)。
-    決定的で漏れのない取得のため、discover_wikidata と同じ作法で ORDER BY ?item ?url の全順序 + LIMIT/OFFSET の
-    ページングにする(ラベル・説明は言語ごとに最大 1 つなので行は (?item, ?url) で一意に決まる)。
+    決定的で漏れのない取得のため、discover_wikidata と同じ作法で ORDER BY + LIMIT/OFFSET のページングにする。
+    ORDER BY は選択変数全体(?item ?url ?label_ja ?label_en ?desc_ja ?desc_en)にかける: (?item, ?url) だけでは、
+    同じ項目・同じ URL でラベル/説明の有無だけが違う行(OPTIONAL の組み合わせ)が同点になり、同点行の並びは
+    WDQS の実装依存でページ境界を跨ぐと重複・欠落がありうる。選択変数全体で全順序にすれば、残る同点は
+    全変数が等しい完全な重複行だけになり、それは parse_results の統合で区別が付かないので欠落しても材料は変わらない。
     LIMIT だけの打ち切りは、返る集合が不定で枠から漏れた行が「材料なし(永久保留)」になるため使わない。"""
     needle = host.replace('\\', '\\\\').replace('"', '\\"')
     return ('SELECT ?item ?url ?label_ja ?label_en ?desc_ja ?desc_en WHERE { ?item wdt:P856 ?url . '
@@ -82,7 +85,7 @@ def build_query(host, limit=WDQS_PAGE_SIZE, offset=0):
             "OPTIONAL { ?item rdfs:label ?label_en . FILTER(LANG(?label_en) = 'en') } "
             "OPTIONAL { ?item schema:description ?desc_ja . FILTER(LANG(?desc_ja) = 'ja') } "
             "OPTIONAL { ?item schema:description ?desc_en . FILTER(LANG(?desc_en) = 'en') } } "
-            f'ORDER BY ?item ?url LIMIT {int(limit)} OFFSET {int(offset)}')
+            f'ORDER BY ?item ?url ?label_ja ?label_en ?desc_ja ?desc_en LIMIT {int(limit)} OFFSET {int(offset)}')
 
 
 def _qid(item_uri):
