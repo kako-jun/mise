@@ -2,7 +2,7 @@
 // ★ 並び順の定義はこのファイルの SORT_KEYS だけ。ORDER BY・カーソルのキー列・「次のページ」の比較条件・インデックス列はここから生成する。
 //   並びのキーを足す/変えるとき（例: 先頭の `bulk_import`。#71 で足した）:
 //   1. SORT_KEYS に { expr, dir } を足す（先頭ほど優先。末尾の s.id は必ず最後に残す）。
-//   2. sortIndexSql() と regionSortIndexSql() が返す CREATE INDEX を新しい migration に書く（scripts/check-api-headers.mjs が最新の migration と一致を検査する）。
+//   2. sortIndexSql()・regionSortIndexSql()・countrySortIndexSql() が返す CREATE INDEX を新しい migration に書く（scripts/check-api-headers.mjs が最新の migration と一致を検査する）。
 //   3. 追加した列が画面に必要なら COLUMNS にも足す（並びだけに使う列は足さなくてよい）。
 //   4. docs/design/ui.md の「既定の並び」を更新する。カーソルは配列なので形式の変更は不要。
 import { faviconUrl, thumbUrl } from './media.js';
@@ -43,6 +43,9 @@ export const sortIndexName = () => `idx_sites_sort_${fnv(indexCols())}`;
 export const sortIndexSql = () => `CREATE INDEX IF NOT EXISTS ${sortIndexName()} ON sites (${indexCols()});`;
 // 区画（region_code）で絞った一覧用の部分索引（migration 0026。区画 NULL の行は載せない）。並びの列は上と同じなので、SORT_KEYS を変えたらこれも新しい migration で作り直す。
 export const regionSortIndexSql = () => `CREATE INDEX IF NOT EXISTS idx_sites_region_sort ON sites (region_code, ${indexCols()}) WHERE region_code IS NOT NULL;`;
+// 国（country_code）で絞った一覧用の部分索引（#160）。区画用（0026）と同型。国が無い行は載せない。
+// これが無いと、件数の少ない国（例: US 7 件）でも並びの索引（bulk_import 先頭）を全件走査して絞るしかなく、10 万件で 1 回約 10 万行読む（計測は docs/operations/usage-guard.md）。
+export const countrySortIndexSql = () => `CREATE INDEX IF NOT EXISTS idx_sites_country_sort ON sites (country_code, ${indexCols()}) WHERE country_code IS NOT NULL;`;
 const keyCols = keys => keys.map((k, i) => `${k.expr} AS _k${i}`).join(", ");
 
 // ---- 入力の解釈（不正は null → 呼び出し側が 400/404） ----
@@ -494,4 +497,86 @@ export async function randomSites(db, cc, n = 3, region = null) {
   const rows = shuffle([...found.values()]).slice(0, n);
   if (rows.length < n) rows.push(...await byRandom(rows.map(r => r.id), n - rows.length));
   return shuffle(rows).map(shape);
+}
+
+// ---- 縦フィードの「おまかせ」（mix）のサーバー側抽選（#160） ----
+// それまでは feed.js が「範囲の新しい方から最大 500 件」を読んでクライアントで混ぜていたため、10 万件規模では古いサイトが永遠に出なかった。
+// ここでは範囲・カテゴリ・タグ・検索語に合う母集団全体から抽選する。並びの重み（更新が新しいサイトの優遇）は feed-lib.js の order と同じ
+//   （Efraimidis-Spirakis。key = u^(1/w)、w = 1 + FRESH_BOOST * 0.5^(経過日 / 半減期)）。u は seed から決まる決定論の乱数（feed-lib.js の hash32 / rngOf と同じ計算）で引くので、
+//   同じ seed・同じデータなら再読み込みでも「並びを変えてもう一度」（seed を変える）でも再現する。ただし重みは現在時刻で計算するので、再現は「同じ seed・同じデータ・近い時刻」の範囲で、時間が経てば並びは変わりうる。データや時刻が変われば結果も変わる（カーソルと同じ考え方）。
+// 母集団の数え方と抽選（読み取りが母集団に比例しないように）:
+//   - 該当が FEED_MIX_EXACT_MAX 以下: 軽い列（id・日付）だけを id 順に全部読み、重み付き抽選で選ぶ（該当数に比例する読み取りで済む範囲）。
+//   - それより多い: seed から決まる乱数 rowid の棄却抽選（randomSites と同じ流儀。rowid の点引きだけで引き、絞り込みは JS で確かめる）で候補プールを作り、プールに重み付き抽選をかける。
+//     プールは一様抽出なので古いサイトも出る。重みはプールの中で効くので、母集団全体への重み付き抽選と厳密には一致しない（二段抽選）。抽選回数には上限があり、上限までに上限件数が集まらなければ集まった分だけ返す（more は母集団 > 上限 ≥ 返却数のため true に倒す）。
+// bulk_import は除外しない（フィードは台帳の一括投入も含めて出すのが従来の挙動）。
+export const FEED_MIX_MAX = 500; // 1 回で返す上限（feed.js の MAX_SITES と同じ）
+const FEED_MIX_EXACT_MAX = 6000; // この件数以下なら母集団を軽い列で全部読む（棄却抽選は密度が低い範囲では引き直しが増え、数千件規模では全部読む方が安い。実測: JP-13 の 5,762 件は抽選経路で約 18,800 行、全読み経路で約 12,500 行〔500 件分の全列取得を含む〕）
+const FEED_MIX_BATCH = 40, FEED_MIX_ROUNDS_MAX = 400; // 棄却抽選: 1 回に引く rowid 数（D1 のバインド値は 1 文 100 個まで。randomSites の PICK_BATCHES と同じ）と引き直しの上限（最大 16,000 回抽選）。最悪ケースは 400 ラウンド × 最大 3 文 ≒ 1,200 文の逐次実行で、読み取り行数は小さいが応答時間の上限はこのラウンド数が決める。密度の低い絞り込みでは上限まで回りうることを承知で置く（上限到達時は集まった分だけ返し、more は true に倒す）
+const MIX_BOOST = 1.5, MIX_HALF_LIFE_DAYS = 60; // feed.js の FRESH_BOOST / FRESH_HALF_LIFE_DAYS と同じ値（変えるときは両方）
+function mixHash32(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+function mixRngOf(seedStr) { let a = mixHash32(String(seedStr)); return () => { a = (a + 0x6D2B79F5) | 0; let x = Math.imul(a ^ (a >>> 15), 1 | a); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; }; }
+const mixUpdatedOf = s => Date.parse(s.source_updated_at || s.registered_at);
+// 重み付き抽選。rows の並び順に乱数を割り当てるので、呼び出し側は決定的な並び（id 順・抽選順）で渡すこと。
+export function mixOrder(rows, seed, now = Date.now()) {
+  const rnd = mixRngOf(seed);
+  return rows.map(s => {
+    const upd = mixUpdatedOf(s), days = Math.max(0, (now - (upd || 0)) / 86400000), fresh = Number.isFinite(upd) ? Math.pow(.5, days / MIX_HALF_LIFE_DAYS) : 0;
+    return { s, key: Math.pow(rnd(), 1 / (1 + MIX_BOOST * fresh)) };
+  }).sort((a, b) => b.key - a.key || (a.s.id < b.s.id ? -1 : 1)).map(x => x.s);
+}
+// o: { cc, region, category（RECENT_CATEGORY 可）, tags, q, seed, limit }。戻り値 { items, total（数えられたときだけ。それ以外は null）, more, sampled }。
+export async function feedMix(db, o) {
+  const recent = o.category === RECENT_CATEGORY, category = recent ? null : (o.category ?? null);
+  const { cc = null, region = null, tags = [], q = null, seed, limit = FEED_MIX_MAX } = o;
+  const plan = await planQuery(db, { cc, region, category, tags, q });
+  const { where, args } = filters({ cc, region, category, q, tags, recent }, plan);
+  const cond = where.length ? 'WHERE ' + where.join(' AND ') : '';
+  // 該当件数: 絞り込みが範囲だけなら集計表（scope_counts）から。条件があるときは上限付きで数える（数える読み取りも上限で止める）。
+  let total = null;
+  if (!category && !recent && !q && !tags.length) total = (await db.prepare(`SELECT n FROM scope_counts WHERE scope = ?`).bind(scopeKeyOf({ cc, region })).first())?.n ?? 0;
+  else total = (await db.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM sites s ${cond} LIMIT ${FEED_MIX_EXACT_MAX + 1})`).bind(...args).first())?.n ?? 0;
+  const exact = total !== null && total <= FEED_MIX_EXACT_MAX;
+  let chosen, sampled = false;
+  if (exact) {
+    const rows = (await db.prepare(`SELECT s.id, s.source_updated_at, s.registered_at FROM sites s ${cond} ORDER BY s.id`).bind(...args).all()).results;
+    total = rows.length;
+    chosen = mixOrder(rows, seed).slice(0, limit);
+  } else {
+    sampled = true;
+    const max = (await db.prepare(`SELECT MAX(rowid) AS m FROM sites`).bind().first())?.m ?? 0;
+    if (!max) return { items: [], total: 0, more: false, sampled };
+    // 棄却抽選の 1 回は rowid の点引きだけにする（絞り込みを SQL に足すと、計画器が範囲・カテゴリの索引走査に切り替えて 1 回で数千行読む。実測: JP-13 で 230 回 × 約 5,500 行）。
+    // 絞り込みは filters() と同じ意味を JS で確かめる: 範囲は行の列、カテゴリ・タグは主キー（site_id 先頭）の点引き、検索語は instr と同じ部分文字列（FTS 経路でも最終結果は instr と一致させる決まりなので同じ）。
+    const rnd = mixRngOf(seed + ':draw'), pool = new Map();
+    const incTerms = q ? queryTerms(q) : [], excTerms = q ? splitQuery(q).exclude : [];
+    const nowMs = Date.now(); // 時刻は 1 回だけ取る（文・候補ごとにずれると、SQL 側の recent 境界と食い違う）
+    const recentFrom = recent ? nowMs - RECENT_DAYS * 86400000 : null;
+    for (let round = 0; round < FEED_MIX_ROUNDS_MAX && pool.size < limit; round++) {
+      const rowids = Array.from({ length: FEED_MIX_BATCH }, () => Math.floor(rnd() * max) + 1);
+      const rows = (await db.prepare(`SELECT s.id, s.source_updated_at, s.registered_at, s.country_code, s.region_code, s.bulk_import${q ? ', s.search_text' : ''} FROM sites s WHERE s.rowid IN (${rowids.map((_, i) => '?' + (i + 1)).join(',')})`).bind(...rowids).all()).results;
+      const cand = rows.filter(r =>
+        (region ? r.region_code === region : !cc || r.country_code === cc)
+        && (!recent || (r.bulk_import === 0 && (t => Number.isFinite(t) && t > recentFrom && t <= nowMs)(Date.parse(r.registered_at))))
+        && incTerms.every(t => (r.search_text || '').includes(t)) && excTerms.every(t => !(r.search_text || '').includes(t)));
+      if (cand.length && category) {
+        const ids = cand.map(r => r.id), hit = new Set((await db.prepare(`SELECT site_id FROM site_categories WHERE category_id = ? AND site_id IN (${ids.map((_, i) => '?' + (i + 2)).join(',')})`).bind(category, ...ids).all()).results.map(r => r.site_id));
+        for (let i = cand.length - 1; i >= 0; i--) if (!hit.has(cand[i].id)) cand.splice(i, 1);
+      }
+      if (cand.length && tags.length) {
+        const ids = cand.map(r => r.id), tagRows = (await db.prepare(`SELECT site_id, label_ja, label_en FROM site_tags WHERE site_id IN (${ids.map((_, i) => '?' + (i + 1)).join(',')})`).bind(...ids).all()).results;
+        const bySite = new Map(); for (const t of tagRows) { if (!bySite.has(t.site_id)) bySite.set(t.site_id, new Set()); bySite.get(t.site_id).add(t.label_ja); bySite.get(t.site_id).add(t.label_en); }
+        for (let i = cand.length - 1; i >= 0; i--) { const have = bySite.get(cand[i].id); if (!have || !tags.every(t => have.has(t))) cand.splice(i, 1); }
+      }
+      for (const r of cand) if (!pool.has(r.id)) pool.set(r.id, r);
+    }
+    // プールの挿入順は D1 の行順（保証されない）に依存するので、mixOrder の前に id 順へ整列して決定的にする（同じ seed・同じデータで同じ並び）
+    chosen = mixOrder([...pool.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0), seed).slice(0, limit);
+  }
+  if (!chosen.length) return { items: [], total, more: false, sampled };
+  const full = [];
+  for (let i = 0; i < chosen.length; i += 90) { const part = chosen.slice(i, i + 90); full.push(...(await db.prepare(`SELECT ${COLUMNS} FROM sites s WHERE s.id IN (${part.map((_, j) => '?' + (j + 1)).join(',')})`).bind(...part.map(r => r.id)).all()).results); } // バインド上限 100 に分ける
+  const byId = new Map(full.map(r => [r.id, r]));
+  const items = chosen.map(r => byId.get(r.id)).filter(Boolean).map(shape);
+  // more: 正確に数えられたときは total と比べる。抽選のときは母集団 > EXACT_MAX ≥ limit ≥ 返却数なので、返却し切れていない分が常にある（ラウンド上限で集め切れなかった場合も、母集団が残っている側に倒す）。
+  return { items, total: exact ? total : null, more: exact ? total > items.length : true, sampled };
 }

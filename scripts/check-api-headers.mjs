@@ -4,7 +4,7 @@
 // 実行: node scripts/check-api-headers.mjs
 import { readFileSync } from 'node:fs';
 import app from '../src/index.js';
-import { sortIndexSql, regionSortIndexSql } from '../src/sites.js';
+import { sortIndexSql, regionSortIndexSql, countrySortIndexSql } from '../src/sites.js';
 const stmt = { all: async () => ({ results: [] }), first: async () => ({ total: 0 }), run: async () => ({ meta: { changes: 1 } }) };
 stmt.bind = () => stmt;
 // 集計(COUNT・COALESCE)の文は実 D1 と同じく必ず 1 行返す（src/usage.js は first() を all() で実行するので all の戻りに行が要る）
@@ -52,4 +52,9 @@ const rIdx = regionSortIndexSql(), rFiles = files.filter(f => readFileSync(new U
 const rOk = rFiles.length > 0 && readFileSync(new URL('../migrations/' + rFiles.at(-1), import.meta.url), 'utf8').includes(rIdx);
 console.log(`${rOk ? 'OK  ' : 'NG  '}最新の区画索引の migration (${rFiles.at(-1)}) に現在の SORT_KEYS の CREATE INDEX がある: ${rIdx}`);
 if (!rOk) failed++;
+// 国の部分索引（0043。#160）も同じ並びの列で作られていること。
+const cIdx = countrySortIndexSql(), cFiles = files.filter(f => readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8').includes('idx_sites_country_sort'));
+const cOk = cFiles.length > 0 && readFileSync(new URL('../migrations/' + cFiles.at(-1), import.meta.url), 'utf8').includes(cIdx);
+console.log(`${cOk ? 'OK  ' : 'NG  '}最新の国索引の migration (${cFiles.at(-1)}) に現在の SORT_KEYS の CREATE INDEX がある: ${cIdx}`);
+if (!cOk) failed++;
 process.exit(failed ? 1 : 0);

@@ -125,16 +125,16 @@ export function scopeNavHtml(scopes, scope) {
   const globe = '<svg class="scope-globe" aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><ellipse cx="8" cy="8" rx="2.8" ry="6.2"/><path d="M1.8 8h12.4"/></svg>';
   const flagIcon = code => globalThis.MiseCountry.html(code); // 旗が無いコードは国コードのバッジ（countries.js に集約）
   // 国名は見える文字にせず aria-label と title にだけ置く（アイコンで識別する。#76）。ドロップダウンの行は国名も見せる。
-  const item = (code, label, count, icon) => `<li><a class="scope-item" href="/${esc(code)}/" aria-label="${esc(W.row(label, count) + (code === 'all' ? ', ' + W.note : ''))}" title="${esc(label + (code === 'all' ? ' — ' + W.note : ''))}"${code === scope ? ' aria-current="page"' : scope.includes('-') && code === scope.split('-')[0] ? ' aria-current="true"' : ''}>${icon}<span class="scope-count">${count}</span></a></li>`;
+  const item = (code, label, count, icon) => `<li><a class="scope-item" href="/${esc(code)}/" aria-label="${esc(W.row(label, count) + (code === 'all' ? ', ' + W.note : ''))}" title="${esc(label + (code === 'all' ? ' — ' + W.note : ''))}"${code === scope ? ' aria-current="page"' : scope.includes('-') && code === scope.split('-')[0] ? ' aria-current="true"' : ''}>${icon}<span class="scope-count">${Number(count).toLocaleString('en-US')}</span></a></li>`;
   const countries = [...scopes.countries].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
   if (countries.length < globalThis.MISE_SCOPE_DD_MIN) {
     return `<ul class="scope-list">${[item('all', 'All world', scopes.total, globe), ...countries.map(r => item(r.code.toLowerCase(), countryName(r.code), r.count, flagIcon(r.code)))].join('')}</ul>${regionRowHtml(scopes, scope)}`;
   }
-  const opt = (code, label, count, icon, selected) => `<li role="presentation"><a class="scope-dd-opt" role="option" id="scope-opt-${esc(code)}" href="/${esc(code)}/" aria-label="${esc(W.row(label, count) + (code === 'all' ? ', ' + W.note : ''))}" title="${esc(label + (code === 'all' ? ' — ' + W.note : ''))}" aria-selected="${selected}">${icon}<span class="scope-dd-name">${esc(label)}${code === 'all' ? `<small class="scope-dd-note">${esc(W.note)}</small>` : ''}</span><span class="scope-count">${count}</span></a></li>`;
+  const opt = (code, label, count, icon, selected) => `<li role="presentation"><a class="scope-dd-opt" role="option" id="scope-opt-${esc(code)}" href="/${esc(code)}/" aria-label="${esc(W.row(label, count) + (code === 'all' ? ', ' + W.note : ''))}" title="${esc(label + (code === 'all' ? ' — ' + W.note : ''))}" aria-selected="${selected}">${icon}<span class="scope-dd-name">${esc(label)}${code === 'all' ? `<small class="scope-dd-note">${esc(W.note)}</small>` : ''}</span><span class="scope-count">${Number(count).toLocaleString('en-US')}</span></a></li>`;
   const cur = countries.find(r => r.code === cc);
   const caret = '<svg class="scope-dd-caret" aria-hidden="true" viewBox="0 0 16 16"><path d="M4 6.5 8 10.5 12 6.5"/></svg>';
   const btn = cur
-    ? `<button type="button" class="scope-dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="scope-dd-panel" aria-label="${esc(W.btn(countryName(cur.code), cur.count))}" title="${esc(countryName(cur.code))}">${flagIcon(cur.code)}<span class="scope-dd-name">${esc(countryName(cur.code))}</span><span class="scope-count">${cur.count}</span>${caret}</button>`
+    ? `<button type="button" class="scope-dd-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="scope-dd-panel" aria-label="${esc(W.btn(countryName(cur.code), cur.count))}" title="${esc(countryName(cur.code))}">${flagIcon(cur.code)}<span class="scope-dd-name">${esc(countryName(cur.code))}</span><span class="scope-count">${Number(cur.count).toLocaleString('en-US')}</span>${caret}</button>`
     : `<button type="button" class="scope-dd-btn is-placeholder" aria-haspopup="listbox" aria-expanded="false" aria-controls="scope-dd-panel" aria-label="${esc(W.pick)}" title="${esc(W.pick)}"><span class="scope-dd-name">${esc(W.pick)}</span>${caret}</button>`;
   const rows = [opt('all', 'All world', scopes.total, globe, scope === 'all'), ...countries.map(r => opt(r.code.toLowerCase(), countryName(r.code), r.count, flagIcon(r.code), r.code === cc))];
   return `<ul class="scope-list">${item('all', 'All world', scopes.total, globe)}</ul><div class="scope-dd">${btn}<div class="scope-dd-backdrop" hidden></div><div class="scope-dd-panel" id="scope-dd-panel" hidden><input class="scope-dd-search" id="scope-dd-search" type="text" role="combobox" aria-expanded="true" aria-controls="scope-dd-list" aria-autocomplete="list" aria-label="${esc(W.search)}" placeholder="${esc(W.search)}" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="go"><ul class="scope-dd-list" id="scope-dd-list" role="listbox" aria-label="${esc(W.pick)}">${rows.join('')}</ul><p class="scope-dd-empty" role="status" hidden>${esc(W.none)}</p></div></div>${regionRowHtml(scopes, scope)}`;
@@ -142,7 +142,7 @@ export function scopeNavHtml(scopes, scope) {
 // JS なしでも・クローラも区画のページへ辿れるよう、同じ区画を通常のリンク（/jp/13/ 形式）で並べた折りたたみ。サイトのある区画だけ（無い区画は 404 なので出さない）。
 // JS が起動すると app.js が範囲ナビごと描き直し、このリンクは消える（プルダウンは #177 で撤去）。
 function regionLinksHtml(cc, regions) {
-  return `<details class="region-links"><summary>Regions of ${esc(countryName(cc))}</summary><ul>${regions.map(r => `<li><a href="${esc(scopePath(r.code.toLowerCase()))}">${esc(regionName(r.code))} (${r.count})</a></li>`).join('')}</ul></details>`;
+  return `<details class="region-links"><summary>Regions of ${esc(countryName(cc))}</summary><ul>${regions.map(r => `<li><a href="${esc(scopePath(r.code.toLowerCase()))}">${esc(regionName(r.code))} (${Number(r.count).toLocaleString('en-US')})</a></li>`).join('')}</ul></details>`;
 }
 // 国（または国の中の区画）が現在の範囲で、その国に区画があるときだけ、区画リンクの折りたたみを返す（SSR のみ。区画が無い範囲では空）。
 function regionRowHtml(scopes, scope) {
@@ -179,7 +179,7 @@ export async function renderIndex(c, assetResponse, scope, scopes) {
     const scopeLabel = place ? ` in ${inPlace}` : '';
     desc = current === recentFolder
       ? `Recently registered websites on MISE${scopeLabel}.`
-      : `${names.join(' › ')} on MISE${scopeLabel}: ${current.site_count} ${current.site_count === 1 ? 'site' : 'sites'}. Discover independent websites you have yet to find.`;
+      : `${names.join(' › ')} on MISE${scopeLabel}: ${Number(current.site_count).toLocaleString('en-US')} ${current.site_count === 1 ? 'site' : 'sites'}. Discover independent websites you have yet to find.`;
   }
 
   // 本文（JS が起動すると置き換わる）
@@ -193,7 +193,7 @@ export async function renderIndex(c, assetResponse, scope, scopes) {
   const cats = children.map(ch => {
     if (ch === recentFolder) return `<div class="category category-recent"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a class="recent-feed" href="${esc(feedEntryHref(scope, [ch.id]))}" rel="nofollow">${esc(ch.name_en)}</a></h2></div></div>`;
     const sub = path.length ? '' : `<p class="sub">${categories.filter(x => x.parent_id === ch.id).map(x => `<span>${esc(x.name_en)}</span>`).join(' / ')}</p>`;
-    return `<div class="category${ch.site_count ? '' : ' is-empty'}"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a href="${esc(categoryHref([...path, ch.id], scope))}">${esc(ch.name_en)} (${ch.site_count})</a></h2></div>${sub}</div>`;
+    return `<div class="category${ch.site_count ? '' : ' is-empty'}"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a href="${esc(categoryHref([...path, ch.id], scope))}">${esc(ch.name_en)} (${Number(ch.site_count).toLocaleString('en-US')})</a></h2></div>${sub}</div>`;
   }).join('');
   let siteItems = '', pagerBody = '', pages = 1, totalCapped = false, siteTotal = null;
   if (path.length || tags.length) {

@@ -292,8 +292,8 @@ test('縦フィードの位置表示は押せない・読み上げ控えめ・�
 test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照する(キャッシュ版の上げ忘れ防止は変更時に手で上げる)', () => {
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
-  assert.ok(html.includes('/feed.css?v=34'), 'feed.css は ?v=34(#260 横向き低丈の本文ブロック対応で版上げ。レビュー対応でさらに版上げ。#353 の ?v=32 より大きい値)');
-  assert.ok(html.includes('/feed.js?v=42'), 'feed.js は ?v=42(#260 のレビュー対応で長文欄のフォーカス可否を向きで切り替えたため版上げ。#353 の ?v=41 より大きい値)');
+  assert.ok(html.includes('/feed.css?v=35'), 'feed.css は ?v=35(#160 合体時に #353 の ?v=32 と #260 の ?v=34 の両側より大きい値へ再解決)');
+  assert.ok(html.includes('/feed.js?v=43'), 'feed.js は ?v=43(#160 と #260 がどちらも ?v=42 を名乗ったため、両側より大きい値へ再解決)');
   assert.ok(html.includes('/feed-lib.js?v=13'), 'feed-lib.js は ?v=13(#353 で surf 生成関数を追加。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -924,7 +924,8 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
 });
 
 test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間修正+#353+#260): feed.css の参照は ?v=34 ちょうどで、?v=33・?v=32・?v=31・?v=30・?v=29・?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=34'), 'feed.css?v=34 を参照する(#260 横向き低丈の本文ブロック対応で版上げ。レビュー対応でさらに版上げ)');
+  assert.ok(html.includes('/feed.css?v=35'), 'feed.css?v=35 を参照する(#260 の ?v=34 の後、#160 合体時に両側より大きい値へ再解決)');
+  assert.ok(!html.includes('feed.css?v=34'), '#260 時点の ?v=34 が残っていない');
   assert.ok(!html.includes('feed.css?v=33'), '#260 初版時点の ?v=33 が残っていない');
   assert.ok(!html.includes('feed.css?v=32'), '#353 時点の ?v=32 が残っていない');
   assert.ok(!html.includes('feed.css?v=31'), '合体再解決時点の ?v=31 が残っていない');
@@ -937,14 +938,15 @@ test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間�
   assert.ok(!html.includes('feed.css?v=24'), '#318・#323・#319 側がそれぞれ付けた ?v=24 が残っていない');
   assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '34', '版数は 34(#260 の版上げ)');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '35', '版数は 35(#260 の ?v=34 の後、#160 合体時の再解決)');
 });
 
-test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260): feed-lib.js は ?v=13(#353 で surf 生成関数を追加)、feed.js は ?v=42(#260 のレビュー対応で版上げ)', () => {
+test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260+#160合体): feed-lib.js は ?v=13(#353 で surf 生成関数を追加)、feed.js は ?v=43(#160 と #260 がどちらも ?v=42 を名乗ったため、両側より大きい ?v=43 へ再解決)', () => {
   assert.ok(html.includes('/feed-lib.js?v=13'), 'feed-lib.js?v=13 は #353 の版上げ');
   assert.ok(!html.includes('/feed-lib.js?v=12'), '#318 時点の feed-lib.js?v=12 が残っていない');
-  assert.ok(html.includes('/feed.js?v=42'), 'feed.js?v=42 は #260 のレビュー対応(長文欄のフォーカス可否)');
-  assert.ok(!html.includes('/feed.js?v=41'), '#353 時点の ?v=41 が残っていない');
+  assert.ok(html.includes('/feed.js?v=43'), 'feed.js?v=43 は #160 と #260 の合体再解決');
+  assert.ok(!html.includes('/feed.js?v=42'), '#160 と #260 がそれぞれ名乗った ?v=42 が残っていない');
+  assert.ok(!html.includes('/feed.js?v=41'), '#160 と #353 がそれぞれ名乗った ?v=41 が残っていない');
   assert.ok(!html.includes('/feed.js?v=40'), '合体再解決時点の ?v=40 が残っていない');
   assert.ok(!html.includes('/feed.js?v=39'), 'main 側の #267+#327+#328 合体時点の ?v=39 が残っていない');
   assert.ok(!html.includes('/feed.js?v=38'), '#327+#328 合体時点の ?v=38 が残っていない');
@@ -1335,10 +1337,10 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260): フックのキャッシュ版数は feed.js?v=42 / feed.css?v=34 に上がっている(TC-29。feed.css は #353 の ?v=32 の後 #260 で版上げ、feed.js は #353 の ?v=41 の後 #260 のレビュー対応で版上げ。feed-lib.js は本変更では内容不変のため #353 の版上げをそのまま採る)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体): フックのキャッシュ版数は feed.js?v=43 / feed.css?v=35 に上がっている(TC-29。feed.js は #160 と #260 がどちらも ?v=42 を名乗ったため ?v=43 へ、feed.css は #353 の ?v=32 と #260 の ?v=34 の両側より大きい ?v=35 へ再解決)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=42'), 'feed.js は v=42');
-  assert.ok(hook.includes('/feed.css?v=34'), 'feed.css は v=34');
+  assert.ok(hook.includes('/feed.js?v=43'), 'feed.js は v=43');
+  assert.ok(hook.includes('/feed.css?v=35'), 'feed.css は v=35');
   assert.ok(hook.includes('/feed-lib.js?v=13'), 'feed-lib.js は v=13');
 });
 
@@ -1720,7 +1722,7 @@ test('app.js パンくず(#346): 名前が取れるかで分岐する形と app.
   assert.match(crumbsBlock346, /if\(i===path\.length-1\) crumbs\.append\(document\.createTextNode\(label\|\|id\)\);/, '末端は label が無ければ id をテキストで出す');
   assert.match(crumbsBlock346, /else if\(label\) crumbs\.append\(link\(label,path\.slice\(0,i\+1\)/, '中間は label がある場合のみリンクにする');
   assert.match(crumbsBlock346, /else crumbs\.append\(id\);/, '中間で label が無ければリンクを作らず id をテキストで足す');
-  assert.ok(html.includes('/app.js?v=74'), 'index.html の app.js は ?v=74');
+  assert.ok(html.includes('/app.js?v=75'), 'index.html の app.js は ?v=75');
 });
 
 // ---- タグ行間修正: タグの行間(グループ内) < 直前の要素との間隔(グループ間)(近接の原則の逆転防止) ----
@@ -1868,6 +1870,40 @@ test('表示名(#267): .f-name 見出しは siteDisplayName 経由で短縮し�
   assert.match(appJs, /art\.setAttribute\('aria-label', siteName\(s\)\)/); // カードの aria-label は正式名フル
   assert.match(appJs, /a\.setAttribute\('aria-label', `\$\{t\('open'\)\}: \$\{siteName\(s\)\}`\)/); // 開くリンクの aria-label は正式名フル
   assert.match(appJs, /const label = `\$\{t\('openNew'\)\}: \$\{siteName\(s\)\}`; external\.setAttribute\('aria-label', label\); external\.title = label;/); // 別タブリンクの aria-label・title は正式名フル
+});
+
+// ---- #160: おまかせのサーバー側抽選・読み込み失敗時の復帰・件数の桁区切り・版数ピン ----
+test('feed(#160): feed-lib.js が読めていないとき feed.js は冒頭で feed-mode を外して通常表示に戻す', () => {
+  const guard = appJs.indexOf("if (!L) { document.documentElement.classList.remove('feed-mode'); return; }");
+  assert.ok(guard > appJs.indexOf('const L = window.MiseFeedLib;'), 'MiseFeedLib の取得直後にガードがある');
+  assert.ok(guard < appJs.indexOf('function start()'), 'ガードは起動処理より前にある（空画面のままにしない）');
+  assert.match(appJs, /if \(!globalThis\.MiseFeedEntry\) \{ document\.documentElement\.classList\.remove\('feed-mode'\); return; \}/, 'start() でも共有(vertical-link.js)が無ければ通常表示に戻す');
+});
+
+test('index.html(#160): フックは feed.css の読み込み失敗（onerror）でも feed-mode を外す', () => {
+  const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
+  assert.match(hook, /l\.onerror = off;/, 'スタイルシートの onerror でも通常表示に戻す');
+});
+
+test('feed(#160): おまかせは /api/feed-mix で読み、使えないときは従来の読み方に落とす。「並びを変えてもう一度」は seed を変えて読み直す', () => {
+  assert.match(appJs, /const response = await fetch\('\/api\/feed-mix\?' \+ query\);/, 'サーバー側抽選の API を使う');
+  assert.match(appJs, /catch \(e\) \{ serverMixed = false; all = build\(await loadSites\(\)\); \}/, '抽選 API が失敗したら従来の「新しい方 + クライアント抽選」にフォールバック');
+  assert.match(appJs, /reloadMix = async \(\) => \{ all = build\(await loadMix\(\)\); serverMixed = true; \};/, '再抽選は seed を変えてサーバーから読み直し、成功した並びはサーバー抽選として扱う（初回フォールバック時もクライアントで混ぜ直さない）');
+  assert.match(appJs, /if \(serverMixed\) return all\.filter/, 'サーバー側抽選のときは並びをクライアントで混ぜ直さない');
+});
+
+test('app.js(#160): 件数の桁区切り fmtNum があり、HUD 総件数・履歴・カテゴリ件数・範囲件数がそれを通る', () => {
+  const src = read('app.js');
+  assert.match(src, /const fmtNum = n => Number\(n\)\.toLocaleString\(language === 'ja' \? 'ja-JP' : 'en-US'\);/, '表示言語のロケールで桁区切りする');
+  assert.match(src, /fmtNum\(activityStats\.total\)/, 'HUD の総件数');
+  assert.match(src, /fmtNum\(c\.site_count\)/, 'カテゴリの件数');
+  assert.match(src, /fmtNum\(count\)/, '範囲・履歴の件数');
+  assert.match(src, /fmtNum\(cur\.count\)/, '範囲ドロップダウンの現在値の件数');
+});
+
+test('index.html(#160): 版数ピンは countries.js?v=9（桁区切りの版上げ）', () => {
+  assert.ok(html.includes('/countries.js?v=9'), 'countries.js は ?v=9');
+  assert.ok(!html.includes('/countries.js?v=8'), '旧版 ?v=8 が残っていない');
 });
 
 // ---- #260: 横向き・低丈の本文ブロック(長文欄だけを伸縮させ、ボタンはスクロール領域の外に残す) ----

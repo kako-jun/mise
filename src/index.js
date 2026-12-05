@@ -3,7 +3,7 @@ import { renderAbout, renderProgress, loadCategories, loadScopes, parseScope, sc
 import { securityHeaders } from './security.js';
 import { receiveRequest } from './intake.js';
 import { serveMedia } from './media.js';
-import { querySites, randomSites, parseLimit, parsePage, decodeCursor, cleanQuery, cleanTags, scopeKeyOf, RECENT_CATEGORY } from './sites.js';
+import { querySites, randomSites, feedMix, FEED_MIX_MAX, parseLimit, parsePage, decodeCursor, cleanQuery, cleanTags, scopeKeyOf, RECENT_CATEGORY } from './sites.js';
 import { usageMiddleware } from './usage.js';
 const app = new Hono();
 // 最初に登録する: 重い GET の共有キャッシュ（ヒットなら D1 を読まない）と、1 リクエストの D1 読み取り行数の観測（X-D1-Rows-Read・閾値超過だけ警告ログ）。#157 / src/usage.js
@@ -41,6 +41,19 @@ app.get('/api/sites', async c => {
 });
 // ピックアップ用のランダム 3 件（範囲内）。
 app.get('/api/picks', async c => { const sc = scopeOf(c); return sc ? c.json(await randomSites(c.env.DB, sc.cc, 3, sc.region)) : c.json({ error: 'invalid scope' }, 400); });
+// 縦フィードの「おまかせ」（mix）用: 範囲・カテゴリ・タグ・検索語に合う母集団全体からのサーバー側抽選（#160。設計は src/sites.js の feedMix）。
+// `seed`（1〜64 文字の英数字・-_）が必須で、同じ seed・同じデータ・近い時刻なら同じ並びが返る（重みは現在時刻で計算するため、時間が経てば並びは変わりうる。再読み込みでの安定・「並びを変えてもう一度」は seed を変える）。
+// `limit` は 1〜FEED_MIX_MAX（500）。省略時は上限。既存の /api/sites・/api/picks のパラメータ・応答は変えない（追加のみ）。
+app.get('/api/feed-mix', async c => {
+  const sc = scopeOf(c); if (!sc) return c.json({ error: 'invalid scope' }, 400);
+  const seed = c.req.query('seed'); if (!seed || !/^[\w-]{1,64}$/.test(seed)) return c.json({ error: 'invalid seed' }, 400);
+  const limitRaw = c.req.query('limit'); if (limitRaw != null && limitRaw !== '' && !/^\d{1,3}$/.test(limitRaw)) return c.json({ error: 'invalid limit' }, 400);
+  const limit = limitRaw ? Number(limitRaw) : FEED_MIX_MAX; if (limit < 1 || limit > FEED_MIX_MAX) return c.json({ error: 'invalid limit' }, 400);
+  const category = c.req.query('category') || null;
+  const tags = cleanTags(c.req.queries('tag')); if (!tags) return c.json({ error: 'invalid tag' }, 400);
+  if (category && category !== RECENT_CATEGORY && !(await c.env.DB.prepare('SELECT 1 AS ok FROM categories WHERE id = ?').bind(category).first())) return c.json({ error: 'unknown category' }, 404);
+  return c.json({ seed, ...(await feedMix(c.env.DB, { cc: sc.cc, region: sc.region, category, tags, q: cleanQuery(c.req.query('q')), seed, limit })) });
+});
 app.get('/api/activity', async c => {
   const sc = scopeOf(c); if (!sc) return c.json({ error: 'invalid scope' }, 400);
   const totals = await c.env.DB.prepare(`SELECT COALESCE((SELECT n FROM scope_counts WHERE scope = ?), 0) AS total`).bind(scopeKeyOf(sc)).first(); // 集計表から（#126）
