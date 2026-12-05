@@ -1649,6 +1649,120 @@ test('feed カテゴリ別内訳(#328): 両方空ならラベルは id、片側�
   assert.match(appJs, /return c \? catName\(c\) \|\| k : k;/, '内訳のラベルは catName(c) || k に統一されている(静的)');
 });
 
+// ---- #346: パンくず(showDirectoryNow の crumbs)の中間段も、両言語とも名前が無いカテゴリは空リンクにせず id をテキスト表示する ----
+// #328 と同じ2段構え: パンくず生成ブロックを app.js から切り出して実物部品(name / categoryUrl / link)ごと
+// 偽 DOM で実行し、分岐の形と app.js の版数は静的に固定する。対象は app.js のパンくずだけ(feed 側にパンくずは無い)。
+// 偽 DOM は append の蓄積・a 要素の href / textContent・createTextNode のテキストだけを再現する。
+const fakeEl346 = tag => ({ tag, className: '', textContent: '', href: '', children: [], addEventListener() {}, append(...xs) { this.children.push(...xs); } });
+// 子要素列を「文字列とテキストノードはそのまま・リンクは {link, href}」の並びに直す(#328 の tokens328 のパンくず版)
+const tokens346 = el => el.children.map(x => typeof x === 'string' ? x : x.textNode !== undefined ? x.textNode : { link: x.textContent, href: x.href });
+// showDirectoryNow のパンくず生成ブロック(if(path.length) { … })(抽出は前提として名前付きテスト内で assert する)
+const crumbsBlock346 = (() => {
+  const at = listJs323.indexOf("crumbs.append(link(t('top')");
+  const start = listJs323.lastIndexOf('if(path.length) {', at);
+  const endMark = '\n  }\n';
+  return listJs323.slice(start, listJs323.indexOf(endMark, at) + endMark.length);
+})();
+// パンくずブロックを実物部品(vertical-link / name / categoryUrl / link)ごと偽 DOM で実行する
+const renderCrumbs346 = (language, categories, path) => {
+  const crumbs = fakeEl346('nav');
+  const ctx = {
+    language, categories, path, currentScope: 'jp', URLSearchParams,
+    document: { createElement: fakeEl346, createTextNode: text => ({ textNode: text }) },
+    crumbs,
+    t: key => key === 'top' ? (language === 'ja' ? 'トップ' : 'Home') : key,
+    logActivity() {}, openCategory() {}, resetGlobe() {},
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext([
+    verticalLinkJs328,
+    nameSrc328,
+    listJs323.match(/function categoryUrl\(path[^\n]*/)[0],
+    listJs323.match(/function link\(label, path, callback\) \{[\s\S]*?\n\}/)[0],
+    crumbsBlock346,
+    'globalThis.__crumbs = crumbs;',
+  ].join('\n'), ctx);
+  return tokens346(ctx.__crumbs);
+};
+
+test('app.js パンくず(#346): 通常データは従来どおり(先頭は「トップ」リンク、中間はリンク、末端はテキスト)(回帰)', () => {
+  assert.deepEqual(renderCrumbs346('ja', CATS323, ['root', 'child', 'leaf']), [
+    { link: 'トップ', href: '/jp/' },
+    ' › ',
+    { link: '根', href: '/jp/?category=root' },
+    ' › ',
+    { link: '子', href: '/jp/?category=root&category=child' },
+    ' › ',
+    '葉',
+  ]);
+});
+
+test('app.js パンくず(#346): 中間段の名前が両方空(空白のみ含む)ならリンクを作らず id テキストになり、段数と「 › 」区切りが保たれる', () => {
+  assert.deepEqual(renderCrumbs346('ja', withNames328('child', ' ', '　'), ['root', 'child', 'leaf']), [
+    { link: 'トップ', href: '/jp/' },
+    ' › ',
+    { link: '根', href: '/jp/?category=root' },
+    ' › ',
+    'child',
+    ' › ',
+    '葉',
+  ]);
+});
+
+test('app.js パンくず(#346): 中間段が片言語だけ空なら他言語名のリンクになり、href(累積パス)にその id が含まれる', () => {
+  assert.deepEqual(renderCrumbs346('ja', withNames328('child', '', 'Child'), ['root', 'child', 'leaf']), [
+    { link: 'トップ', href: '/jp/' },
+    ' › ',
+    { link: '根', href: '/jp/?category=root' },
+    ' › ',
+    { link: 'Child', href: '/jp/?category=root&category=child' },
+    ' › ',
+    '葉',
+  ]);
+  assert.deepEqual(renderCrumbs346('en', withNames328('child', '子', null), ['root', 'child', 'leaf']), [
+    { link: 'Home', href: '/jp/' },
+    ' › ',
+    { link: 'Root', href: '/jp/?category=root' },
+    ' › ',
+    { link: '子', href: '/jp/?category=root&category=child' },
+    ' › ',
+    'Leaf',
+  ]);
+});
+
+test('app.js パンくず(#346): 根の段が両方空でも id テキストになり、後段リンクの累積パスに根の id が含まれる', () => {
+  assert.deepEqual(renderCrumbs346('ja', withNames328('root', null, ''), ['root', 'child', 'leaf']), [
+    { link: 'トップ', href: '/jp/' },
+    ' › ',
+    'root',
+    ' › ',
+    { link: '子', href: '/jp/?category=root&category=child' },
+    ' › ',
+    '葉',
+  ]);
+});
+
+test('app.js パンくず(#346): 末端段が両方空なら id テキストになる', () => {
+  assert.deepEqual(renderCrumbs346('ja', withNames328('leaf', '', ' '), ['root', 'child', 'leaf']), [
+    { link: 'トップ', href: '/jp/' },
+    ' › ',
+    { link: '根', href: '/jp/?category=root' },
+    ' › ',
+    { link: '子', href: '/jp/?category=root&category=child' },
+    ' › ',
+    'leaf',
+  ]);
+});
+
+test('app.js パンくず(#346): 名前が取れるかで分岐する形と app.js の版数 ?v=74 を固定する(静的)', () => {
+  assert.ok(crumbsBlock346.includes("crumbs.append(link(t('top')"), '抽出対象がパンくず生成ブロックである');
+  assert.match(crumbsBlock346, /const label=name\(c\);/, '段ごとに name(c) の結果を label に先に取る');
+  assert.match(crumbsBlock346, /if\(i===path\.length-1\) crumbs\.append\(document\.createTextNode\(label\|\|id\)\);/, '末端は label が無ければ id をテキストで出す');
+  assert.match(crumbsBlock346, /else if\(label\) crumbs\.append\(link\(label,path\.slice\(0,i\+1\)/, '中間は label がある場合のみリンクにする');
+  assert.match(crumbsBlock346, /else crumbs\.append\(id\);/, '中間で label が無ければリンクを作らず id をテキストで足す');
+  assert.ok(html.includes('/app.js?v=74'), 'index.html の app.js は ?v=74');
+});
+
 // ---- タグ行間修正: タグの行間(グループ内) < 直前の要素との間隔(グループ間)(近接の原則の逆転防止) ----
 // 守るべき不変条件は値そのものではなく「関係」: .f-tags の row-gap < .f-body の gap + .f-tags の margin-top。
 // 前提の検証はモジュールスコープに置かない(scrim 系と同じく、ルールが消えたときに名前付きテストの失敗として出すため)。
