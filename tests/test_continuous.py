@@ -146,7 +146,7 @@ class ContinuousTest(unittest.TestCase):
                 self.assertEqual(job.run(), 0)
                 llm.assert_not_called()
                 prod.assert_not_called()
-            self.assertEqual([s['name'] for s in job.status['stages']], ['discover', 'triage'])
+            self.assertEqual([s['name'] for s in job.status['stages']], ['discover', 'triage', 'progress'])   # discover-only でも進捗同期(progress)だけは行う
 
 
 if __name__ == '__main__':

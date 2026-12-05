@@ -18,7 +18,7 @@
 9 sql         承認済みの未出荷をすべて（`--max-add N` を付けたときだけ key 順に N 件まで。既定は上限なし） -> approved-sites.sql（0 件なら作らない）
 10 gate       生成 SQL をメモリ DB に流す整合チェック（integrity.gate）。違反なら停止
 11 prod       --apply-prod のときだけ: bookmark 取得 -> 本番投入 -> 整合チェック(--remote)
-12 favicon    --favicon-limit N のときだけ(既定は無効): ファビコン取得(#125。`uv run --with pillow` で起動。Pillow が無ければ失敗として guards に出る) -> 取得だけ（ローカルの `var/favicons/<k>.webp`〔サイト固定のキー〕と台帳 `var/favicons.sqlite` に置く。**SQL は作らない**: ローカルにしか無い画像を D1 に指す SQL の誤適用を避けるため）。D1 への反映は、R2 へ置いたあと手で `sql`（既定 `--store r2-remote`、`--since` なし。[手順](../collection/favicons.md#r2-への保存と配信)）。本番には触れず、失敗しても夜間全体は失敗にしない
+12 favicon    --favicon-limit N のときだけ(既定は無効): ファビコン取得(#125。`uv run --with pillow` で起動。Pillow が無ければ失敗として guards に出る) -> `scripts/nightly_media.py` へ委譲し、本番 D1 の画像キュー（`site_media_jobs`）から期限が来たファビコン仕事を取得して、画像 bytes を R2 へ直接置き、結果を D1 に記録する（[画像キュー（D1/R2）](#画像キューd1r2)）。**本番 D1/R2 に触れる段**で、失敗しても夜間全体は失敗にしない。旧来の `favicon.py` 単体運用（ローカル保存 + 手での SQL 反映）は [favicons.md](../collection/favicons.md) 参照で、この段では使わない
 13 media      #176: 本番に反映したサイトを画像取得の待ち行列へ追加し、取得 → R2 → D1 の順に進める（既定は無効。[設定と再開](#新規掲載の画像取得)）
 14 usage      使用量ガード(#157。既定で有効、`--no-usage-guard` で無効): Cloudflare の Workers リクエスト・D1 行数を込みの枠(アカウント全体の合計［Workers と Pages Functions］。mise は内数の表示だけ)と比べ、50%/80%・月末予測・急増を guards に載せる(読むだけ。トークンが無い・API が失敗しても警告のみで続行し、前の段が失敗した夜も動く。手順は [usage-guard.md](usage-guard.md))
 15 progress   `--apply-prod` のとき、発見・取得・判定・公開・画像処理の区切りで D1 `url_progress` へ URL の状態を同期（差分だけ更新）。申請 URL も同じ表へ入る。失敗しても収集・公開を止めず guards に記録
@@ -34,7 +34,7 @@
   - 引用不一致が共通原因の兆候である可能性もあるため、件数・対象数・失敗率・連続サイクル数を `status.json` の `llm_validation_warning` とログに警告として残す。警告だけでは周回を止めない。
 - 途中の段からやり直したいときは `--from-stage <段>`（例: `--from-stage sql`）。`status.json` を消さずに、その段以降を成功済みでも実行し直す。
 - 失敗した段があればそれ以降は進めず、`status.json` に記録して exit 1。多重起動は `var/nightly/.lock` の flock で防ぎ、取れなければ exit 75。
-- 本番 D1 に触れるのは prod 段と、明示的に有効にした media 段、および `--apply-prod` 時の URL 進捗同期。`--apply-prod` が無ければ `wrangler` は呼ばない。`--dry-run` と `--apply-prod` は併用できない。
+- 本番 D1 に触れるのは prod 段と、明示的に有効にした favicon 段（`nightly_media.py` 経由で D1 のジョブ取得・記録と R2 書込み）・media 段、および `--apply-prod` 時の URL 進捗同期。favicon / media 段は `wrangler` ではなく Cloudflare REST API で D1/R2 に触れるので、`--apply-prod` が無くても favicon 段を有効にしていれば本番アクセスは起こる。nightly 本体が `wrangler` を呼ぶのは `--apply-prod` のときだけ。`--dry-run` と `--apply-prod` は併用できない。
 - 「出荷済み」は `var/nightly/shipped.txt`（本番反映に成功した key のうち、**`export_approved_sql.py` が実際に SQL へ出した key だけ**。カテゴリ無し・重複で外れた key は記録しない。`keys.txt` も同じ）。承認済みで未出荷のものを 1 夜 `--max-add` 件まで出す。本物の台帳は変えず、`export.sqlite`（台帳のコピー）で上限をかけて書き出す。
 
 ## コマンド
