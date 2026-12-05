@@ -256,6 +256,27 @@ class SqlApply(unittest.TestCase):
         con.executescript(sql)
         self.assertEqual(first, ({'cities'}, {'市', '北海道'}))
         self.assertEqual((self.cats(con, 'pb-011002'), self.tags(con, 'pb-011002')), first)
+    def test_type_change_on_duplicate_listing_replaces_leaf_on_existing_site(self):
+        # 【実装の不足を示す失敗するテスト】重複掲載で pb-<code> の行が無く、URL が一致する既存サイト(別 id)に
+        # 旧葉が付いている場合、付け替えの DELETE は pb-<code> の id 指定なので既存サイトに届かず、
+        # INSERT(URL キー)だけが効いて新旧両方の葉が付いた状態になる。2回適用しても解消しない(#121)
+        con = self.db(site_id='ext-1')
+        con.execute("INSERT INTO site_categories VALUES ('ext-1', 'towns')")
+        sql = psql.generate([PREF, lrow(type='市')], [PREF, lrow(type='町')])
+        con.executescript(sql); con.executescript(sql)
+        self.assertEqual(self.cats(con, 'ext-1'), {'cities'})
+    def test_type_change_to_prefecture_drops_prefecture_tag(self):
+        # 【実装の不足を示す失敗するテスト】市->都道府県では都道府県タグ(北海道)の有無も種別に依存する(tags() は
+        # 都道府県行に付けない)が、付け替えの DELETE は旧種別タグしか消さないため、都道府県タグが残る。
+        # 同じ理由で LOCAL->国の機関・独立行政法人でも都道府県タグが残るはず(#121)
+        con = self.db()
+        con.execute("INSERT INTO site_categories VALUES ('pb-011002', 'cities')")
+        con.execute("INSERT INTO site_tags VALUES ('pb-011002', '市', 'City')")
+        con.execute("INSERT INTO site_tags VALUES ('pb-011002', '北海道', 'Hokkaido')")
+        sql = psql.generate([PREF, lrow(type='都道府県')], [PREF, lrow(type='市')])
+        con.executescript(sql)
+        self.assertEqual(self.cats(con, 'pb-011002'), {'prefectures'})
+        self.assertEqual(self.tags(con, 'pb-011002'), {'都道府県'})
 
 class Reach(unittest.TestCase):
     ROW = {'host': 'city.x.lg.jp'}
