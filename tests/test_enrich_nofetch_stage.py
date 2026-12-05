@@ -1,4 +1,4 @@
-"""取得しない段(scripts/enrich/nofetch_stage.py)(#305)。D1 は実マイグレーション(0032/0036/0040/0043)から作った
+"""取得しない段(scripts/enrich/nofetch_stage.py)(#305)。D1 は実マイグレーション(0032/0036/0040/0045)から作った
 in-memory SQLite、Wikidata は全て偽関数/偽 http_get で差し替える。実 API・本番 D1・対象サイトへの取得は一切しない。
 
 観点表(確認項目 -> 対応テスト名):
@@ -48,8 +48,8 @@ in-memory SQLite、Wikidata は全て偽関数/偽 http_get で差し替える�
        WikidataClient.test_paging_cap_is_a_lookup_error_not_no_material
   掲載段で material_source のある行のメディアジョブが excluded になること(通常行は従来どおり)
     -> tests/test_enrich_nofetch_publish.py の PublishNoFetch
-  migration 0043 が空 DB に適用できること / preflight(列が無い場合に nofetch 段を含む実行が止まること)
-    -> tests/test_enrich_nofetch_publish.py の Migration0043 / Preflight
+  migration 0045 が空 DB に適用できること / preflight(列が無い場合に nofetch 段を含む実行が止まること)
+    -> tests/test_enrich_nofetch_publish.py の Migration0045 / Preflight
 """
 import datetime
 import json
@@ -69,7 +69,7 @@ from progress_identity import progress_identity_key
 PROGRESS_DDL = re.search(r'CREATE TABLE IF NOT EXISTS url_progress \(.*?\n\);', (ROOT / 'migrations' / '0032_url_progress.sql').read_text(encoding='utf-8'), re.S).group(0)
 CAND_DDL = (ROOT / 'migrations' / '0036_url_candidates.sql').read_text(encoding='utf-8')
 SITE_NAME_SQL = (ROOT / 'migrations' / '0040_url_candidates_site_name.sql').read_text(encoding='utf-8')
-MATERIAL_SQL = (ROOT / 'migrations' / '0043_url_candidates_material_source.sql').read_text(encoding='utf-8')
+MATERIAL_SQL = (ROOT / 'migrations' / '0045_url_candidates_material_source.sql').read_text(encoding='utf-8')
 T0 = datetime.datetime(2026, 11, 24, 12, 0, 0)
 OLD = '2026-11-24 00:00:00'
 

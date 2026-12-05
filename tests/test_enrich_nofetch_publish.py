@@ -1,4 +1,4 @@
-"""#305 の掲載段・migration 0043・preflight。観点表は tests/test_enrich_nofetch_stage.py の冒頭コメントにある。
+"""#305 の掲載段・migration 0045・preflight。観点表は tests/test_enrich_nofetch_stage.py の冒頭コメントにある。
 D1 は実マイグレーション全部から作った in-memory SQLite(test_enrich_publish_stage.FakeD1)。ネットワーク・本番には出ない。"""
 import sqlite3
 import sys
@@ -14,7 +14,7 @@ import enrich_online as eo
 import publish_stage as ps
 from test_enrich_publish_stage import FakeD1, add_candidate
 
-MATERIAL_SQL = (ROOT / 'migrations' / '0043_url_candidates_material_source.sql').read_text(encoding='utf-8')
+MATERIAL_SQL = (ROOT / 'migrations' / '0045_url_candidates_material_source.sql').read_text(encoding='utf-8')
 
 
 def jobs(d1, sid):
@@ -116,7 +116,7 @@ class RunnerStopped(unittest.TestCase):
         self.assertEqual(code, 0)
 
 
-class Migration0043(unittest.TestCase):
+class Migration0045(unittest.TestCase):
     def test_applies_to_a_fresh_candidates_table_and_preserves_rows(self):
         db = sqlite3.connect(':memory:')
         db.executescript((ROOT / 'migrations' / '0036_url_candidates.sql').read_text(encoding='utf-8'))
@@ -154,7 +154,7 @@ class Preflight(unittest.TestCase):
             self.preflight(apply=True)
         self.assertEqual(cm.exception.code, 1)
         self.assertIn('material_source', cm.exception.message)
-        self.assertIn('migration 0043', cm.exception.message)
+        self.assertIn('migration 0045', cm.exception.message)
 
     def test_missing_material_source_warns_only_on_dry_run(self):
         self.d1.db.execute('ALTER TABLE url_candidates DROP COLUMN material_source')

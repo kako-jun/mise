@@ -20,7 +20,7 @@
 
 ## 取得しない段（#305）
 
-`scripts/enrich/nofetch_stage.py`（`run(client, *, limit, apply, log, wikidata=)`）。取得段が `blocked` にした行（`url_candidates.reject_reason` が `robots` または `http_403`）を対象ページを取らずに掲載へ進める経路。ランナーでは取得段と判定段の間（`--nofetch-limit` 既定 30）。前提: migration 0043（`url_candidates.material_source`）が本番に適用済みであること（preflight が検査する）。
+`scripts/enrich/nofetch_stage.py`（`run(client, *, limit, apply, log, wikidata=)`）。取得段が `blocked` にした行（`url_candidates.reject_reason` が `robots` または `http_403`）を対象ページを取らずに掲載へ進める経路。ランナーでは取得段と判定段の間（`--nofetch-limit` 既定 30）。前提: migration 0045（`url_candidates.material_source`）が本番に適用済みであること（preflight が検査する）。
 
 - 拒否されたページは取得しない。User-Agent の偽装もしない。403 の行を同じ経路に入れる根拠は decisions.md の #305 の行（取得段で robots 拒否と同じ `blocked` に振り分けられ、#306 の決定が両者を一体で #305 に委ねた）。
 - 材料は Wikidata のみ実装済み: 公式サイト（P856）の URL を正規化してホストキーが一致する項目の日英ラベル・説明（CC0）を、WDQS へ直列・5 秒間隔・`MiseResearchBot` の UA で引く（`discover_wikidata` の作法。キャッシュファイルは作らない）。対象オリジンへは一切リクエストしない。リンク元ページのリンク文字・周辺文は保存先が無いため未実装、LLM の知識は「広く知られたサービス」の線引きが決められないため使わない（どちらも #305 の論点）。

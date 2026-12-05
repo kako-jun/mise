@@ -12,7 +12,7 @@
 - HTTP 403 の行も同じ経路に入れる。根拠: 取得段で robots 拒否と同じ 'blocked' に振り分けられており、
   decisions.md の #306 の行が「robots 拒否と 403 の扱いは #305」と一体で委ねている。403 はサーバー側の
   取得拒否であり、ページを取らずに済ませる理由は robots 拒否と同じ。
-- 説明の出所は url_candidates.material_source に記録する(migration 0043。例 'wikidata:Q866')。
+- 説明の出所は url_candidates.material_source に記録する(migration 0045。例 'wikidata:Q866')。
   判定段の書き込みはこの列に触れないので、再処理や訂正でも通常の取得行と区別できる。
 - 審査は従来どおり: この段は材料を title / description / text_head に置いて 'fetched' にするだけで、
   スパム・成人向けの判定は判定段(LLM + approve_policy)、ブロックリスト・取り下げ申請のガードは掲載段が担う。

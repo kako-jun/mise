@@ -198,7 +198,7 @@ def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=Non
             raise Stop(1, msg)
         out('WARNING ' + msg)
     if nofetch_active and 'material_source' not in cols:
-        msg = 'pre-flight: url_candidates.material_source が無い。migration 0043 を先に本番へ適用してから実行する'
+        msg = 'pre-flight: url_candidates.material_source が無い。migration 0045 を先に本番へ適用してから実行する'
         if apply:
             raise Stop(1, msg)
         out('WARNING ' + msg)
