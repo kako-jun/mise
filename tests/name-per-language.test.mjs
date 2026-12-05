@@ -116,19 +116,30 @@ test('0030: refresh-search-text は name_ja / name_en を NFKC + 小文字化 + 
   assert.match(searchText(todo[0]), /^plain 1 abc名 theo /);
 });
 
-test('0030: thumb / favicon 列の更新で sites のトリガは発火しない・UPDATE トリガは UPDATE OF で列を限る', () => {
+test('0030: thumb / favicon 列の更新で発火するのは media ジョブ同期だけ・他の UPDATE トリガは UPDATE OF で列を限る', () => {
   const db = mkDb(); seed(db); ready(db); db.exec("INSERT INTO sites_fts(sites_fts) VALUES ('rebuild')");
   db.prepare('UPDATE sites SET name_ja=? WHERE id=?').run('日本名', 's2');
+  const exempt = [];
   for (const t of db.prepare("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name='sites'").all()) {
     if (!/AFTER UPDATE|BEFORE UPDATE/i.test(t.sql)) continue;
+    // 例外は 0033/0035 の sites_media_jobs_media_au だけ: site_media_jobs を公開ポインタ
+    // （favicon_path / thumb_path）に同期するのが仕事なので、この 2 列の更新で発火するのが設計どおり。
+    // search_text / FTS / 集計（0026）系が thumb / favicon 列で発火しないこと、という保護意図は他の全トリガで維持する。
+    if (t.name === 'sites_media_jobs_media_au') { exempt.push(t.name); continue; }
     assert.match(t.sql, /UPDATE OF/i, t.name);
     assert.doesNotMatch(t.sql.split(/ ON sites/i)[0], /thumb_|favicon/i, t.name);
   }
+  assert.deepEqual(exempt, ['sites_media_jobs_media_au']);   // 例外はこの 1 本だけ
   const before = JSON.stringify([db.prepare('SELECT * FROM scope_counts ORDER BY scope').all(), db.prepare('SELECT * FROM category_counts ORDER BY category_id, scope').all(), st(db)]);
   const n0 = db.prepare('SELECT total_changes() AS n').get().n;
   db.prepare('UPDATE sites SET thumb_path=?, thumb_lqip=?, thumb_captured_at=?, favicon_path=? WHERE id=?').run('x.webp', 'l', '2026-11-20T00:00:00Z', '/icons/a', 's2');
-  assert.equal(db.prepare('SELECT total_changes() AS n').get().n - n0, 1);
+  // 3 = sites 本体 1 + media ジョブ同期 2（favicon / thumbnail 両ジョブが pending→ok になる）。
+  // thumb_lqip / thumb_captured_at はどのトリガの UPDATE OF にも含まれない。集計・search_text・FTS は書かれない。
+  assert.equal(db.prepare('SELECT total_changes() AS n').get().n - n0, 3);
   assert.equal(JSON.stringify([db.prepare('SELECT * FROM scope_counts ORDER BY scope').all(), db.prepare('SELECT * FROM category_counts ORDER BY category_id, scope').all(), st(db)]), before);
+  const jobs = Object.fromEntries(db.prepare("SELECT kind, state, asset_key FROM site_media_jobs WHERE site_id='s2'").all().map(j => [j.kind, j]));
+  assert.deepEqual({ ...jobs.favicon }, { kind: 'favicon', state: 'ok', asset_key: '/icons/a' });
+  assert.deepEqual({ ...jobs.thumbnail }, { kind: 'thumbnail', state: 'ok', asset_key: 'x.webp' });
   // 集計（0026）は name_ja / name_en の更新で動かない（search_text と FTS だけが追従する）
   const counts = () => JSON.stringify([db.prepare('SELECT * FROM scope_counts ORDER BY scope').all(), db.prepare('SELECT * FROM category_counts ORDER BY category_id, scope').all()]);
   const c0 = counts();
