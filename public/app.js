@@ -504,7 +504,11 @@ function showDirectoryNow(path, updateHistory, preserveSsr) {
   const crumbs=$('#breadcrumbs'), box=$('#categories'), siteBox=$('#directory-sites'); crumbs.replaceChildren(); box.replaceChildren();
   if(path.length) {
     crumbs.append(link(t('top'),[],()=>{logActivity('cd /');openCategory([]);resetGlobe();}));
-    path.forEach((id,i)=>{ crumbs.append(' › '); const c=categories.find(x=>x.id===id); if(i===path.length-1) crumbs.append(document.createTextNode(name(c))); else crumbs.append(link(name(c),path.slice(0,i+1),()=>{logActivity(`cd /${path.slice(0,i+1).join('/')}`);openCategory(path.slice(0,i+1));})); });
+    path.forEach((id,i)=>{ crumbs.append(' › '); const c=categories.find(x=>x.id===id); const label=name(c);
+      // 両言語とも名前が無いカテゴリは空リンクにせず、id をテキストで出す（#346。#328 の末端側と同じ流儀。階層の段数と区切りも保つ）
+      if(i===path.length-1) crumbs.append(document.createTextNode(label||id));
+      else if(label) crumbs.append(link(label,path.slice(0,i+1),()=>{logActivity(`cd /${path.slice(0,i+1).join('/')}`);openCategory(path.slice(0,i+1));}));
+      else crumbs.append(id); });
   }
   const children=categories.filter(c=>c.parent_id===(path.at(-1)??null));
   for(const c of children) { if(c===globalThis.MiseFeedEntry.recentFolder) { box.append(renderRecentFolder(c)); continue; } const next=[...path,c.id], div=document.createElement('div'),h=document.createElement('h2'); div.className='category'+(c.site_count?'':' is-empty'); h.append(link(`${name(c)} (${c.site_count})`,next,()=>{logActivity(`cd /${next.join('/')}`); openCategory(next);})); const hd=document.createElement('div'); hd.className='site-head'; const bl=document.createElement('span'); bl.className='site-bullet'; bl.setAttribute('aria-hidden','true'); const ci=document.createElement('span'); ci.className='site-icon cat-icon'; ci.setAttribute('aria-hidden','true'); hd.append(bl,ci,h); div.append(hd); if(!path.length){const p=document.createElement('p');p.className='sub';categories.filter(x=>x.parent_id===c.id).forEach((x,k)=>{ if(k) p.append(' / '); const s=document.createElement('span'); s.textContent=name(x); p.append(s); });div.append(p);} box.append(div); }

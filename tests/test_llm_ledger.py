@@ -405,7 +405,7 @@ class ExportTests(Base):
             self.assertNotIn(f"-- {k}", sql)
         self.assertNotIn("--remote", sql)
         self.assertNotIn("DELETE", sql)
-        self.assertIn("UPDATE sites SET adult_content=1", sql)
+        self.assertIn("UPDATE sites SET adult_content='1'", sql)   # q() は数値も文字列リテラルで出す（INTEGER 列の親和性で 1 として格納される）
 
     def test_approved_adult_classification_is_exported_to_d1_for_media_eligibility(self):
         sql = self.export()

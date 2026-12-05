@@ -4,7 +4,7 @@
   uv run python3 scripts/nightly.py [--date YYYY-MM-DD[-N]] [--max-add N(既定 0=上限なし)] [--dry-run] [--apply-prod]
 
 運用の正本は docs/operations/nightly.md。
-- 本番 D1 に触れるのは --apply-prod のときだけ（prod 段、および明示的に有効にした media 段）。既定は SQL と報告を作るだけ。
+- 本番 D1/R2 に触れるのは prod 段（--apply-prod のとき）と、明示的に有効にした favicon 段・media 段（nightly_media.py 経由で D1 のジョブ取得・記録と R2 書込み。--apply-prod が無くても起こる）。既定は SQL と報告を作るだけ。
 - 各段は冪等・再開可能。同じ --date で再実行すると、成功済みの段は飛ばして失敗した段から続ける（バッチの未精算も再開される）。
 - 決定論の段（発見・取得・承認・SQL）に LLM は使わない。LLM は判定の 1 工程（scripts/llm/pipeline.py）だけ。鍵は環境変数のみ。
 - --dry-run は外部アクセス・API・書き込みをせず、計画と見積りだけ出す。
@@ -866,7 +866,7 @@ def plan(a):
           f"  6 llm        haiku -> sonnet / mode={a.judge_mode} / 未解決の再試行 {a.llm_retries} 回" + ("(サイト固有の引用検証失敗は保留し、それ以外は停止)" if a.llm_retries > 0 else "(0: 未解決が残れば partial で止める)"), "  7 import     結果を台帳へ", "  8 approve    自動承認ポリシーを適用",
           f"  9 sql        承認済み未出荷を{('最大 %d 件' % a.max_add) if a.max_add else 'すべて'} -> var/nightly/{a.date}/approved-sites.sql", " 10 gate       生成 SQL をメモリ DB に流して整合チェック",
           " 11 prod       " + ("--apply-prod: bookmark 取得 -> 本番投入 -> 整合チェック" if a.apply_prod else "実行しない(--apply-prod なし)"),
-          " 12 favicon    " + (f"期限が来たサイトを最大 {a.favicon_limit} 件取得だけ(ローカルの var/favicons/ に置く。SQL は作らない。本番には触れない)" if a.favicon_limit > 0 else "無効(--favicon-limit 0。既定)"),
+          " 12 favicon    " + (f"nightly_media.py へ委譲し、本番 D1 の site_media_jobs から期限が来たファビコン仕事を最大 {a.favicon_limit} 件取得して R2 へ書き、結果を D1 に記録する(本番 D1/R2 に触れる)" if a.favicon_limit > 0 else "無効(--favicon-limit 0。既定)"),
           f" 13 media      本番反映後の画像取得・配信（ファビコン上限 {a.media_favicon_limit}、サムネイル上限 {a.thumbnail_limit}）",
           " 14 usage      " + ("無効(--no-usage-guard)" if a.no_usage_guard else "Cloudflare の使用量(Workers リクエスト・D1 行数。読むだけ)を込みの枠と比べる" + ("" if usage_guard.load_credentials(a.usage_env) else "。トークン未設定なので警告のみ(手順は docs/operations/usage-guard.md)"))]
     remaining = a.budget_month - spent
@@ -887,7 +887,7 @@ def parse_args(argv=None):
     ap.add_argument("--wikidata-leaves", type=int, default=3, help="discover-wikidata で 1 夜に取る葉の数(0 で無効)。本番の site_count が 100 未満の葉を優先")
     ap.add_argument("--max-links", type=int, default=300, help="discover-links の 1 シードあたりの発見上限")
     ap.add_argument("--fetch-limit", type=int, default=600)
-    ap.add_argument("--favicon-limit", type=int, default=0, help="favicon 段で 1 夜に取るサイト数の上限(0 で無効。既定)。実サイトにアクセスする。取得だけ(SQL は作らない。本番には触れない。#125)")
+    ap.add_argument("--favicon-limit", type=int, default=0, help="favicon 段で 1 夜に取るサイト数の上限(0 で無効。既定)。nightly_media.py へ委譲し、本番 D1 の site_media_jobs からジョブを取得して R2 へ書き、結果を D1 に記録する(本番 D1/R2 に触れる。#125)")
     ap.add_argument("--media-favicon-limit", type=int, default=0, help="本番掲載分のファビコン取得・配信の上限（0–100、0 で無効）")
     ap.add_argument("--thumbnail-limit", type=int, default=0, help="本番掲載分のサムネイル取得・配信の上限（0–100、0 で無効）")
     ap.add_argument("--no-usage-guard", action="store_true", help="usage 段(Cloudflare の使用量ガード。#157)を動かさない。既定は有効(トークンが無ければ警告のみで続行)")
