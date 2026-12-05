@@ -135,7 +135,7 @@ class Sql(unittest.TestCase):
         # 葉の DELETE は付けるときと同じ URL 正規化キーで対象サイトを引く(重複掲載で別 id の既存サイトにも届かせるため。#121)
         self.assertIn("DELETE FROM site_categories WHERE category_id='towns' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
         self.assertIn("='city.sapporo.jp');", sql)
-        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-011002' AND label_ja='町' AND label_en='Town';", sql)
+        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-011002' AND label_ja='町';", sql)
         self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
         self.assertIn("('pb-011002','市','City')", sql)
         # DELETE が INSERT より先(付け替え)。再適用は DELETE+INSERT OR IGNORE で冪等
@@ -153,7 +153,7 @@ class Sql(unittest.TestCase):
         sql = psql.generate([n], [o])
         self.assertIn("description_ja='独立行政法人「人事院」の公式サイト。'", sql)
         self.assertIn("DELETE FROM site_categories WHERE category_id='national-agencies' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
-        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-nat-abc' AND label_ja='国の機関' AND label_en='National government';", sql)
+        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-nat-abc' AND label_ja='国の機関';", sql)
         self.assertIn("SELECT id,'independent-agencies' FROM sites WHERE rtrim(", sql)
     def test_type_change_with_demotion_is_removal_only(self):
         # 種別変更と同時に active でなくなったら、種別変更ではなく掲載から外す処理だけ(二重処理にしない)(#121)
@@ -175,7 +175,7 @@ class Sql(unittest.TestCase):
         self.assertIn('種別変更 1 件', sql)
         self.assertIn("DELETE FROM site_categories WHERE category_id='cities' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
         self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
-        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-011002' AND label_ja='市' AND label_en='City';", sql)
+        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-011002' AND label_ja='市';", sql)
         self.assertIn("('pb-011002','行政区','Ward')", sql)
         # 行政区を載せない指定では、行政区への変更は種別変更ではなく掲載から外れる扱いになる
         sql = psql.generate([PREF, lrow(type='行政区')], [PREF, lrow()])
@@ -185,7 +185,7 @@ class Sql(unittest.TestCase):
         # 都道府県->市: 葉は prefectures->cities、都道府県タグを消し、市タグと都道府県タグ(所属)を付ける(#121)
         sql = psql.generate([dict(PREF, type='市')], [PREF])
         self.assertIn("DELETE FROM site_categories WHERE category_id='prefectures' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
-        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-010006' AND label_ja='都道府県' AND label_en='Prefecture';", sql)
+        self.assertIn("DELETE FROM site_tags WHERE site_id='pb-010006' AND label_ja='都道府県';", sql)
         self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
         self.assertIn("('pb-010006','市','City')", sql); self.assertIn("('pb-010006','北海道',NULL)", sql)  # 新台帳に都道府県行が無いので英語名は引けない
     def test_no_type_change_no_retag(self):
@@ -276,6 +276,18 @@ class SqlApply(unittest.TestCase):
         con.execute("INSERT INTO site_tags VALUES ('pb-011002', '市', 'City')")
         con.execute("INSERT INTO site_tags VALUES ('pb-011002', '北海道', 'Hokkaido')")
         sql = psql.generate([PREF, lrow(type='都道府県')], [PREF, lrow(type='市')])
+        con.executescript(sql)
+        self.assertEqual(self.cats(con, 'pb-011002'), {'prefectures'})
+        self.assertEqual(self.tags(con, 'pb-011002'), {'都道府県'})
+    def test_type_change_with_prefecture_en_rename_drops_prefecture_tag(self):
+        # 市->都道府県の種別変更と同時に都道府県の英語名も変わった差分でも、都道府県タグが消える(#121)。
+        # タグ DELETE が label_en(新台帳の pen で計算)まで条件に含むと、DB 内の旧タグ(Hokkaido)と
+        # 食い違って DELETE が外れ、タグが残っていた。DELETE は label_ja のみで引く
+        con = self.db()
+        con.execute("INSERT INTO site_categories VALUES ('pb-011002', 'cities')")
+        con.execute("INSERT INTO site_tags VALUES ('pb-011002', '市', 'City')")
+        con.execute("INSERT INTO site_tags VALUES ('pb-011002', '北海道', 'Hokkaido')")
+        sql = psql.generate([dict(PREF, name_en='Hokkaido Prefecture'), lrow(type='都道府県')], [PREF, lrow(type='市')])
         con.executescript(sql)
         self.assertEqual(self.cats(con, 'pb-011002'), {'prefectures'})
         self.assertEqual(self.tags(con, 'pb-011002'), {'都道府県'})

@@ -130,9 +130,13 @@ def generate(rows, old_rows=None, include_wards=False):
         # タグの DELETE は「旧タグ集合にあって新タグ集合に無いもの」全部: 都道府県タグは種別でも決まる
         # (都道府県行・国の機関・独立行政法人には付けない)ので、種別タグだけ消すと都道府県タグが残る(#121)
         new_tag_names = {ja for ja, _ in tags(r, pen)}
-        for ja, en in tags(o, pen):
+        for ja, _ in tags(o, pen):
             if ja in new_tag_names: continue
-            out.append(f"DELETE FROM site_tags WHERE site_id={i} AND label_ja={q(ja)}" + (f" AND label_en={q(en)}" if en else "") + ";")
+            # DELETE の条件は label_ja のみにする: 差集合の判定は label_ja 基準なのに label_en(新台帳の pen で
+            # 計算した値)を条件に含めると、都道府県の英語名が同じ差分で変わった場合に DB 内の旧タグと食い違って
+            # 消し漏れる。site_tags の主キーは (site_id, label_ja)(migrations/0007)なので、label_ja だけでも
+            # 対象が広がることはない(#121)
+            out.append(f"DELETE FROM site_tags WHERE site_id={i} AND label_ja={q(ja)};")
         out += child_sql([r], pen, leaf=True)
     for r in removed:
         i = q(site_id(r['code']))
