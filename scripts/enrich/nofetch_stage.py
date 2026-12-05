@@ -39,6 +39,8 @@ import fetcher
 from hostnames import host_key, normalize_host
 
 TARGET_REASONS = ('robots', 'http_403')   # fetch_stage.classify が 'blocked' に付ける理由のうち、この経路の対象
+TITLE_MAX = 300                            # 取得経路(features.py)と同じ上限
+DESCRIPTION_MAX = 500                      # 取得経路(features.py)と同じ上限
 TEXT_HEAD_MAX = 300                        # fetch_stage と同じ上限
 HOLD_PREFIX = 'nofetch_hold='
 WDQS_ENDPOINT = 'https://query.wikidata.org/sparql'
@@ -175,10 +177,12 @@ def build_material(wd):
     """材料 dict -> (title, description, text_head, lang, material_source) または None(ラベルが無ければ名前を作れない)。"""
     if not wd:
         return None
-    title = (wd.get('label_ja') or wd.get('label_en') or '').strip()
+    title = (wd.get('label_ja') or wd.get('label_en') or '').strip()[:TITLE_MAX]
     if not title:
         return None
-    description = (wd.get('description_ja') or wd.get('description_en') or '').strip() or None
+    description = ((wd.get('description_ja') or wd.get('description_en') or '').strip() or None)
+    if description:
+        description = description[:DESCRIPTION_MAX]
     head = '\n'.join(x for x in (title, (wd.get('description_ja') or '').strip(), (wd.get('description_en') or '').strip()) if x)
     lang = 'ja' if (wd.get('label_ja') or wd.get('description_ja')) else 'en'
     return title, description, head[:TEXT_HEAD_MAX], lang, f"wikidata:{wd['qid']}"

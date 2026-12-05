@@ -400,6 +400,17 @@ class ParseResults(unittest.TestCase):
         self.assertEqual(got['qid'], 'Q9')
 
 
+    def test_title_and_description_are_capped_like_the_fetch_path(self):
+        m = nf.build_material(wd(label_ja='あ' * 400, description_ja='い' * 600, description_en='x' * 600))
+        self.assertEqual(len(m[0]), nf.TITLE_MAX)          # 300(features.py の title と同じ)
+        self.assertEqual(len(m[1]), nf.DESCRIPTION_MAX)    # 500(features.py の description と同じ)
+        d = FakeD1()
+        k = d.add('https://cap.jp/', reject_reason='robots')
+        go(d, {'cap.jp': wd(label_ja='あ' * 400, description_ja='い' * 600)})
+        c = d.cand(k)
+        self.assertEqual((len(c['title']), len(c['description'])), (nf.TITLE_MAX, nf.DESCRIPTION_MAX))
+
+
 class BuildMaterial(unittest.TestCase):
     def test_source_format_and_text_head(self):
         self.assertEqual(nf.build_material(wd(qid='Q123')), ('エックス', '日本のサービス', 'エックス\n日本のサービス\nA service from Japan', 'ja', 'wikidata:Q123'))
