@@ -15,7 +15,7 @@
 - deferred の集計（reject_reason 別・NULL は '-'、行単位の一覧は作らず再判定しない前提と矛盾しない）
   → Deferred.test_deferred_counted_by_reason_only
 - サンプル抽出（key 順・等間隔・決定的・件数が母数を超える場合・母数で割り切れない場合）
-  → Sampling.test_evenly_spaced / test_sample_larger_than_population / test_remainder_population / test_deterministic_and_sample_one
+  → Sampling.test_evenly_spaced / test_sample_larger_than_population / test_remainder_population_spans_whole_population / test_deterministic_and_sample_one
 - 台帳なし（終了コード1）・空台帳・必須テーブル/列が欠けた台帳 → LedgerErrors.test_missing_ledger / test_empty_ledger / test_missing_table / test_missing_column
 - レポート出力先への書き込み（--report）と標準出力の関係（標準出力は要約のみ、本文はファイル）
   → ReportOutput.test_report_written_to_given_path_and_stdout_is_summary_only / test_report_parent_dir_is_created
@@ -343,16 +343,26 @@ class Sampling(unittest.TestCase):
         return [r['key'] for r in lr.plan(data(pending=rows), NOW, sample)['sample_rows']]
 
     def test_evenly_spaced(self):
-        self.assertEqual(self.keys(100, 20), [f'k{i:03d}.jp' for i in range(0, 100, 5)])
+        # 100 件・20 枠: round(i * 99 / 19) で先頭 k000 から末尾 k099 まで全体に行き渡る
+        idx = [0, 5, 10, 16, 21, 26, 31, 36, 42, 47, 52, 57, 63, 68, 73, 78, 83, 89, 94, 99]
+        self.assertEqual(self.keys(100, 20), [f'k{i:03d}.jp' for i in idx])
 
     def test_sample_larger_than_population(self):
         self.assertEqual(self.keys(5, 20), [f'k{i:03d}.jp' for i in range(5)])   # 母数を超えても全件・重複なし
         self.assertEqual(self.keys(20, 20), [f'k{i:03d}.jp' for i in range(20)])
 
-    def test_remainder_population(self):
-        # 41 件・20 枠: step=2 で先頭から 20 件（末尾 k040 は入らない）。39 件なら step=1 で先頭 20 件
-        self.assertEqual(self.keys(41, 20), [f'k{i:03d}.jp' for i in range(0, 40, 2)])
-        self.assertEqual(self.keys(39, 20), [f'k{i:03d}.jp' for i in range(20)])
+    def test_remainder_population_spans_whole_population(self):
+        # 割り切れない母数でも末尾が系統的に落ちないこと（旧方式 step=len//sample の切り捨てでは
+        # 88 件・20 枠で末尾 11 件、30 枠では末尾約 1/3 が原理的に選ばれなかった）
+        for n, sample in ((88, 20), (88, 30), (41, 20), (39, 20)):
+            got = self.keys(n, sample)
+            self.assertEqual(len(got), sample, (n, sample))
+            self.assertEqual(len(set(got)), sample, (n, sample))   # 重複なし
+            self.assertEqual(got[0], 'k000.jp', (n, sample))        # 先頭が選ばれる
+            self.assertEqual(got[-1], f'k{n - 1:03d}.jp', (n, sample))   # 末尾が選ばれる
+            idx = [int(k[1:4]) for k in got]
+            self.assertTrue(any(n // 3 <= i < 2 * n // 3 for i in idx), (n, sample, idx))   # 中間帯も選ばれる
+            self.assertEqual(idx, sorted(idx), (n, sample))   # key 順のまま
 
     def test_deterministic_and_sample_one(self):
         self.assertEqual(self.keys(50, 7), self.keys(50, 7))

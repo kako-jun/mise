@@ -27,7 +27,8 @@ The one output is a Markdown report under var/ (git-ignored), shaped so it can b
     and rows that used up their attempts are counted separately. This script never re-fetches.
   - deferred (frontier.state='deferred'): counted by reject_reason only. Per the #50 policy these rows (pages
     under shared services) are not re-judged, so there is no per-row list.
-  - a sample table of pending rows (key order, evenly spaced like run.py report, never score order) with empty
+  - a sample table of pending rows (key order, evenly spaced over the whole population with the first and
+    last rows included, never score order) with empty
     verdict / note columns: the form in which a human records the sample check in Issue #132.
 """
 import argparse
@@ -158,11 +159,25 @@ def plan(data, now, sample=20):
             backing_off += 1
         else:
             retryable.append({**r, "cause": cause_of(r)})
-    step = max(1, len(pending) // max(sample, 1)) if pending else 1
     return {"by_verdict_conf": by_verdict_conf, "suspect_kinds": suspect_kinds, "policy": policy,
             "public_rows": public_rows, "causes": causes, "retryable": retryable,
             "backing_off": backing_off, "exhausted": exhausted,
-            "sample_rows": pending[::step][:sample] if pending else []}
+            "sample_rows": sample_rows(pending, sample)}
+
+
+def sample_rows(rows, sample):
+    """Evenly spaced over the whole population, first and last row included (never a fixed integer step:
+    pending[::step] with step = len // sample systematically drops the tail whenever len % sample != 0,
+    and the sample check feeds the criteria decision, so a systematic bias is not acceptable).
+    Index i is round(i * (n - 1) / (sample - 1)), so the picks always span the full key-ordered list."""
+    n = len(rows)
+    if n == 0 or sample < 1:
+        return []
+    if sample >= n:
+        return list(rows)
+    if sample == 1:
+        return [rows[0]]
+    return [rows[round(i * (n - 1) / (sample - 1))] for i in range(sample)]
 
 
 def _cell(text):
@@ -254,7 +269,7 @@ def build_report(data, p, now, db_label, sample=20):
     lines += ["",
               f"## サンプル確認の記録（pending から等間隔で {len(p['sample_rows'])} 件）",
               "",
-              "key 順に等間隔で抜く（score 順は使わない）。中身を見た結果を「判定」「メモ」に記入し、"
+              "key 順に、母集団全体へ行き渡る等間隔（先頭と末尾を含む）で抜く（score 順は使わない）。中身を見た結果を「判定」「メモ」に記入し、"
               "この表を Issue #132 に貼る。判定の値は 承認 / 却下 / 裏取りへ のいずれか。",
               ""]
     if not p["sample_rows"]:
