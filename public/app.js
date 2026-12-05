@@ -637,8 +637,12 @@ function showResultsNow(query) {
   const tagKeys=currentTags.map(tg=>tg.key), cat=tagKeys.length ? tagPath.at(-1) : undefined;
   setResultTitle(query); $('#empty').hidden=true;
   const resultPage=pageFromLocation();
-  startList({ key:`${currentScope}|?q|${query}|${tagKeys.join('\n')}|${cat??''}|${resultPage}`, ul:$('#result-list'), foot:$('#result-foot'), params:{q:query,...(tagKeys.length?{tag:tagKeys}:{}),...(cat?{category:cat}:{})}, startPage:resultPage, showCategories:true,
-    onTotal:total=>{ $('#empty').hidden=!!total; if(activeList) resolveTagLabels(activeList.items); } });
+  // ローマ字検索（#9）: ローマ字の語はブラウザ側でカタカナに変換してから検索へ渡す（public/romaji.js）。見出し・URL・入力欄は利用者の入力のまま。
+  // 変換した検索が 0 件なら、変換前の入力でもう一度だけ検索する（youtube のような英字の固有名詞を変換が壊さないための受け皿。空表示は受け皿の結果が出るまで出さない）。
+  const converted=globalThis.MiseRomaji ? globalThis.MiseRomaji.expandQuery(query) : query;
+  const run=(q,raw)=>startList({ key:`${currentScope}|?q|${query}|${tagKeys.join('\n')}|${cat??''}|${resultPage}${raw?'|raw':''}`, ul:$('#result-list'), foot:$('#result-foot'), params:{q,...(tagKeys.length?{tag:tagKeys}:{}),...(cat?{category:cat}:{})}, startPage:resultPage, showCategories:true,
+    onTotal:total=>{ const retry=!total && !raw && q!==query; $('#empty').hidden=!!total || retry; if(activeList) resolveTagLabels(activeList.items); if(retry) run(query,true); } });
+  run(converted,false);
 }
 function updateSearch() {
   const q=$('#query').value.trim();

@@ -101,6 +101,35 @@ app.get('/api/progress', async c => {
   const total = await c.env.DB.prepare(`SELECT COUNT(*) AS total ${from}${filterSql}`).bind(...values).first();
   return c.json({ results, total: total.total, offset, limit });
 });
+// 審議コーナー(#53)の公開投影(council_posts、0046)。合議の内部記録は公開コードから絶対に読まない:
+// ここが読むのは、公開してよい項目だけを合議段の後段(council_stage)が写した表だけ。
+// 載るのは表示名・ホスト名・3 匹の猫の票と理由・決定・成人向け属性のみ(モデル名・申請者情報は投影されない)。
+app.get('/api/council', async c => {
+  const raw = c.req.query('offset') ?? '0', limitRaw = c.req.query('limit') ?? '50';
+  if (!/^\d{1,7}$/.test(raw) || !/^\d{1,3}$/.test(limitRaw)) return c.json({ error: 'invalid pagination' }, 400);
+  const offset = Number(raw), limit = Number(limitRaw);
+  if (limit < 1 || limit > 100 || offset > 1000000) return c.json({ error: 'invalid pagination' }, 400);
+  const q = (c.req.query('q') ?? '').trim();
+  const state = c.req.query('state') ?? 'all', decision = c.req.query('decision') ?? 'all';
+  if (q.length > 100 || !['all', 'decided', 'meeting'].includes(state) || !['all', 'approve', 'reject'].includes(decision)) return c.json({ error: 'invalid filter' }, 400);
+  const where = [], values = [];
+  if (q) {
+    const escaped = `%${q.replace(/[\\%_]/g, ch => `\\${ch}`)}%`;
+    where.push("(name LIKE ? ESCAPE '\\' OR host LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')");
+    values.push(escaped, escaped, escaped);
+  }
+  if (state !== 'all') { where.push('status=?'); values.push(state); }
+  if (decision !== 'all') { where.push('decision=?'); values.push(decision); }
+  const filterSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+  const { results } = await c.env.DB.prepare(`
+    SELECT identity_key, url, host, name, status, decision,
+      shiro_vote, shiro_reason, kuro_vote, kuro_reason, yomogi_vote, yomogi_reason,
+      adult, decided_at, updated_at
+    FROM council_posts${filterSql}
+    ORDER BY datetime(updated_at) DESC, identity_key LIMIT ? OFFSET ?`).bind(...values, limit, offset).all();
+  const total = await c.env.DB.prepare(`SELECT COUNT(*) AS total FROM council_posts${filterSql}`).bind(...values).first();
+  return c.json({ results, total: total.total, offset, limit });
+});
 // 申請の受付(推薦 add・取り下げ remove・訂正 correct)。受付のみで読み出しAPIは無い。docs/operations/requests.md
 const NOJS = `<!doctype html><meta charset="utf-8"><title>MISE</title><p>JavaScript を有効にして送信してください。</p><p>Please enable JavaScript to send this form.</p>`;
 app.post('/api/requests', async c => {
