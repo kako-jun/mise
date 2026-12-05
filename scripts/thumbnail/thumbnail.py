@@ -58,7 +58,7 @@ MAX_CRAWL_DELAY = 30          # Crawl-delay を尊重する上限(秒)。fetcher
 DEFAULT_PER_DAY = 3000        # 1 日の上限(撮影の試行数。成功・失敗とも数える)
 DEFAULT_CONCURRENCY = 2
 # 再撮影キューの優先トリガ(#130 残件)。期限(月次)より先に撮る条件。閲覧数は手元で集計した累計を import で取り込む(自動収集はしない)
-VIEW_TRIGGER_MIN_VIEWS = 20           # 閲覧トリガ: 前回の閲覧トリガ成立(成功)時点からこの回数以上見られたら
+VIEW_TRIGGER_MIN_VIEWS = 20           # 閲覧トリガ: 前回の閲覧トリガ成立(成功)時点からこの回数以上見られたら(実装で定めた初期値。14 日・7 日は #130 本文由来)
 VIEW_TRIGGER_MIN_IMAGE_AGE_DAYS = 14  # 閲覧トリガ: 現在の画像が撮影からこの日数を超えていたら
 VIEW_TRIGGER_COOLDOWN_DAYS = 7        # 閲覧トリガ: サイトごとの冷却(前回の閲覧トリガ成立からこの日数は再成立しない)
 STORE_LABELS = ('local', 'r2-local', 'r2-remote')
@@ -402,8 +402,9 @@ def open_readonly(path):
 
 def import_sites(db, rows):
     """rows: [(site_id, url)] または dict({id|site_id, url, source_updated_at?, view_count?})。
-    URL は更新し、状態・除外は保つ。source_updated_at は値があるときだけ上書きし(無い入力で既知の値を消さない)、
-    view_count は手元で集計した累計として大きい方を採る(古い集計ファイルで数が戻らない)。"""
+    URL は更新し、状態・除外は保つ。source_updated_at と view_count はどちらも前進のみ(古い入力ファイルで既知の値が後退しない):
+    source_updated_at は ISO 形式の文字列比較で大きい方を採る(日付のみ '2026-06-20' と日時の混在でも、辞書順がほぼ時系列順になる前提。
+    同日内の順序は日付のみでは付けられない粒度の限界がある)、view_count は手元で集計した累計として大きい方を採る。"""
     for row in rows:
         if isinstance(row, dict):
             sid = row.get('id') or row.get('site_id'); url = row.get('url')
@@ -414,7 +415,7 @@ def import_sites(db, rows):
             sid, url = row; updated = None; views = 0
         db.execute('INSERT INTO thumbs(site_id,url,source_updated_at,view_count) VALUES(?,?,?,?) '
                    'ON CONFLICT(site_id) DO UPDATE SET url=excluded.url, '
-                   'source_updated_at=COALESCE(excluded.source_updated_at, thumbs.source_updated_at), '
+                   "source_updated_at=CASE WHEN COALESCE(excluded.source_updated_at, '') > COALESCE(thumbs.source_updated_at, '') THEN excluded.source_updated_at ELSE thumbs.source_updated_at END, "
                    'view_count=MAX(thumbs.view_count, excluded.view_count)', (sid, url, updated, views))
     db.commit()
     return len(rows)
@@ -536,7 +537,9 @@ def _due_key(item):
 
 def due_sites(db, now, limit, site_ids=None):
     """今撮るサイト。除外は含めない。優先順位は reshoot_reason(未撮影 → 更新検知 → 閲覧トリガ → 期限の古い順)。
-    1 サイト 1 行なので、理由が複数立っても重複はしない(最も優先の理由を 1 つだけ付ける)。"""
+    1 サイト 1 行なので、理由が複数立っても重複はしない(最も優先の理由を 1 つだけ付ける)。
+    注: 候補の絞り込みだけ SQL で行い、理由判定と並べ替えは全行を Python 側で走査する(status の内訳集計も同じ)。
+    現在の台帳規模(数千行)では問題にならないが、桁で増えたら判定を SQL 側へ寄せる再考が要る。"""
     scope, ids = favicon.site_filter(site_ids)
     rows = db.execute(
         'SELECT * FROM thumbs WHERE exclude=0 AND (captured_at IS NULL OR state=\'ok\' OR next_check_at IS NULL OR next_check_at <= ?)'
@@ -846,9 +849,14 @@ def make_store(a):
 
 def load_sites(path):
     """[{id, url, source_updated_at?, view_count?}] の JSON。id・url 以外は任意(旧形式 {id,url} のままでもよい)。
+    id は site_id キーでも受け、ここで id へ正規化する(呼び出し側・import_sites は id 前提でよい)。
     source_updated_at は data/source-updated.json(D1 の sites.source_updated_at 由来)と同じ形、view_count は手元で集計した閲覧数の累計。"""
     data = json.loads(Path(path).read_text(encoding='utf-8'))
-    return [r for r in data if r.get('id') and r.get('url')]
+    out = []
+    for r in data:
+        if (r.get('id') or r.get('site_id')) and r.get('url'):
+            out.append(dict(r, id=r.get('id') or r.get('site_id')))
+    return out
 
 
 def main(argv=None):
@@ -966,8 +974,8 @@ def main(argv=None):
                 rs = reshoot_reason(r, now)
                 if rs in ('update', 'view'):
                     reasons[rs] = reasons.get(rs, 0) + 1
-            print(f"reshoot_update\t{reasons.get('update', 0)}")   # 期限前に撮る優先分(更新検知)
-            print(f"reshoot_view\t{reasons.get('view', 0)}")       # 期限前に撮る優先分(閲覧トリガ成立)
+            print(f"reshoot_update\t{reasons.get('update', 0)}")   # 今の選定理由が更新検知の件数(期限到来済みで理由が update のものも含む)
+            print(f"reshoot_view\t{reasons.get('view', 0)}")       # 今の選定理由が閲覧トリガ成立の件数(同上)
             print(f'today\t{used_today(db, now)}')
     return 0
 
