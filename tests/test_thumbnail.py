@@ -1114,5 +1114,71 @@ class ReshootPerDayAndReporting(unittest.TestCase):
                 self.assertIn(f'{sid}\t{reason}\t', s)   # dry-run 一覧に理由が出る
 
 
+class ReshootImportSourceForwardOnly(unittest.TestCase):
+    """import の source_updated_at は前進のみ(#130 レビュー): 既知の値より古い dict/JSON を取り込んでも巻き戻らず、新しい値では前進する。"""
+    def setUp(self):
+        self.db = T.connect(':memory:'); self.addCleanup(self.db.close)
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-20T00:00:00Z'}])
+
+    def test_older_dict_value_does_not_roll_back_and_newer_advances(self):
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-19T00:00:00Z'}])   # 1 日古い集計ファイル
+        self.assertEqual(_row(self.db, 'a')['source_updated_at'], '2026-11-20T00:00:00Z')
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-01'}])   # 日付だけの古い値でも巻き戻らない
+        self.assertEqual(_row(self.db, 'a')['source_updated_at'], '2026-11-20T00:00:00Z')
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-20T00:00:00Z'}])   # 同じ値はそのまま
+        self.assertEqual(_row(self.db, 'a')['source_updated_at'], '2026-11-20T00:00:00Z')
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-21T00:00:00Z'}])   # 新しい値では前進する
+        self.assertEqual(_row(self.db, 'a')['source_updated_at'], '2026-11-21T00:00:00Z')
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-20T12:00:00Z'}])   # 前進した後は、間の値でも戻らない
+        self.assertEqual(_row(self.db, 'a')['source_updated_at'], '2026-11-21T00:00:00Z')
+
+    def test_older_json_file_via_cli_does_not_roll_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            dbp = str(Path(d) / 't.sqlite'); db = T.connect(dbp)
+            T.import_sites(db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-20T00:00:00Z'}]); db.close()
+            f = Path(d) / 's.json'
+            f.write_text(json.dumps([{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-15T00:00:00Z'}]))
+            with contextlib.redirect_stdout(io.StringIO()):
+                T.main(['--db', dbp, 'import', '--sites', str(f)])
+            db = T.connect(dbp); self.addCleanup(db.close)
+            self.assertEqual(_row(db, 'a')['source_updated_at'], '2026-11-20T00:00:00Z')   # 古い JSON では巻き戻らない
+            f.write_text(json.dumps([{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-22T00:00:00Z'}]))
+            with contextlib.redirect_stdout(io.StringIO()):
+                T.main(['--db', dbp, 'import', '--sites', str(f)])
+            self.assertEqual(_row(db, 'a')['source_updated_at'], '2026-11-22T00:00:00Z')   # 新しい JSON では前進する
+
+
+class ReshootViewFailureRetry(unittest.TestCase):
+    """閲覧トリガ失敗後の実効挙動(#130 レビュー確定仕様): 冷却 7 日はトリガ再成立の条件であって再撮影自体の間隔ではない。
+    一時的な失敗の再試行間隔(3 日)が明ければ、サイトは理由 'due' として選定される(view としては冷却中ゆえ再成立しない)。"""
+    def setUp(self):
+        self.db = T.connect(':memory:'); self.addCleanup(self.db.close)
+        self.dir = tempfile.TemporaryDirectory(); self.addCleanup(self.dir.cleanup)
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'view_count': 45}])
+        _set(self.db, 'a', state='ok', captured_at=_iso(T0 - datetime.timedelta(days=20)),
+             next_check_at=_iso(T0 + datetime.timedelta(days=10)), view_baseline=5)
+
+    def test_failed_view_trigger_is_reshot_as_due_after_retry_interval(self):
+        self.assertEqual(T.reshoot_reason(_row(self.db, 'a'), T0), 'view')   # 前提: T0 では閲覧トリガが成立している
+        out = T.record(self.db, T.LocalDirStore(self.dir.name), _row(self.db, 'a'), {'status': 'error', 'error': 'timeout'}, T0, reason='view')
+        self.assertEqual(out, 'error')
+        r = _row(self.db, 'a')
+        self.assertEqual((r['state'], r['next_check_at'], r['view_triggered_at'], r['view_baseline']),
+                         ('failed', _iso(T0 + datetime.timedelta(days=T.RETRY_DAYS)), _iso(T0), 5))   # 再試行は 3 日後、baseline は未消費
+        # 再試行間隔が明けるまでは選定されない(再試行待ちの前倒し禁止)
+        self.assertEqual(T.due_sites(self.db, T0 + datetime.timedelta(days=2), 10), [])
+        self.assertIsNone(T.reshoot_reason(_row(self.db, 'a'), T0 + datetime.timedelta(days=2)))
+        # 3 日後: 冷却(7 日)の途中でも、理由 'due' として選定される(再撮影自体は冷却に縛られない)
+        at3 = T0 + datetime.timedelta(days=3)
+        self.assertFalse(T.view_triggered(_row(self.db, 'a'), at3))   # view としては再成立していない
+        self.assertEqual([x['site_id'] for x in T.due_sites(self.db, at3, 10)], ['a'])
+        self.assertEqual(T.reshoot_reason(_row(self.db, 'a'), at3), 'due')
+        # 冷却期間中(6 日目)も view にはならず、due のまま選定され続ける
+        at6 = T0 + datetime.timedelta(days=6)
+        self.assertFalse(T.view_triggered(_row(self.db, 'a'), at6))
+        self.assertEqual(T.reshoot_reason(_row(self.db, 'a'), at6), 'due')
+        self.assertEqual([x['site_id'] for x in T.due_sites(self.db, at6, 10)], ['a'])
+
+
 if __name__ == '__main__':
     unittest.main()
