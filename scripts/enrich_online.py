@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""オンライン補強ランナー: 取得 -> 判定 -> 合議 -> 掲載を本番 D1 だけを正本にして回す(scripts/enrich/ の 4 段を束ねる)。
+"""オンライン補強ランナー: 取得 -> 取得しない段(#305) -> 判定 -> 合議 -> 掲載を本番 D1 だけを正本にして回す(scripts/enrich/ の段を束ねる)。
 
 ローカルに状態を持たない(ファイル・チェックポイント・ログを作らない)。出力は標準出力だけ。
 続きの位置は url_progress の状態そのもの、排他は D1 discovery_cursors のリース(source='lease', cursor_key='enrich')。
 
-  uv run python scripts/enrich_online.py [--stages fetch,judge,deliberate,requalify,publish] [--limit N | --fetch-limit/--judge-limit/--deliberate-limit/--publish-limit N]
+  uv run python scripts/enrich_online.py [--stages fetch,nofetch,judge,deliberate,requalify,publish] [--limit N | --fetch-limit/--nofetch-limit/--judge-limit/--deliberate-limit/--publish-limit N]
                                          [--rounds N] [--max-seconds S] [--budget-month USD] [--judge-concurrency 1..4] [--priority leaf|none] [--dry-run | --apply]
 
 既定は --dry-run(読むだけ。1 回だけ回し、各段の対象件数を出す)。--apply で書く。--rounds 0 は「残りが無くなるか停止条件まで」。
@@ -24,10 +24,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import discover_online as do
-from enrich import deliberate_stage, fetch_stage, judge_stage, priority as prio, publish_stage
+from enrich import deliberate_stage, fetch_stage, judge_stage, nofetch_stage, priority as prio, publish_stage
 
-STAGES = ('fetch', 'judge', 'deliberate', 'requalify', 'publish')
-DEFAULT_LIMITS = {'fetch': 60, 'judge': 30, 'deliberate': 20, 'requalify': 20, 'publish': 60}
+STAGES = ('fetch', 'nofetch', 'judge', 'deliberate', 'requalify', 'publish')
+DEFAULT_LIMITS = {'fetch': 60, 'nofetch': 30, 'judge': 30, 'deliberate': 20, 'requalify': 20, 'publish': 60}
 STATES = ('discovered', 'queued', 'fetched', 'reviewing', 'candidate', 'approved', 'rejected', 'failed', 'blocked', 'published')
 LEASE_KEY = 'enrich'
 LEASE_TTL = 1800
@@ -167,7 +167,7 @@ def fmt_summary(start, end, out):
         out(f'  {s:<12}{a:>9}{b:>9}{b - a:>+9}')
 
 
-def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=None):
+def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=None, nofetch_active=False):
     llm_active = judge_active if llm_active is None else llm_active   # reserve 行の検査は LLM を使う段(判定・合議)があるとき
     counts = progress_counts(client)
     sites = client.query('SELECT COUNT(*) AS n FROM sites')[0]['n']
@@ -194,6 +194,11 @@ def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=Non
     cols = {r['name'] for r in client.query('PRAGMA table_info(url_candidates)')}
     if 'site_name' not in cols:
         msg = 'pre-flight: url_candidates.site_name が無い。migration 0040 を先に本番へ適用してから実行する'
+        if apply:
+            raise Stop(1, msg)
+        out('WARNING ' + msg)
+    if nofetch_active and 'material_source' not in cols:
+        msg = 'pre-flight: url_candidates.material_source が無い。migration 0043 を先に本番へ適用してから実行する'
         if apply:
             raise Stop(1, msg)
         out('WARNING ' + msg)
@@ -246,6 +251,12 @@ def run_round(client, n, active, limits, apply, out, *, budget_month, concurrenc
         selected += res['fetch'].get('selected', 0)
         if res['fetch'].get('verify_failed'):
             raise Stop(1, f'fetch: 読み戻し検証が {res["fetch"]["verify_failed"]} 件不一致(ログの verify failed の行を確認)')
+    if 'nofetch' in active:
+        guard_lease()
+        res['nofetch'] = nofetch_stage.run(client, limit=limits['nofetch'], apply=apply, log=out, heartbeat=beat)
+        selected += res['nofetch'].get('moved', 0)   # 保留(held)は状態が動かないので進捗に数えない
+        if res['nofetch'].get('verify_failed'):
+            raise Stop(1, f'nofetch: 読み戻し検証が {res["nofetch"]["verify_failed"]} 件不一致(ログの verify failed の行を確認)')
     guard_on = True
     if ({'judge', 'deliberate'} & active) and apply and judge_unapproved_window(client):
         guard_on = False
@@ -355,7 +366,8 @@ def run_pipeline(client, *, stages=STAGES, limits=None, rounds=0, max_seconds=No
     state = {'final': 0, 'daily_cap': False, 'delib_progress': False, 'llm_down': None, 'llm_retry_at': 0, 'sel': {s: prio.Selector(priority) for s in ('fetch', 'judge')}}
     hb = Heartbeat(lease, clock)
     try:
-        start = preflight(client, apply, bookmark_fn, out, judge_active='judge' in active, llm_active=bool({'judge', 'deliberate', 'requalify'} & active))
+        start = preflight(client, apply, bookmark_fn, out, judge_active='judge' in active, llm_active=bool({'judge', 'deliberate', 'requalify'} & active),
+                          nofetch_active='nofetch' in active)
         n, prev = 0, start
         while True:
             n += 1
@@ -439,7 +451,7 @@ def one_shot(fn, client, apply, lease=None, out=print):
 
 def main(argv=None, *, client=None, **inject):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--stages', default=','.join(STAGES), help='fetch,judge,deliberate,requalify,publish のうち回す段(カンマ区切り)')
+    ap.add_argument('--stages', default=','.join(STAGES), help='fetch,nofetch,judge,deliberate,requalify,publish のうち回す段(カンマ区切り)')
     ap.add_argument('--limit', type=int, default=None, help='全段共通の 1 回あたりの件数(段別指定が優先)')
     for s in STAGES:
         ap.add_argument(f'--{s}-limit', type=int, default=None, help=f'{s} 段の 1 回あたりの件数(既定 {DEFAULT_LIMITS[s]})')

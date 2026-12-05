@@ -278,6 +278,7 @@ def plan(row):
     # removal / rejected-add requests keep covering the whole frontier key (a request for the host also stops its pages)
     off = url_keys(cands + (["https://" + row["frontier_key"]] if row.get("frontier_key") else []))
     return {"identity_key": row["identity_key"], "id": site_id(key), "tops": tops, "off_keys": off, "url": url, "name": name, "dja": dja, "den": den, "cc": cc, "rc": rc,
+            "no_fetch": bool((row.get("material_source") or "").strip()),
             "adult": adult_value(row), "crawled": crawled_at(row), "cats": cats, "tags": clean_tags(raw_tags), "cands": cands,
             "keys": url_keys(cands), "pkey": pkey, "repaired": {"name": name_repaired, "description": desc_repaired}}
 
@@ -327,7 +328,14 @@ def publish_statements(p):
     # fail-safe: a sites row without any category aborts (NOT NULL violation) and rolls the whole batch back
     out.append(("INSERT INTO site_media_jobs(identity_key,site_id,kind) SELECT NULL,id,'favicon' FROM sites "
                 "WHERE id=? AND NOT EXISTS (SELECT 1 FROM site_categories WHERE site_id=?)", [p["id"], p["id"]]))
-    return out + media_and_state(p)
+    out += media_and_state(p)
+    if p.get("no_fetch"):
+        # #305: the origin refused collection (robots / 403), so its favicon and thumbnail are never fetched either.
+        # The triggers above created both jobs as 'pending' in this same batch; exclude them here, in the same transaction
+        # (same shape as the adult thumbnail exclusion: state='excluded', eligible=0, excluded=1). The site is listed without images.
+        out.append(("UPDATE site_media_jobs SET state='excluded', eligible=0, excluded=1, updated_at=datetime('now') "
+                    "WHERE site_id=? AND kind IN ('favicon','thumbnail')", [p["id"]]))
+    return out
 
 
 def media_and_state(p, new_site=True, found=None):
