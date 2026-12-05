@@ -28,7 +28,7 @@
     kya: 'キャ', kyu: 'キュ', kyo: 'キョ',
     sha: 'シャ', shu: 'シュ', sho: 'ショ', sya: 'シャ', syu: 'シュ', syo: 'ショ',
     cha: 'チャ', chu: 'チュ', cho: 'チョ', tya: 'チャ', tyu: 'チュ', tyo: 'チョ', che: 'チェ',
-    nya: 'ニャ', nyu: 'ニュ', nyo: 'ニョ',
+    nya: 'ニャ', nyi: 'ニィ', nyu: 'ニュ', nye: 'ニェ', nyo: 'ニョ',
     hya: 'ヒャ', hyu: 'ヒュ', hyo: 'ヒョ',
     mya: 'ミャ', myu: 'ミュ', myo: 'ミョ',
     rya: 'リャ', ryu: 'リュ', ryo: 'リョ',
