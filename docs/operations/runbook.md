@@ -5,7 +5,7 @@
 対象は **2026-11-24 確定の現行方式**（正本は本番 D1/R2 のみ、ローカル台帳方式は停止、D1 駆動の継続収集）:
 
 - 発見は `scripts/discover_online.py` が本番 D1 の `url_progress` へ直接入れる（[nightly.md の「URL 発見ランナー」](nightly.md#url-発見ランナー本番-d1-へ直接)）。
-- 取得・判定・合議・再資格化・掲載は `scripts/enrich_online.py` の段（fetch / judge / deliberate / requalify / publish）が本番 D1 だけを正本として進める（[enrich.md](enrich.md)）。
+- 取得・取得しない段（#305）・判定・合議・再資格化・掲載は `scripts/enrich_online.py` の段（fetch / nofetch / judge / deliberate / requalify / publish）が本番 D1 だけを正本として進める（[enrich.md](enrich.md)）。
 - 画像は D1 の `site_media_jobs` キュー + R2（[nightly.md の「画像キュー（D1/R2）」](nightly.md#画像キューd1r2)）。
 - 旧方式の文書の位置づけ: [nightly.md](nightly.md) の前半（`scripts/nightly.py` / `scripts/continuous.py`、`var/` のローカル台帳・frontier・`var/nightly/<date>/` の成果物・朝の確認手順・cron 登録）は**旧方式の記録**で、現行運用の手順としては使わない。同じファイル内の「画像キュー（D1/R2）」「URL 発見ランナー」の節だけが現行でも有効。[jobs.md](jobs.md) は鍵・LLM 予算・巡回作法の正本、[usage-guard.md](usage-guard.md) は使用量ガードの正本、[deploy.md](deploy.md) はデプロイ・migration・個別データ投入の戻し方の正本で、この文書と重複させない。
 
@@ -198,7 +198,7 @@ bookmark: <控えた bookmark>（取れなければ未実行とその理由）
 |---|---|---|---|
 | 葉の目標数 `FLOOR` | `scripts/enrich/priority.py` | 100 件 / 葉 | 定数を PR で変更。発見側の上限（FLOOR の 3 倍で止める）は [nightly.md の葉狙いの発見](nightly.md#url-発見ランナー本番-d1-へ直接) |
 | LLM の月の上限 | `scripts/enrich/judge_stage.py` の `MONTHLY_CAP_USD` | $100 / 月（UTC） | 定数の PR、または 1 回だけなら `enrich_online.py --budget-month USD` |
-| 段ごとの 1 回の件数 | `scripts/enrich_online.py` の `DEFAULT_LIMITS`（fetch 60 / judge 30 / deliberate 20 / requalify 20 / publish 60） | 左記 | 起動オプション `--<段>-limit N`（1〜上限あり）。恒常化は定数の PR |
+| 段ごとの 1 回の件数 | `scripts/enrich_online.py` の `DEFAULT_LIMITS`（fetch 60 / nofetch 30 / judge 30 / deliberate 20 / requalify 20 / publish 60） | 左記 | 起動オプション `--<段>-limit N`（1〜上限あり）。恒常化は定数の PR |
 | 掲載の日次上限 | `scripts/enrich_online.py` の `MAX_PUBLISH_PER_DAY` | 5,000 件 / 直近 24 時間 | 起動オプション `--max-publish-per-day N` |
 | 自動承認 / 保留 / 却下のポリシー | `scripts/llm/approve_policy.py`（条件の全文は [llm-judge.md](../collection/llm-judge.md)） | spam / parking の suspect は保留、説明なし・有効なカテゴリなしは保留、それ以外は承認 | 定数・条件を PR で変更（例: 更新停止の年数 `STALE_YEARS` = 3） |
 | 空ページ却下の本文量 | `scripts/enrich/judge_stage.py` の `EMPTY_TEXT_LEN` | 80 | 定数を PR で変更（条件の全文は [enrich.md](enrich.md#空ページの却下empty_contentllm-無し)） |
