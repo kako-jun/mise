@@ -1965,3 +1965,155 @@ test('表示名(#267): .f-name 見出しは siteDisplayName 経由で短縮し�
   assert.match(appJs, /a\.setAttribute\('aria-label', `\$\{t\('open'\)\}: \$\{siteName\(s\)\}`\)/); // 開くリンクの aria-label は正式名フル
   assert.match(appJs, /const label = `\$\{t\('openNew'\)\}: \$\{siteName\(s\)\}`; external\.setAttribute\('aria-label', label\); external\.title = label;/); // 別タブリンクの aria-label・title は正式名フル
 });
+
+// ---- #260: 横向き・低丈の本文ブロック(長文欄だけを伸縮させ、ボタンはスクロール領域の外に残す) ----
+// CSS の @media ブロックを波括弧の対応で全て切り出す(f-pan テストと同じ数え方)。
+// 前提の検証はモジュールスコープに置かない(scrim テストと同じ理由: 失敗を名前付きテストの失敗として出すため、
+// 切り出しは緩く行い、各テストの冒頭で assertLand260Preconditions() を呼ぶ)
+const mediaBlocks260 = (() => {
+  const blocks = [];
+  let at = css.indexOf('@media');
+  while (at >= 0) {
+    const open = css.indexOf('{', at);
+    let d = 0, close = -1;
+    for (let i = open; i < css.length; i++) { if (css[i] === '{') d++; else if (css[i] === '}' && --d === 0) { close = i; break; } }
+    if (close < 0) break;
+    blocks.push({ header: css.slice(at, open).trim(), body: css.slice(open + 1, close) });
+    at = css.indexOf('@media', close);
+  }
+  return blocks;
+})();
+const LANDSCAPE_500 = '@media (orientation: landscape) and (max-height: 500px)';
+const LANDSCAPE_360 = '@media (orientation: landscape) and (max-height: 360px)';
+// 本文ブロックの配分を変える本体ブロック(同じ条件のブロックが text-shadow・タグ行間にもあり、text-shadow 側も
+// .f-body を含むため、.f-body の上限 calc で見分ける)
+const land500Block260 = () => mediaBlocks260.find(b => b.header === LANDSCAPE_500 && b.body.includes('max-height: calc(100% - 60px);'));
+const land360Block260 = () => mediaBlocks260.find(b => b.header === LANDSCAPE_360);
+const assertLand260Preconditions = () => {
+  assert.ok(land500Block260(), '横向き 500px 段の本文ブロック(@media (orientation: landscape) and (max-height: 500px) 内の .f-body)がある');
+  assert.ok(land360Block260(), '横向き 360px 段のブロックがある');
+};
+// ブロック内から単一セレクタのルール本文を取り出す
+const ruleIn260 = (body, selector) => {
+  const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return body.match(new RegExp(esc + ' \\{([^}]*)\\}'))?.[1];
+};
+
+test('feed.css(#260): 横向きの規則は全て「landscape かつ max-height」の @media の中だけにあり、向き無し・高さ無しの形では書かれていない', () => {
+  assertLand260Preconditions();
+  const land = mediaBlocks260.filter(b => b.header.includes('landscape'));
+  assert.ok(land.length > 0, 'landscape を含む @media がある');
+  for (const b of land) assert.ok(b.header === LANDSCAPE_500 || b.header === LANDSCAPE_360, `横向きの条件は 500px 段か 360px 段の形だけ: ${b.header}`);
+  // max-height だけ(向き無し)で本文ブロックに効くブロックがあれば、縦向きの低丈端末にも漏れる
+  assert.ok(!mediaBlocks260.some(b => b.header === '@media (max-height: 500px)' || b.header === '@media (max-height: 360px)'), '向き条件の無い max-height ブロックはない');
+  // 横向き用の上限 calc(100% - 60px) は CSS 全体でちょうど1か所で、それは 500px 段ブロックの中
+  assert.equal((css.match(/max-height: calc\(100% - 60px\)/g) || []).length, 1, 'calc(100% - 60px) の上限は1か所だけ');
+  assert.ok(land500Block260().body.includes('max-height: calc(100% - 60px);'), 'その1か所は横向き 500px 段の中にある');
+});
+
+test('feed.css(#260): 500px 段で .f-body の上限はヘッダーを除いた高さまで広がり、gap と下 padding も詰める', () => {
+  assertLand260Preconditions();
+  const rule = ruleIn260(land500Block260().body, '#feed .f-body');
+  assert.ok(rule, '500px 段に .f-body ルールがある');
+  assert.ok(rule.includes('max-height: calc(100% - 60px);'), '上限は calc(100% - 60px)(基本ルールの 78% ではない)');
+  assert.ok(rule.includes('gap: 5px;'), 'gap は 5px に詰める');
+  assert.ok(rule.includes('padding-bottom: 12px;'), '下 padding は 12px に詰める');
+});
+
+test('feed.css(#260): 500px 段では長文欄以外の要素は flex: none で潰れず、不足分は .f-cap だけが受ける', () => {
+  assertLand260Preconditions();
+  const body = land500Block260().body;
+  const all = ruleIn260(body, '#feed .f-body > *');
+  assert.ok(all && all.includes('flex: none;'), '.f-body の子は全て flex: none');
+  const cap = ruleIn260(body, '#feed .f-body > .f-cap');
+  assert.ok(cap, '.f-cap の例外ルールがある');
+  assert.ok(cap.includes('flex: 1 1 auto;'), '.f-cap だけが flex: 1 1 auto で伸縮する');
+  assert.ok(cap.includes('min-height: 0;'), '.f-cap は min-height: 0 で上限内に縮める');
+  // 宣言順が逆だと > * の flex: none が勝ってしまう(同詳細度のため後勝ち)
+  assert.ok(body.indexOf('#feed .f-body > .f-cap') > body.indexOf('#feed .f-body > *'), '.f-cap の例外は > * の後にある');
+});
+
+test('feed.css(#260): 500px 段で .f-long は折りたたみ状態でも枠内スクロールで全文読める(line-clamp 解除・overflow-y auto)', () => {
+  assertLand260Preconditions();
+  const rule = ruleIn260(land500Block260().body, '#feed .f-long');
+  assert.ok(rule, '500px 段に .f-long ルールがある');
+  assert.ok(rule.includes('display: block;'), 'display: block で -webkit-box をやめる');
+  assert.ok(rule.includes('-webkit-line-clamp: none;'), '-webkit-line-clamp を解除する');
+  assert.ok(rule.includes('line-clamp: none;'), 'line-clamp を解除する');
+  assert.ok(rule.includes('flex: 1 1 auto;'), '.f-cap の中で残りの高さを受ける');
+  assert.ok(rule.includes('min-height: 0;'), 'min-height: 0 で枠内に収まる');
+  assert.ok(rule.includes('overflow-y: auto;'), 'はみ出した分は枠内スクロールで読める');
+  assert.ok(rule.includes('overscroll-behavior: contain;'), 'スクロールの連鎖でカード送りに化けない');
+  assert.ok(rule.includes('scrollbar-width: thin;'), 'スクロールバーは細くする');
+});
+
+test('feed.css(#260): 500px 段でタグは1行の横スクロール、カテゴリは1行に切り詰める', () => {
+  assertLand260Preconditions();
+  const body = land500Block260().body;
+  const tags = ruleIn260(body, '#feed .f-tags');
+  assert.ok(tags, '500px 段に .f-tags ルールがある');
+  assert.ok(tags.includes('flex-wrap: nowrap;'), 'タグは折り返さない');
+  assert.ok(tags.includes('overflow-x: auto;'), 'タグは横スクロールで全件に届く');
+  assert.ok(tags.includes('scrollbar-width: none;'), 'タグのスクロールバーは出さない');
+  const tagsBar = ruleIn260(body, '#feed .f-tags::-webkit-scrollbar');
+  assert.ok(tagsBar && tagsBar.includes('display: none;'), 'webkit 系でもタグのスクロールバーを出さない');
+  const li = ruleIn260(body, '#feed .f-tags li');
+  assert.ok(li && li.includes('flex: none;'), 'タグの各項目は縮まない');
+  const cats = ruleIn260(body, '#feed .f-cats');
+  assert.ok(cats, '500px 段に .f-cats ルールがある');
+  assert.ok(cats.includes('white-space: nowrap;'), 'カテゴリは1行に収める');
+  assert.ok(cats.includes('overflow: hidden;'), 'カテゴリのはみ出しは隠す');
+  assert.ok(cats.includes('text-overflow: ellipsis;'), 'カテゴリの切り詰めは省略記号で示す');
+});
+
+test('feed.css(#260): 360px 段では host と場所を畳み、名前は 20px、説明は1行クランプ(500px 段の配分は再定義しない)', () => {
+  assertLand260Preconditions();
+  const body = land360Block260().body;
+  const host = ruleIn260(body, '#feed .f-host, #feed .f-place');
+  assert.ok(host && host.includes('display: none;'), 'host と場所は display: none で畳む');
+  const name = ruleIn260(body, '#feed .f-name');
+  assert.ok(name && name.includes('font-size: 20px;'), '名前は 20px に詰める');
+  const desc = ruleIn260(body, '#feed .f-desc');
+  assert.ok(desc, '360px 段に .f-desc ルールがある');
+  assert.ok(desc.includes('display: -webkit-box;'), '説明は box でクランプする');
+  assert.ok(desc.includes('-webkit-box-orient: vertical;'), '説明のクランプは縦方向');
+  assert.ok(desc.includes('-webkit-line-clamp: 1;'), '説明は -webkit-line-clamp: 1');
+  assert.ok(desc.includes('line-clamp: 1;'), '説明は line-clamp: 1');
+  assert.ok(desc.includes('overflow: hidden;'), '説明のはみ出しは隠す');
+  // 360px 段は 500px 段の内側の画面にも重なるため、配分(.f-body / .f-long)は 500px 段の定義に任せる
+  assert.ok(!body.includes('#feed .f-body') && !body.includes('#feed .f-long'), '360px 段は .f-body / .f-long を再定義しない');
+});
+
+test('feed.css(#260): 縦向き・PC 幅の基本ルールは不変(.f-body の上限 78%・.f-long の3行クランプ・タグの折り返し・展開時の .f-long)', () => {
+  const bodyRule = css.match(/#feed \.f-body \{[^}]*\}/)?.[0];
+  assert.ok(bodyRule, '基本の .f-body ルールがある');
+  assert.ok(bodyRule.includes('max-height: 78%;'), '基本の上限は 78% のまま');
+  assert.ok(!bodyRule.includes('calc(100% - 60px)'), '基本ルールに横向き用の上限は混ざらない');
+  const longRule = css.match(/#feed \.f-long \{[^}]*\}/)?.[0];
+  assert.ok(longRule, '基本の .f-long ルールがある');
+  assert.ok(longRule.includes('-webkit-line-clamp: 3;') && longRule.includes('line-clamp: 3;'), '基本の長文は3行クランプのまま');
+  assert.ok(longRule.includes('overflow: hidden;') && !longRule.includes('overflow-y: auto'), '基本の長文はスクロール化しない');
+  const openRule = css.match(/#feed \.f-cap\.is-open \.f-long \{[^}]*\}/)?.[0];
+  assert.ok(openRule && openRule.includes('max-height: 34dvh;') && openRule.includes('overflow-y: auto;'), '展開時(.is-open)の .f-long は従来どおり');
+  const tagsRule = css.match(/#feed \.f-tags \{[^}]*\}/)?.[0];
+  assert.ok(tagsRule && tagsRule.includes('flex-wrap: wrap;'), '基本のタグは折り返しのまま');
+});
+
+test('feed.css(#260): 「もっと見る」「サイトを開く」はスクロール領域の外に残る(ボタン側に overflow・縮みを付けず、overflow-y: auto は .f-long だけ)', () => {
+  assertLand260Preconditions();
+  for (const [name, block] of [['500px 段', land500Block260()], ['360px 段', land360Block260()]]) {
+    assert.ok(!block.body.includes('.f-more'), `${name}に .f-more(もっと見る)の規則はない`);
+    assert.ok(!block.body.includes('.f-foot') && !block.body.includes('.f-open'), `${name}に足元(.f-foot / サイトを開く .f-open)の規則はない`);
+  }
+  // 縦スクロールになるのは .f-long だけ(タグの overflow-x は横方向なので対象外)
+  assert.equal((land500Block260().body.match(/overflow-y: auto/g) || []).length, 1, '500px 段の overflow-y: auto は1か所だけ');
+  const longRule = ruleIn260(land500Block260().body, '#feed .f-long');
+  assert.ok(longRule.includes('overflow-y: auto;'), 'その1か所は .f-long の中');
+  // ボタンの基本ルールにも overflow や flex の縮み指定は無い(押せる位置・大きさを保つ)
+  const moreRule = css.match(/#feed \.f-more \{[^}]*\}/)?.[0];
+  assert.ok(moreRule && !/overflow|flex/.test(moreRule), '基本の .f-more に overflow・flex 指定はない');
+  const footRule = css.match(/#feed \.f-foot \{[^}]*\}/)?.[0];
+  assert.ok(footRule && !/overflow/.test(footRule), '基本の .f-foot に overflow 指定はない');
+  const openRule = css.match(/#feed \.f-open, #feed \.f-open:visited \{[^}]*\}/)?.[0];
+  assert.ok(openRule && !/overflow|flex-shrink/.test(openRule), '基本の .f-open に overflow・flex-shrink 指定はない');
+});
