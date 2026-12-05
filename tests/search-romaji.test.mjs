@@ -147,7 +147,7 @@ test('配線: 縦フィード（feed.js）も ?q= に同じ変換と受け皿を
   const html = read('public/index.html');
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
   assert.ok(hook, 'フィードの読み込みフックがある');
-  const romajiAt = hook.indexOf('/romaji.js?v=2'), feedAt = hook.indexOf('/feed.js?v=44');
+  const romajiAt = hook.indexOf('/romaji.js?v=2'), feedAt = hook.indexOf('/feed.js?v=45');
   assert.ok(romajiAt >= 0 && feedAt > romajiAt, 'フックは romaji.js を feed.js より先に読む（動的挿入でも MiseRomaji の読込順を担保）');
 });
 

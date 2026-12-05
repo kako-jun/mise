@@ -293,9 +293,9 @@ test('縦フィードの位置表示は押せない・読み上げ控えめ・�
 test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照する(キャッシュ版の上げ忘れ防止は変更時に手で上げる)', () => {
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
-  assert.ok(html.includes('/feed.css?v=35'), 'feed.css は ?v=35(#160 合体時に #353 の ?v=32 と #260 の ?v=34 の両側より大きい値へ再解決)');
-  assert.ok(html.includes('/feed.js?v=44'), 'feed.js は ?v=44(#9 レビュー対応でフィードにもローマ字変換を通したため版上げ)');
-  assert.ok(html.includes('/feed-lib.js?v=13'), 'feed-lib.js は ?v=13(#353 で surf 生成関数を追加。本変更では内容不変のため据え置き)');
+  assert.ok(html.includes('/feed.css?v=36'), 'feed.css は ?v=36(#307 で吹き出しのスタイルを追加。main 側の ?v=35 より大きい)');
+  assert.ok(html.includes('/feed.js?v=45'), 'feed.js は ?v=45(#307 の吹き出し描画と #9 レビュー対応のローマ字変換がどちらも ?v=44 を名乗ったため、合体時に両側より大きい値へ再解決)');
+  assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js は ?v=14(#307 で bubblesOf を追加。main 側の ?v=13 より大きい)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
 
@@ -924,8 +924,9 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間修正+#353+#260): feed.css の参照は ?v=34 ちょうどで、?v=33・?v=32・?v=31・?v=30・?v=29・?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=35'), 'feed.css?v=35 を参照する(#260 の ?v=34 の後、#160 合体時に両側より大きい値へ再解決)');
+test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間修正+#353+#260+#160合体+#307): feed.css の参照は ?v=36 ちょうどで、?v=35・?v=34・?v=33・?v=32・?v=31・?v=30・?v=29・?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=36'), 'feed.css?v=36 を参照する(#307 で吹き出しのスタイルを追加)');
+  assert.ok(!html.includes('feed.css?v=35'), '#160 合体時点の ?v=35 が残っていない');
   assert.ok(!html.includes('feed.css?v=34'), '#260 時点の ?v=34 が残っていない');
   assert.ok(!html.includes('feed.css?v=33'), '#260 初版時点の ?v=33 が残っていない');
   assert.ok(!html.includes('feed.css?v=32'), '#353 時点の ?v=32 が残っていない');
@@ -939,13 +940,15 @@ test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間�
   assert.ok(!html.includes('feed.css?v=24'), '#318・#323・#319 側がそれぞれ付けた ?v=24 が残っていない');
   assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '35', '版数は 35(#260 の ?v=34 の後、#160 合体時の再解決)');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '36', '版数は 36(#307 で吹き出しのスタイルを追加)');
 });
 
-test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260+#160合体+#9レビュー対応): feed-lib.js は ?v=13(#353 で surf 生成関数を追加)、feed.js は ?v=44(#160 と #260 の合体再解決 ?v=43 の後、#9 レビュー対応で版上げ)', () => {
-  assert.ok(html.includes('/feed-lib.js?v=13'), 'feed-lib.js?v=13 は #353 の版上げ');
+test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260+#160合体+#307+#9レビュー対応): feed-lib.js は ?v=14(#307 で bubblesOf を追加)、feed.js は ?v=45(#307 と #9 がどちらも ?v=44 を名乗ったため合体再解決)', () => {
+  assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js?v=14 は #307 の版上げ(bubblesOf を追加)');
+  assert.ok(!html.includes('/feed-lib.js?v=13'), '#353 時点の feed-lib.js?v=13 が残っていない');
   assert.ok(!html.includes('/feed-lib.js?v=12'), '#318 時点の feed-lib.js?v=12 が残っていない');
-  assert.ok(html.includes('/feed.js?v=44'), 'feed.js?v=44 は #9 レビュー対応の版上げ');
+  assert.ok(html.includes('/feed.js?v=45'), 'feed.js?v=45 は #307 と #9 の合体再解決の版上げ');
+  assert.ok(!html.includes('/feed.js?v=44'), '#307 と #9 がそれぞれ名乗った ?v=44 が残っていない');
   assert.ok(!html.includes('/feed.js?v=43'), '#160 と #260 の合体再解決時点の ?v=43 が残っていない');
   assert.ok(!html.includes('/feed.js?v=42'), '#160 と #260 がそれぞれ名乗った ?v=42 が残っていない');
   assert.ok(!html.includes('/feed.js?v=41'), '#160 と #353 がそれぞれ名乗った ?v=41 が残っていない');
@@ -1339,11 +1342,11 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#9レビュー対応): フックのキャッシュ版数は feed.js?v=44 / feed.css?v=35 に上がっている(TC-29。feed.js は #160 と #260 の合体再解決 ?v=43 の後、#9 レビュー対応で ?v=44 へ、feed.css は #353 の ?v=32 と #260 の ?v=34 の両側より大きい ?v=35 へ再解決)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#307+#9レビュー対応): フックのキャッシュ版数は feed.js?v=45 / feed.css?v=36 / feed-lib.js?v=14 に上がっている(TC-29。feed.js は #307 と #9 がどちらも ?v=44 を名乗ったため両側より大きい ?v=45 へ合体再解決、feed.css は #307 の ?v=36、feed-lib.js は #307 の ?v=14)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=44'), 'feed.js は v=44');
-  assert.ok(hook.includes('/feed.css?v=35'), 'feed.css は v=35');
-  assert.ok(hook.includes('/feed-lib.js?v=13'), 'feed-lib.js は v=13');
+  assert.ok(hook.includes('/feed.js?v=45'), 'feed.js は v=45');
+  assert.ok(hook.includes('/feed.css?v=36'), 'feed.css は v=36');
+  assert.ok(hook.includes('/feed-lib.js?v=14'), 'feed-lib.js は v=14');
 });
 
 // ---- #328: カテゴリ名の他言語フォールバックと、両方空なら id のテキスト表示 ----
@@ -2077,4 +2080,66 @@ test('feed.css(#260): 「もっと見る」「サイトを開く」はスクロ�
   assert.ok(footRule && !/overflow/.test(footRule), '基本の .f-foot に overflow 指定はない');
   const openRule = css.match(/#feed \.f-open, #feed \.f-open:visited \{[^}]*\}/)?.[0];
   assert.ok(openRule && !/overflow|flex-shrink/.test(openRule), '基本の .f-open に overflow・flex-shrink 指定はない');
+});
+
+// lib は vm コンテキストのオブジェクトを返すので、deepEqual の前に JSON 往復でこちらの realm の素のオブジェクトに直す
+const bub = (site, lang) => JSON.parse(JSON.stringify(lib.bubblesOf(site, lang)));
+
+test('bubblesOf(#307): 猫の固定順(白猫・黒猫・よもぎ猫)・左右交互・本文の無い猫は出さない', () => {
+  const site = { comments: [
+    { cat: 'yomogi', ja: 'よもぎの文', en: 'Yomogi text' },
+    { cat: 'shiro', ja: '白猫の文', en: null },
+    { cat: 'kuro', ja: '黒猫の文', en: 'Kuro text' },
+  ] };
+  assert.deepEqual(bub(site, 'ja'), [
+    { cat: 'shiro', text: '白猫の文', lang: null, side: 'left' },
+    { cat: 'kuro', text: '黒猫の文', lang: null, side: 'right' },
+    { cat: 'yomogi', text: 'よもぎの文', lang: null, side: 'left' },
+  ]);
+  // 材料が無い猫(本文が空・空白だけ)は落とし、残りの左右は出す順で振り直す
+  const partial = { comments: [{ cat: 'shiro', ja: '  ', en: null }, { cat: 'yomogi', ja: 'よもぎだけ', en: null }] };
+  assert.deepEqual(bub(partial, 'ja'), [{ cat: 'yomogi', text: 'よもぎだけ', lang: null, side: 'left' }]);
+});
+
+test('bubblesOf(#307): comments が無い・形が違う・知らない猫・重複は空か除外', () => {
+  assert.deepEqual(bub({}, 'ja'), []);
+  assert.deepEqual(bub({ comments: null }, 'ja'), []);
+  assert.deepEqual(bub({ comments: 'x' }, 'ja'), []);
+  assert.deepEqual(bub(null, 'ja'), []);
+  assert.deepEqual(bub({ comments: [{ cat: 'mike', ja: '三毛の文', en: null }] }, 'ja'), [], '知らない猫は出さない');
+  const dup = { comments: [{ cat: 'kuro', ja: '先の文', en: null }, { cat: 'kuro', ja: '後の文', en: null }] };
+  assert.deepEqual(bub(dup, 'ja'), [{ cat: 'kuro', text: '先の文', lang: null, side: 'left' }], '重複は先勝ち');
+});
+
+test('bubblesOf(#307): 英語表示は en があれば en、無ければ日本語に倒して lang=ja', () => {
+  const site = { comments: [{ cat: 'shiro', ja: '白猫の文', en: 'Shiro text' }, { cat: 'kuro', ja: '黒猫の文', en: null }] };
+  assert.deepEqual(bub(site, 'en'), [
+    { cat: 'shiro', text: 'Shiro text', lang: null, side: 'left' },
+    { cat: 'kuro', text: '黒猫の文', lang: 'ja', side: 'right' },
+  ]);
+});
+
+test('bubbleDelayMs(#307): 0・170・340 の速い等間隔(ぽんぽんぽん)。BUBBLE_STEP_MS と一致', () => {
+  assert.equal(lib.BUBBLE_STEP_MS, 170);
+  assert.deepEqual([0, 1, 2].map(i => lib.bubbleDelayMs(i)), [0, 170, 340]);
+  assert.equal(lib.bubbleDelayMs(-1), 0);
+  assert.equal(lib.bubbleDelayMs('x'), 0);
+});
+
+test('feed.js(#307): 吹き出しは bubblesOf が空でないカードだけに作り、遅れは --bubble-delay で渡す。自動送りの計時は触らない', () => {
+  assert.match(appJs, /const bubbles = L\.bubblesOf\(s, language\);/);
+  assert.match(appJs, /if \(bubbles\.length\) \{/);
+  assert.match(appJs, /row\.style\.setProperty\('--bubble-delay', L\.bubbleDelayMs\(idx\) \+ 'ms'\)/);
+  assert.match(appJs, /bb\.textContent = b\.text/, 'セリフは textContent(HTML として解釈しない)');
+  assert.match(appJs, /const AUTO_ADVANCE_MS = 12000;/, '自動送り 12 秒は不変');
+});
+
+test('feed.css(#307): 吹き出しの出現アニメーションは no-preference の内側だけ。隠す opacity: 0 も同じ', () => {
+  const nm = css.match(/@media \(prefers-reduced-motion: no-preference\) \{([\s\S]*?)\n\}/g) || [];
+  const bubbleBlocks = nm.filter(b => b.includes('f-bubble'));
+  assert.ok(bubbleBlocks.some(b => /#feed \.f-bubble-row \{ opacity: 0; \}/.test(b)), '隠す指定は no-preference の内側');
+  assert.ok(bubbleBlocks.some(b => /f-bubble-pop/.test(b) && /animation-delay: var\(--bubble-delay/.test(b)), '出現は .is-active で --bubble-delay ずつ');
+  const outside = css.replace(/@media \(prefers-reduced-motion: no-preference\) \{[\s\S]*?\n\}/g, '');
+  assert.ok(!/f-bubble-row \{ opacity: 0/.test(outside), '外側に隠す指定はない(reduce では最初から見える)');
+  assert.match(css, /@keyframes f-bubble-pop/, 'ポップの keyframes がある');
 });

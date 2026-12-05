@@ -125,6 +125,27 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
 #feed .f-cats { margin: 0; font-size: 12px; line-height: 1.55; }
 #feed .f-cat, #feed .f-cat:visited { color: #ffcfa5; text-decoration: underline; text-underline-offset: 3px; }
 #feed .f-cat:hover { color: #fff3df; }
+/* 3 匹の猫のコメントの吹き出し(#307)。背景はカードのスクショ(サムネ)のまま、吹き出しは紙色で読ませる。操作要素は無い(自動送りを止めない)。
+   左右は白猫=左・黒猫=右・よもぎ猫=左(出す順に交互)。名前は吹き出しの上に小さく(誰の口調か分かるように) */
+#feed .f-bubbles { display: flex; flex-direction: column; gap: 7px; margin-top: 2px; }
+#feed .f-bubble-row { display: flex; align-items: flex-start; gap: 6px; }
+#feed .f-bubble-row.is-left { transform-origin: left top; }
+#feed .f-bubble-row.is-right { flex-direction: row-reverse; transform-origin: right top; }
+#feed .f-bubble-icon { flex: none; width: 26px; height: 26px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.45)); }
+#feed .f-bubble-icon svg { display: block; }
+#feed .f-bubble-col { display: flex; flex-direction: column; gap: 1px; max-width: 78%; min-width: 0; }
+#feed .f-bubble-row.is-right .f-bubble-col { align-items: flex-end; }
+#feed .f-bubble-name { font-size: 10px; line-height: 1.3; opacity: .85; padding: 0 4px; }
+#feed .f-bubble { margin: 0; padding: 7px 10px; border-radius: 12px; background: rgba(255,250,240,.95); color: #17252b; font-size: 13.5px; line-height: 1.55; text-shadow: none; overflow-wrap: anywhere; }
+#feed .f-bubble-row.is-left .f-bubble { border-top-left-radius: 4px; }
+#feed .f-bubble-row.is-right .f-bubble { border-top-right-radius: 4px; }
+/* 出現は速い等間隔のポップ(#307: ぽんぽんぽん)。表示中のカード(.is-active)でだけ、--bubble-delay(0・170・340ms)ずつずらして出す。
+   動きを減らす設定ではアニメーションを付けず、最初から表示する(隠す側の opacity: 0 も no-preference の内側だけ) */
+@keyframes f-bubble-pop { from { opacity: 0; transform: translateY(8px) scale(.8); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@media (prefers-reduced-motion: no-preference) {
+  #feed .f-bubble-row { opacity: 0; }
+  #feed .f-card.is-active .f-bubble-row { animation: f-bubble-pop .18s ease-out both; animation-delay: var(--bubble-delay, 0ms); }
+}
 #feed .f-cap { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 0; }
 #feed .f-long { margin: 0; font-size: 14px; line-height: 1.75; opacity: .95; cursor: pointer; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 #feed .f-cap.is-open .f-long { display: block; max-height: 34dvh; overflow-y: auto; overscroll-behavior: contain; padding-right: 6px; cursor: default; scrollbar-width: thin; }

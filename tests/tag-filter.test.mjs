@@ -8,6 +8,7 @@ const db = new DatabaseSync(':memory:');
 db.exec(`CREATE TABLE sites(id TEXT PRIMARY KEY,url TEXT,name TEXT,name_ja TEXT,name_en TEXT,description_ja TEXT,description_en TEXT,favicon_path TEXT,favicon_v TEXT,thumb_path TEXT,thumb_lqip TEXT,thumb_captured_at TEXT,registered_at TEXT,source_updated_at TEXT,last_crawled_at TEXT,country_code TEXT,region_code TEXT,bulk_import INTEGER NOT NULL DEFAULT 0,search_text TEXT);
 CREATE TABLE site_tags(site_id TEXT, label_ja TEXT NOT NULL, label_en TEXT, PRIMARY KEY(site_id,label_ja));
 CREATE TABLE site_categories(site_id TEXT, category_id TEXT);
+CREATE TABLE site_comments(site_id TEXT, cat TEXT, text_ja TEXT, text_en TEXT);
 CREATE TABLE scope_counts(scope TEXT PRIMARY KEY, n INTEGER NOT NULL);
 CREATE TABLE categories(id TEXT PRIMARY KEY, parent_id TEXT);
 CREATE TABLE category_counts(category_id TEXT NOT NULL, scope TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(category_id, scope));`); // scope_counts: タグなし・範囲だけの total が読む集計表（本物はトリガが維持する。#126）

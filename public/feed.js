@@ -29,9 +29,9 @@
   const longTabIndex = on => (on || landLow.matches) ? 0 : -1;
   const words = {
     ja: { searchLabel: 'サイトを検索', clearSearch: '検索語を消去', moreInList: '続きは箇条書きで見る', seen: '見たサイト', seenTitle: n => `見たサイト: ${n}件(タップで詳細)`, seenClose: '閉じる', untilNext: n => `次の節目まであと ${n}件`, topMilestone: 'すべての節目に到達', byMonth: '月ごと', byCountry: '国別', byCat: 'カテゴリ別', exportJson: 'JSONを書き出す', importJson: 'JSONを読み込む', importOk: n => `${n}件を取り込みました`, importBad: '読み込めませんでした', seenNote: 'この端末だけに保存されています。', noCountry: '国不明',
-      directoryTitle: '箇条書きに戻る', autoPause: '自動送りを一時停止', autoPauseTitle: p => p ? '自動送りは一時停止中(押すと再開)' : '押すと自動送りを一時停止', noteFail: '一部の読み込みに失敗しました。', open: 'サイトを開く', openNew: '新しいタブで開く', more: 'もっと見る', less: '閉じる', next: '次へ', prev: '前へ', position: (c, n) => `${n}件中 ${c}件目`, checked: '最終チェック', belongs: 'カテゴリ', uncategorized: '未分類', end: n => `ここまでです（${n}件）。`, top: '最初に戻る', reshuffle: '並びを変えてもう一度', empty: '条件に合うサイトはありません。', error: 'データを取得できませんでした。再読み込みしてください。', loading: '読み込み中', feedLabel: 'サイトのフィード', hint: 'j / k または ↑ ↓ で移動', fallback: '' },
+      directoryTitle: '箇条書きに戻る', autoPause: '自動送りを一時停止', autoPauseTitle: p => p ? '自動送りは一時停止中(押すと再開)' : '押すと自動送りを一時停止', noteFail: '一部の読み込みに失敗しました。', open: 'サイトを開く', openNew: '新しいタブで開く', more: 'もっと見る', less: '閉じる', next: '次へ', prev: '前へ', position: (c, n) => `${n}件中 ${c}件目`, checked: '最終チェック', belongs: 'カテゴリ', uncategorized: '未分類', cat_shiro: '白猫', cat_kuro: '黒猫', cat_yomogi: 'よもぎ猫', end: n => `ここまでです（${n}件）。`, top: '最初に戻る', reshuffle: '並びを変えてもう一度', empty: '条件に合うサイトはありません。', error: 'データを取得できませんでした。再読み込みしてください。', loading: '読み込み中', feedLabel: 'サイトのフィード', hint: 'j / k または ↑ ↓ で移動', fallback: '' },
     en: { searchLabel: 'Search sites', clearSearch: 'Clear search', moreInList: 'See more in list view', seen: 'Sites seen', seenTitle: n => `Sites seen: ${n} (tap for details)`, seenClose: 'Close', untilNext: n => `${n} to the next milestone`, topMilestone: 'All milestones reached', byMonth: 'By month', byCountry: 'By country', byCat: 'By category', exportJson: 'Export JSON', importJson: 'Import JSON', importOk: n => `Imported ${n}`, importBad: 'Could not read that file', seenNote: 'Stored on this device only.', noCountry: 'Unknown',
-      directoryTitle: 'Back to list view', autoPause: 'Pause auto-advance', autoPauseTitle: p => p ? 'Auto-advance paused (press to resume)' : 'Press to pause auto-advance', noteFail: 'Some sites could not be loaded.', open: 'Open site', openNew: 'Open in new tab', more: 'Read more', less: 'Close', next: 'Next', prev: 'Previous', position: (c, n) => `${c} of ${n}`, checked: 'Last checked', belongs: 'Categories', uncategorized: 'Uncategorized', end: n => `End of this feed (${n} sites).`, top: 'Back to the first', reshuffle: 'Reshuffle and go again', empty: 'No sites match.', error: 'Could not load data. Please reload.', loading: 'Loading', feedLabel: 'Site feed', hint: 'j / k or ↑ ↓ to move', fallback: ' (Japanese)' }
+      directoryTitle: 'Back to list view', autoPause: 'Pause auto-advance', autoPauseTitle: p => p ? 'Auto-advance paused (press to resume)' : 'Press to pause auto-advance', noteFail: 'Some sites could not be loaded.', open: 'Open site', openNew: 'Open in new tab', more: 'Read more', less: 'Close', next: 'Next', prev: 'Previous', position: (c, n) => `${c} of ${n}`, checked: 'Last checked', belongs: 'Categories', uncategorized: 'Uncategorized', cat_shiro: 'Shiro', cat_kuro: 'Kuro', cat_yomogi: 'Yomogi', end: n => `End of this feed (${n} sites).`, top: 'Back to the first', reshuffle: 'Reshuffle and go again', empty: 'No sites match.', error: 'Could not load data. Please reload.', loading: 'Loading', feedLabel: 'Site feed', hint: 'j / k or ↑ ↓ to move', fallback: ' (Japanese)' }
   };
   // 通常ページ(app.js)と同じ決め方: 保存値、無ければブラウザの言語
   const savedLang = storage.get('mise-language');
@@ -209,6 +209,21 @@
       });
     });
     body.append(cats);
+    // 3 匹の猫のコメント（#307）。コメントが無いサイトには欄ごと出さない。材料が無い猫の分は L.bubblesOf が落とす。
+    // 吹き出しに操作要素は無い（自動送りの held 判定に触れない）。出現の速いリズムは feed.css の f-bubble-pop と --bubble-delay
+    const bubbles = L.bubblesOf(s, language);
+    if (bubbles.length) {
+      const box = document.createElement('div'); box.className = 'f-bubbles';
+      bubbles.forEach((b, idx) => {
+        const row = document.createElement('div'); row.className = `f-bubble-row is-${b.side}`; row.style.setProperty('--bubble-delay', L.bubbleDelayMs(idx) + 'ms');
+        const icon = document.createElement('span'); icon.className = 'f-bubble-icon'; icon.innerHTML = catFaceSvg(b.cat);
+        const col = document.createElement('div'); col.className = 'f-bubble-col';
+        const nm = document.createElement('span'); nm.className = 'f-bubble-name'; nm.textContent = t('cat_' + b.cat);
+        const bb = document.createElement('p'); bb.className = 'f-bubble'; bb.textContent = b.text; if (b.lang) bb.lang = b.lang;
+        col.append(nm, bb); row.append(icon, col); box.append(row);
+      });
+      body.append(box);
+    }
     // 長い紹介文（ショート動画のキャプション風）。折りたたみ時は数行、タップで全文。長ければ枠内だけ縦スクロール
     const lt = longText(s);
     if (lt) {
@@ -388,6 +403,15 @@
     bar.append(back, search, surfCounter());
     updateSeenBadge();
   }
+
+  // ---- 猫コメントの吹き出しの顔アイコン(#307)。16×16 のドット絵。幾何は節目の子猫と同じ型で、色だけ猫ごとに変える ----
+  // 白猫: 白い顔。黒猫: 濃い顔に明るい目。よもぎ猫: 淡い顔によもぎ色の斑。輪郭の濃色は使わない(既存の猫絵の流儀)
+  const CAT_FACE = {
+    shiro: { face: '#fff8e9', patch: null, eye: '#17252b' },
+    kuro: { face: '#252c30', patch: null, eye: '#fff3df' },
+    yomogi: { face: '#fff3df', patch: '#7c9a52', eye: '#17252b' },
+  };
+  const catFaceSvg = cat => { const c = CAT_FACE[cat] || CAT_FACE.shiro; return `<svg viewBox="0 0 16 16" width="26" height="26" aria-hidden="true" shape-rendering="crispEdges"><path fill="${c.face}" d="M2 1.5 6 4 3 6.5z"/><path fill="${c.face}" d="M14 1.5 10 4l3 2.5z"/><path d="M3 5.5h10v6.5c0 1.5-1.6 2.5-5 2.5s-5-1-5-2.5z" fill="${c.face}"/>${c.patch ? `<path d="M3 5.5h4.5l-1 4H3z" fill="${c.patch}"/>` : ''}<circle cx="6" cy="9.5" r=".9" fill="${c.eye}"/><circle cx="10" cy="9.5" r=".9" fill="${c.eye}"/></svg>`; };
 
   // ---- 右上の猫サーフィンと「見たサイト」数(#198)。数字は #58 の累計(markSeen)と同じ値。押すと詳細パネル ----
   const surfSvg = `<svg class="f-surf-cat" viewBox="0 0 40 28" width="40" height="28" aria-hidden="true" shape-rendering="crispEdges"><defs><clipPath id="f-surf-wclip"><rect x="0" y="14" width="40" height="14"/></clipPath></defs><g clip-path="url(#f-surf-wclip)"><g class="f-surf-wave"><path class="f-surf-body" fill="#7fd6e6" d="${L.surfWave(0).body}"/><path class="f-surf-foam" fill="#dff7ff" d="${L.surfWave(0).foam}"/></g></g><g class="f-surf-rig"><path fill="#111b20" d="M8 3h1v1H8zM11 3h1v1H11zM11 7h1v1H11z"/><path fill="#e48641" d="M7 4h3v1H7zM7 5h2v1H7zM7 6h2v1H7zM15 10h5v1H15zM15 11h5v1H15z"/><path fill="#fff8e9" d="M10 4h1v1H10zM9 5h3v1H9zM9 6h3v1H9zM7 7h4v1H7zM12 7h2v1H12zM7 8h6v1H7zM7 9h6v1H7zM11 10h4v1H11zM20 10h5v1H20zM11 11h4v1H11zM20 11h2v1H20zM11 12h11v1H11zM11 13h11v1H11zM11 14h11v1H11zM11 15h15v1H11zM12 16h13v1H12zM12 17h3v1H12zM22 17h3v1H22zM12 18h3v1H12zM22 18h3v1H22zM12 19h3v1H12zM22 19h3v1H22zM12 20h3v1H12zM22 20h3v1H22z"/><path fill="#333a42" d="M11 4h3v1H11zM12 5h2v1H12zM12 6h2v1H12zM22 11h4v1H22zM22 12h4v1H22zM22 13h4v1H22zM22 14h4v1H22z"/><g class="f-surf-tail"><path fill="#333a42" d="M28 5h1v1H28zM28 6h1v1H28zM28 7h1v1H28zM27 8h1v1H27zM26 9h2v1H26zM25 10h2v1H25z"/></g><path fill="#f2a0a8" d="M13 8h2v1H13z"/><path fill="#2bb673" d="M4 21h33v1H4z"/><path fill="#0d7a4a" d="M3 22h35v1H3z"/><g class="f-surf-splash"><path fill="#dff7ff" d="M38 13h1v1H38zM37 14h1v1H37zM38 14h1v1H38zM37 15h1v1H37zM38 15h1v1H38zM41 10h1v1H41zM40 11h1v1H40zM41 11h1v1H41zM40 12h1v1H40zM41 12h1v1H41zM2 15h1v1H2zM1 16h1v1H1zM2 16h1v1H2zM1 17h1v1H1zM2 17h1v1H2z"/></g></g></svg>`;

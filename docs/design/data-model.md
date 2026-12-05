@@ -158,6 +158,12 @@ URL 発見ランナー（`scripts/discover_online.py`）の続きの位置と実
 
 オンライン補強の合議段（`scripts/enrich/deliberate_stage.py`）の記録。1 URL 1 行（`identity_key`）。3 匹の猫（白猫 `shiro`・黒猫 `kuro`・よもぎ猫 `yomogi`）の票（`*_vote` = approve / hold / reject、`*_reason`、`*_model`）、`status`（`running` = claim 中で `lease_until` が合言葉兼期限 / `decided` = 2/3 以上で `decision` が approve か reject / `meeting` = 会議中、人の判断待ち）、`input_hash`（合議の版・モデル・`url_candidates.input_hash`・`review_reason`。変われば再合議）。**公開 API・SSR は一切 SELECT しない**（判定理由を含む）。`tests/url-candidates-migration.test.mjs` が `src/` からの参照を検査する。運用は [operations/enrich.md](../operations/enrich.md)。
 
+## site_comments（公開、0047）
+
+3 匹の猫のサイトコメント（#307）。縦フィードで、サイトのスクリーンショットを背景に吹き出しで出す一言。1 サイト × 1 猫で 1 行、主キーは `(site_id, cat)`（`cat` は `shiro` / `kuro` / `yomogi` の CHECK 付き）。列は `text_ja`（必須）・`text_en`（任意。無ければ表示側が日本語に倒す）と、生成の由来（`input_hash` = 生成が見た入力〔材料・モデルを含む〕のハッシュ、`model`、`generated_at`）。コメント生成は審査（deliberate 段）とは**別の周回**で、審査を通ったサイトに後から付ける。生成の失敗・遅れは掲載を止めない。生成側は `input_hash` が変わった行だけ作り直す（冪等）。設計と見積もりは [collection/cat-comments.md](../collection/cat-comments.md)。
+
+deliberations と違い**公開データ**: 公開 API（`/api/sites`・`/api/feed-mix`・`/api/picks`）が `src/sites.js` の `shape` で検証して `comments: [{cat, ja, en}]` として出す（猫の固定順に並べ直し、本文が空の行は落とし、コメントが無いサイトには `comments` 自体を付けない。由来の列〔`input_hash`・`model`・`generated_at`〕は API に出さない）。表示は縦フィードだけ（[ui.md](ui.md#新着と縦ビュー)）。
+
 ## council_posts（公開、0046）
 
 審議コーナー（#53）の公開投影。合議段の後段（`scripts/enrich/council_stage.py`）が、`deliberations` の `decided` / `meeting` 行から**公開してよい項目だけ**を写す。1 URL 1 行（`identity_key`）。載るのは表示名（掲載済みは `sites.name`、未掲載は `url_candidates.site_name`、無ければ NULL）・ホスト名・URL・3 匹の票と理由・`decision`・成人向け属性（`url_candidates.adult`。属性のみで題材の詳細は持たない）。モデル名・申請者情報・内部メモは入れない。`source_hash` は投影元の指紋で、変わった行だけ書き直し、元が `decided` / `meeting` でなくなった行は消す（冪等）。公開側はこの表だけを読む（`GET /api/council`）。その並びは投影時刻 `updated_at` の降順（同順は `identity_key` 順）で、理由が書き直された行は再投影のたびに先頭へ跳ぶ。取り下げ申請はこの表に入れない（公開は件数・状態・一般的な理由のみで別途扱う）。本番 D1 への migration 0046 の適用はデプロイ時に別途行う。
