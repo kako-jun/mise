@@ -15,7 +15,12 @@ is collected / polled instead. The params hash alone is NOT enough (#284 review)
 order of the moment, so the same candidate row can land in a differently composed chunk (different params, different hash)
 on a later run. call() therefore ALSO looks up an unfinished row of the same stage whose identity_keys overlap the
 caller's: if one exists it is polled / collected instead of submitting anything new, so a row that was already sent is
-never sent twice just because the chunk boundary moved. A batch that is not ended yet yields the problem BATCH_PENDING:
+never sent twice just because the chunk boundary moved. The collected answer of that row is handed to the caller ONLY
+when its identity_keys are exactly the caller's, in the same order (#284 review round 2, M1): the judge stage maps a
+response's items onto the current chunk BY POSITION (no custom_id matching), so an answer to a shifted or reordered
+chunk would be written onto the wrong rows. An overlapping-but-different row is only collected / settled, and the
+caller gets BATCH_PENDING; once it is collected, the next call submits the caller's own chunk properly. A batch that
+is not ended yet yields the problem BATCH_PENDING:
 the caller leaves its rows claimed ('reviewing' / the deliberation lease) and moves on to other rows; a later run
 re-enters the same call, finds the llm_batches row and collects it then. Resend condition: the API reports the request
 expired / canceled, or a row stays 'submitted' / 'submit_unknown' for more than EXPIRY_HOURS (the API's own limit is 24h,
@@ -131,6 +136,14 @@ class BatchSession:
             "ORDER BY created_at DESC LIMIT 1", [input_hash])
         return rows[0] if rows else None
 
+    @staticmethod
+    def _row_keys(row):
+        try:
+            keys = json.loads(row.get("identity_keys") or "[]")
+        except ValueError:
+            return []
+        return keys if isinstance(keys, list) else []
+
     def _open_row_for_keys(self, stage, identity_keys):
         """The oldest unfinished row of this stage whose sent rows overlap identity_keys (chunk-boundary drift, #284):
         its batch already carries (some of) these rows, so it must be collected, never duplicated by a new submit."""
@@ -141,11 +154,7 @@ class BatchSession:
             "SELECT * FROM llm_batches WHERE stage=? AND status IN ('submitted','submit_unknown') ORDER BY created_at, custom_id",
             [stage])
         for r in rows:
-            try:
-                keys = json.loads(r.get("identity_keys") or "[]")
-            except ValueError:
-                continue
-            if want & set(keys):
+            if want & set(self._row_keys(r)):
                 return r
         return None
 
@@ -209,10 +218,17 @@ class BatchSession:
                 continue               # expired: fall through and submit again
             other = self._open_row_for_keys(stage, identity_keys)
             if other is not None:      # the chunk moved, but these rows are already in an unfinished batch: collect it, do not resend
+                exact = self._row_keys(other) == list(identity_keys)   # same rows, same order: only then is its answer this caller's answer
                 msg, problem = self._poll(other, note)
                 if problem != BATCH_EXPIRED:
-                    return msg, problem
-                continue
+                    if exact:
+                        return msg, problem
+                    # Overlapping but NOT identical (#284 review round 2, M1): the old row was collected / settled
+                    # above, but its answer (and even its error) belongs to the OLD chunk -- the caller maps answers
+                    # by position, so handing either out would judge the wrong rows. The caller waits as pending;
+                    # with the old row collected, its next call submits its own chunk properly.
+                    return None, BATCH_PENDING
+                continue               # expired: the old request is gone, so this caller's chunk may be submitted below
             return self._submit(stage, identity_keys, params, model, worst_usd, note, ih)
         return None, BATCH_PENDING
 

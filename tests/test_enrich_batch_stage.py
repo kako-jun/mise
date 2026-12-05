@@ -33,6 +33,7 @@ Fake D1 (in-memory SQLite, the repo's REAL migrations 0038 + 0044) + a fake batc
 """
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -685,19 +686,59 @@ class ChunkDriftAndSweepTests(Base):
         self.assertEqual(len(self.d1.ledger_rows()), 1)                    # and nothing reserved twice
         self.assertEqual(len(self.d1.batch_rows()), 1)
 
-    def test_changed_chunk_collects_the_old_batch_when_it_ends(self):
+    def test_changed_chunk_collects_the_old_batch_but_never_hands_its_answer_to_the_new_chunk(self):
+        """#284 review round 2 (M1): the old batch IS collected / settled by the shifted chunk's call, but its
+        answer is NOT returned to that caller -- judge_stage maps a response's items onto the current chunk by
+        position, so the old answer would be written onto different rows. The caller gets BATCH_PENDING, and
+        only the NEXT call (the old row now collected) submits the new chunk properly."""
         keys1 = [f'k{i}.example/' for i in range(1, 6)]
         self.session.call(stage='triage', identity_keys=keys1, params=params('chunk-1'),
                           model=MODEL, worst_usd=WORST, note='triagex5')
         self.api.end('msgbatch_1')
-        keys2 = [f'k{i}.example/' for i in range(3, 8)]
+        keys2 = [f'k{i}.example/' for i in range(3, 8)]                    # partial overlap, shifted (k3..k5 shared)
         msg, problem = self.new_session().call(stage='triage', identity_keys=keys2, params=params('chunk-2'),
                                                model=MODEL, worst_usd=WORST, note='triagex5')
-        self.assertIsNone(problem)
-        self.assertIsNotNone(msg)                                          # the old batch's answer is collected...
-        self.assertEqual(len(self.api.submits), 1)                         # ...instead of submitting the new chunk
-        self.assertEqual(self.row('collected')['batch_id'], 'msgbatch_1')
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))         # NOT the old chunk's answer
+        self.assertEqual(len(self.api.submits), 1)                         # and the new chunk was not submitted either
+        self.assertEqual(self.row('collected')['batch_id'], 'msgbatch_1')  # the old row was collected / settled
         self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'call')
+        msg, problem = self.new_session().call(stage='triage', identity_keys=keys2, params=params('chunk-2'),
+                                               model=MODEL, worst_usd=WORST, note='triagex5')
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))         # the new chunk is now in progress...
+        self.assertEqual(len(self.api.submits), 2)                         # ...submitted properly on this next call
+        self.assertEqual(len(self.d1.batch_rows()), 2)
+
+    def test_reordered_chunk_does_not_receive_the_old_batch_answer(self):
+        """#284 review round 2 (M1): the same SET of keys in a DIFFERENT order is not an exact match either --
+        position i of the old answer belongs to a different row in the reordered chunk."""
+        keys1 = [f'k{i}.example/' for i in range(1, 6)]
+        self.session.call(stage='triage', identity_keys=keys1, params=params('chunk-1'),
+                          model=MODEL, worst_usd=WORST, note='triagex5')
+        self.api.end('msgbatch_1')
+        keys2 = list(reversed(keys1))
+        msg, problem = self.new_session().call(stage='triage', identity_keys=keys2, params=params('chunk-2'),
+                                               model=MODEL, worst_usd=WORST, note='triagex5')
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 1)
+        self.assertEqual(self.row('collected')['batch_id'], 'msgbatch_1')  # collected, just not handed out
+        msg, problem = self.new_session().call(stage='triage', identity_keys=keys2, params=params('chunk-2'),
+                                               model=MODEL, worst_usd=WORST, note='triagex5')
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 2)                         # the reordered chunk is submitted as its own request
+
+    def test_same_keys_in_the_same_order_do_collect_the_old_batch_answer(self):
+        """#284 review round 2 (M1): exact match = the same identity_keys in the same order. Even when the params
+        differ (a different hash, so the hash lookup missed), that row's answer IS this chunk's answer."""
+        keys = [f'k{i}.example/' for i in range(1, 6)]
+        self.session.call(stage='triage', identity_keys=keys, params=params('chunk-1'),
+                          model=MODEL, worst_usd=WORST, note='triagex5')
+        self.api.end('msgbatch_1')
+        msg, problem = self.new_session().call(stage='triage', identity_keys=list(keys), params=params('chunk-2'),
+                                               model=MODEL, worst_usd=WORST, note='triagex5')
+        self.assertIsNone(problem)
+        self.assertIsNotNone(msg)                                          # handed out: positions line up exactly
+        self.assertEqual(len(self.api.submits), 1)                         # collected instead of submitting the new params
+        self.assertEqual(self.row('collected')['batch_id'], 'msgbatch_1')
 
     def test_open_row_of_another_stage_with_the_same_keys_does_not_block(self):
         self.session.call(stage='triage', identity_keys=['k1.example/'], params=params('t'),
@@ -743,6 +784,70 @@ class ChunkDriftAndSweepTests(Base):
         rows = self.d1.batch_rows()
         self.assertEqual([r['status'] for r in rows], ['submitted', 'submitted'])
         self.assertTrue(all(r['kind'] == 'reserve' for r in self.d1.ledger_rows()))
+
+
+class ChunkBatchAPI(FakeBatchAPI):
+    """Triage answers generated from the SUBMITTED chunk itself: one item per candidate, in submit order;
+    a candidate whose url contains 'spam' is rejected, the rest pass. Because the verdict follows the url,
+    a positional mix-up between two chunks is visible in the parsed outputs."""
+
+    def submit(self, requests):
+        out = super().submit(requests)
+        content = requests[0]['params']['messages'][0]['content']
+        self.batches[out['id']]['urls'] = re.findall(r'url: (\S+)', content)
+        return out
+
+    def results(self, batch_id, batch):
+        self.results_calls.append(batch_id)
+        b = self.batches[batch_id]
+        items = []
+        for n, u in enumerate(b['urls'], 1):
+            if 'spam' in u:
+                items.append({'i': n, 'v': 'r', 'kd': 'spam', 'sk': 'b', 'ad': 'n', 'aq': None, 'sc': 's',
+                              'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': ['libraries'], 'r': 'because'})
+            else:
+                items.append({'i': n, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 's',
+                              'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': ['libraries'], 'r': ''})
+        return [succeeded(b['custom_id'], json.dumps({'r': items}))]
+
+
+class JudgeChunkDriftStageTests(Base):
+    """#284 review round 2 (M1), stage level: run_stage maps a response onto the CURRENT chunk by position.
+    A shifted chunk must never receive the previous chunk's answer -- it waits (BATCH_PENDING), the old batch
+    is collected, and only then is the new chunk submitted and judged on its own answer."""
+
+    def _cand(self, key):
+        return {'id': key, 'url': 'https://' + key, 'title': 't', 'meta_description': 'm', 'lang': 'ja',
+                'body_excerpt': '小さな工房の紹介ページです。作品を公開しています。', 'features': {}}
+
+    def _run_triage(self, ctx, keys):
+        work = [(self._cand(k), None, None) for k in keys]
+        return js.run_stage(ctx, 'triage', js.TRIAGE_MODEL, work)
+
+    def test_shifted_chunk_waits_and_is_then_judged_on_its_own_answer(self):
+        api = ChunkBatchAPI()
+
+        def sync_llm(params):
+            raise AssertionError('the synchronous LLM must not be called on the batch path')
+        ctx = js.Ctx(sync_llm, self.ledger, self.logs.append, judge.load_categories(), batch_api=api)
+        chunk_a = ['spam.example/', 'k2.example/', 'k3.example/']          # position 1 of A is a REJECT
+        out = self._run_triage(ctx, chunk_a)
+        self.assertEqual([p for _o, p in out], [bs.BATCH_PENDING] * 3)
+        api.end('msgbatch_1')
+        chunk_b = ['k2.example/', 'k3.example/', 'k4.example/']            # shifted: A's position 1 is not in B at all
+        out = self._run_triage(ctx, chunk_b)
+        # if A's answer were mapped onto B by position, k2 would come back 'reject'; instead B only waits
+        self.assertEqual([p for _o, p in out], [bs.BATCH_PENDING] * 3)
+        self.assertTrue(all(o is None for o, _p in out))
+        self.assertEqual(len(api.submits), 1)                              # B was not submitted yet either
+        self.assertEqual(self.row('collected')['batch_id'], 'msgbatch_1')  # A was collected by B's call
+        out = self._run_triage(ctx, chunk_b)                               # the next call submits B properly
+        self.assertEqual([p for _o, p in out], [bs.BATCH_PENDING] * 3)
+        self.assertEqual(len(api.submits), 2)
+        api.end('msgbatch_2')
+        out = self._run_triage(ctx, chunk_b)
+        self.assertEqual([p for _o, p in out], [None] * 3)
+        self.assertEqual([o['spam']['verdict'] for o, _p in out], ['pass'] * 3)   # B's OWN answer: no reject leaked in
 
 
 class ScriptedBatchAPI(FakeBatchAPI):
