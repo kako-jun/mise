@@ -14,8 +14,8 @@ Fake D1 (in-memory SQLite, the repo's REAL migrations 0038 + 0044) + a fake batc
                        test_canceled_result_releases_and_resubmits_in_the_same_call /
                        test_stuck_submitted_batch_is_expired_and_resubmitted_after_25h /
                        test_batch_younger_than_25h_is_not_expired /
-                       test_fresh_submit_returning_expired_is_pending_not_the_internal_marker /
-                       test_fresh_submit_returning_canceled_is_pending_not_the_internal_marker
+                       test_new_submit_returning_expired_is_pending_not_the_internal_marker /
+                       test_new_submit_returning_canceled_is_pending_not_the_internal_marker
                        (新規送信の初回 poll で expired / canceled が返っても内部マーカーは漏れず pending)
   二重送信なし:        test_second_call_while_pending_does_not_resubmit /
                        test_collected_result_is_reused_without_resubmit_or_recharge /
@@ -439,7 +439,7 @@ class ExpiryTests(Base):
         api.auto_end = True
         return api
 
-    def _fresh_submit_ending(self, rtype):
+    def _new_submit_ending(self, rtype):
         api = self._submit_ends_with(rtype)
         session = bs.BatchSession(self.d1, self.ledger, api, self.logs.append)
         msg, problem = self.call(session=session)
@@ -458,11 +458,11 @@ class ExpiryTests(Base):
         self.assertEqual(len(api.submits), 2)
         self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['expired', 'expired'])
 
-    def test_fresh_submit_returning_expired_is_pending_not_the_internal_marker(self):
-        self._fresh_submit_ending('expired')
+    def test_new_submit_returning_expired_is_pending_not_the_internal_marker(self):
+        self._new_submit_ending('expired')
 
-    def test_fresh_submit_returning_canceled_is_pending_not_the_internal_marker(self):
-        self._fresh_submit_ending('canceled')
+    def test_new_submit_returning_canceled_is_pending_not_the_internal_marker(self):
+        self._new_submit_ending('canceled')
 
     def test_stuck_submitted_batch_is_expired_and_resubmitted_after_25h(self):
         self.call()
