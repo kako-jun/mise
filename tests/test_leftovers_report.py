@@ -8,6 +8,8 @@
 - 壊れた categories で落ちず異常値（error/broken_categories）として数えて続行 → PolicySharing.test_broken_categories_counted_as_anomaly
 - categories が正常でも解釈不能な freshness_signal_at は signal_unparseable として分けて数える（categories を先に検証）
   → PolicySharing.test_unparseable_signal_counted_separately_from_broken_categories
+- frontier 行が無い pending 判定の注記（件数＋該当キー。行がある場合・plan 用の行では注記しない）
+  → MissingFrontier.test_orphan_pending_is_noted_with_count_and_keys / test_no_note_when_every_pending_has_a_frontier_row
 - 公的機関らしい行の抽出と信号の記録（host_suffix/host_label/word/pattern の各信号種別と優先順位）
   → PublicSignals.test_each_signal_kind / test_signal_precedence / test_plan_collects_public_rows_in_key_order
 - failed の原因分類（各カテゴリへの振り分け、last_error 優先、未知は other/unknown）
@@ -205,6 +207,30 @@ class PolicySharing(unittest.TestCase):
         self.assertEqual(sum(p['policy'].values()), len(rows))
         report = lr.build_report(data(pending=rows), p, NOW, 'ledger.sqlite')
         self.assertIn('| error | broken_categories | 2 |', report)
+
+
+class MissingFrontier(unittest.TestCase):
+    """frontier 行が無い pending 判定（LEFT JOIN で title/URL が空）は、件数突き合わせの契機としてレポートに注記する。"""
+
+    def test_orphan_pending_is_noted_with_count_and_keys(self):
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / 'ledger.sqlite'
+            f, j = pending_pair('ok.jp')
+            make_ledger(db_path, [f], [j, {'key': 'orphan.jp'}])   # orphan.jp は frontier 行が無い判定だけ
+            d = lr.load(str(db_path))
+            self.assertEqual([r['key'] for r in d['pending']], ['ok.jp', 'orphan.jp'])
+            p = lr.plan(d, NOW)
+            self.assertEqual(p['missing_frontier'], ['orphan.jp'])
+            report = lr.build_report(d, p, NOW, 'ledger.sqlite')
+            self.assertIn('frontier 行が無い pending 判定が 1 件ある', report)
+            self.assertIn('orphan.jp', report.split('frontier 行が無い')[1].split('\n')[0])
+
+    def test_no_note_when_every_pending_has_a_frontier_row(self):
+        rows = [prow(key='a.jp'), prow(key='b.jp', frontier_state='candidate')]
+        p = lr.plan(data(pending=rows), NOW)
+        self.assertEqual(p['missing_frontier'], [])   # frontier 行がある行と、frontier_state キーが無い plan 用の行は数えない
+        report = lr.build_report(data(pending=rows), p, NOW, 'ledger.sqlite')
+        self.assertNotIn('frontier 行が無い', report)
 
 
 class PublicSignals(unittest.TestCase):

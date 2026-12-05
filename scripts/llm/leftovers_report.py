@@ -16,7 +16,9 @@ The one output is a Markdown report under var/ (git-ignored), shaped so it can b
     the approve_policy.py decision / reason for every row (the same explain() the auto-approval uses, so the report
     can never drift from the policy). Rows whose categories value is broken JSON are counted as an anomaly
     (decision 'error', reason broken_categories) instead of aborting the report, and so are rows the stale rule
-    reaches whose freshness_signal_at is not a parseable date (reason signal_unparseable).
+    reaches whose freshness_signal_at is not a parseable date (reason signal_unparseable). Pending judgements
+    with no frontier row (the LEFT JOIN leaves title / URL empty) are noted in the report as a ledger
+    inconsistency, with their count and keys.
   - public-body-looking pending rows: approve_policy.public_looking() (the one definition) plus the concrete
     signal that matched (host suffix / host label / wording / pattern), as a hand-off list for the public-bodies
     verification route. Being listed here is not a judgement: since #306 a public body is listed like any other
@@ -161,6 +163,10 @@ def plan(data, now, sample=20):
         policy[_policy(r)] += 1
         if approve_policy.public_looking(r):
             public_rows.append({**r, "public_reason": public_reason(r)})
+    # Pending judgements whose LEFT JOIN found no frontier row (title / URL stay empty): a ledger inconsistency
+    # worth reconciling, noted in the report like recheck_stale.py notes approved rows with no frontier row.
+    # Only rows that actually went through load() carry the frontier_state key; plan()-only rows are not counted.
+    missing_frontier = [r["key"] for r in pending if "frontier_state" in r and r["frontier_state"] is None]
     causes = collections.Counter(cause_of(r) for r in data["failed"])
     retryable, backing_off, exhausted = [], 0, 0
     for r in data["failed"]:
@@ -171,6 +177,7 @@ def plan(data, now, sample=20):
         else:
             retryable.append({**r, "cause": cause_of(r)})
     return {"by_verdict_conf": by_verdict_conf, "suspect_kinds": suspect_kinds, "policy": policy,
+            "missing_frontier": missing_frontier,
             "public_rows": public_rows, "causes": causes, "retryable": retryable,
             "backing_off": backing_off, "exhausted": exhausted,
             "sample_rows": sample_rows(pending, sample)}
@@ -214,7 +221,13 @@ def build_report(data, p, now, db_label, sample=20):
         lines.append(f"| {_cell(state)} | {n} |")
     lines += ["",
               f"## pending（review_state='pending'）: {len(pending)} 件",
-              "",
+              ""]
+    if p.get("missing_frontier"):
+        lines.append(f"- 注意: frontier 行が無い pending 判定が {len(p['missing_frontier'])} 件ある（台帳の不整合。"
+                     f"title / URL は空になる。実台帳での件数突き合わせ時に確認すること）: "
+                     + ", ".join(_cell(k) for k in p["missing_frontier"]))
+        lines.append("")
+    lines += [
               "| verdict | confidence | 件数 |",
               "|---|---|---:|"]
     for (v, c), n in sorted(p["by_verdict_conf"].items(), key=lambda kv: (kv[0][0], kv[0][1])):
