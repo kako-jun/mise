@@ -596,3 +596,97 @@ test('追35: 猫 - 犬（- と語が空白で離れた入力）では - が捨�
   assert.deepEqual(splitQuery(cleanQuery('猫 - 犬')), { include: ['猫', '犬'], exclude: [] });
   assert.deepEqual(await qids('ネコ - 犬'), await qids('ネコ 犬'), '肯定 AND と同じ検索になる');
 });
+
+// ================= 追加テスト（追36〜追38: レビュー should 指摘） =================
+// 追36・追37 共有の DB（語・カテゴリ・タグは既存フィクスチャと重ならない値にしてある）。
+const dbC = mkDb(), dC = wrap(dbC);
+const LEAF_C = dbC.prepare(`SELECT id FROM categories c WHERE NOT EXISTS (SELECT 1 FROM categories k WHERE k.parent_id = c.id) ORDER BY id`).all().map(r => r.id)[0];
+const cRows = [
+  // 追36: abcdef（FTS 経路・関連度の段あり）。段ごとに除外対象を 1 件ずつ置く
+  { id: 'xact', name: 'abcdef', desc: 'abcdef の店', reg: '2026-01-01T00:00:00Z' },
+  { id: 'xactx', name: 'abcdef', desc: 'abcdef 除外x の店', reg: '2026-01-02T00:00:00Z' },
+  { id: 'pref', name: 'abcdefg', desc: 'abcdef の店', reg: '2026-01-01T00:00:00Z' },
+  { id: 'prefx', name: 'abcdefh', desc: 'abcdef 除外x の店', reg: '2026-01-02T00:00:00Z' },
+  { id: 'rest', name: 'ソノタ', desc: 'abcdef の紹介', reg: '2026-01-01T00:00:00Z' },
+  { id: 'restx', name: 'ベツノ', desc: 'abcdef 除外x の紹介', reg: '2026-01-02T00:00:00Z' },
+  // 追37: 除外だけ＋カテゴリ / タグ
+  { id: 'cat-a', name: 'カテ甲', desc: 'カテゴリ内 除外z', reg: '2026-01-04T00:00:00Z', cats: [LEAF_C] },
+  { id: 'cat-b', name: 'カテ乙', desc: 'カテゴリ内', reg: '2026-01-03T00:00:00Z', cats: [LEAF_C] },
+  { id: 'cat-c', name: 'カテ丙', desc: 'カテゴリ内', reg: '2026-01-02T00:00:00Z', cats: [LEAF_C] },
+  { id: 'cat-out', name: 'カテ外', desc: 'カテゴリ外', reg: '2026-01-05T00:00:00Z' },
+  { id: 'tag-a', name: 'タグ甲', desc: 'タグ内 除外z', reg: '2026-01-04T00:00:00Z', tags: ['除外テスト用タグ'] },
+  { id: 'tag-b', name: 'タグ乙', desc: 'タグ内', reg: '2026-01-03T00:00:00Z', tags: ['除外テスト用タグ'] },
+  { id: 'tag-c', name: 'タグ丙', desc: 'タグ内', reg: '2026-01-02T00:00:00Z', tags: ['除外テスト用タグ'] },
+  { id: 'tag-out', name: 'タグ外', desc: 'タグ外', reg: '2026-01-05T00:00:00Z' },
+];
+{
+  const ins = dbC.prepare('INSERT INTO sites (id,url,name,name_ja,name_en,description_ja,description_en,registered_at,country_code,region_code,bulk_import,search_text) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
+  const insC = dbC.prepare('INSERT INTO site_categories (site_id,category_id) VALUES (?,?)');
+  const insT = dbC.prepare('INSERT INTO site_tags (site_id,label_ja,label_en) VALUES (?,?,?)');
+  dbC.exec('BEGIN');
+  for (const r of cRows) {
+    const url = `https://zz-${r.id}.example/`;
+    ins.run(r.id, url, r.name, null, null, r.desc, null, r.reg, 'JP', null, 0,
+      searchText({ name: r.name, description_ja: r.desc, description_en: null, url }));
+    for (const c of r.cats ?? []) insC.run(r.id, c);
+    for (const t of r.tags ?? []) insT.run(r.id, t, t);
+  }
+  dbC.exec('COMMIT');
+  for (const r of cRows) {
+    const row = dbC.prepare('SELECT name, name_ja, name_en, description_ja, description_en, url FROM sites WHERE id = ?').get(r.id);
+    dbC.prepare('UPDATE sites SET search_text = ? WHERE id = ?').run(searchText({ ...row, tags: (r.tags ?? []).map(t => ({ label_ja: t, label_en: t })) }), r.id);
+  }
+  buildFts(dbC);
+}
+const qC = (raw, o = {}) => querySites(dC, { q: cleanQuery(raw), limit: 100, ...o });
+
+test('追36: FTS 経路 × 関連度の段 × カーソルページング（limit=1）× 除外 — 全ページで [完全一致, 前方一致, その他] の順と total が固定される', async () => {
+  const plan = await planQuery(dC, { q: cleanQuery('abcdef -除外x') });
+  assert.equal(plan.qMode, 'fts', '前提: 索引経路');
+  assert.equal(plan.relevance, true, '前提: 関連度の段あり');
+  const p = await pagesOf({ q: cleanQuery('abcdef -除外x') }, 1, dC);
+  assert.deepEqual(p.ids, ['xact', 'pref', 'rest'], '段ごとに置いた除外対象（xactx・prefx・restx）はどの段にも出ない');
+  assert.equal(p.first.total, 3);
+  assert.equal(p.first.total_capped, false);
+});
+
+test('追37: 除外だけの検索 × 絞り込み併用 — カテゴリ併用・タグ併用とも「絞り込み内全件 − 除外分」で total が一致する', async () => {
+  const rc = await qC('-除外z', { category: LEAF_C });
+  assert.deepEqual(rc.items.map(i => i.id), ['cat-b', 'cat-c'], 'カテゴリ外の cat-out は絞り込みの時点で入らない');
+  assert.equal(rc.total, 2);
+  assert.equal(rc.total_capped, false);
+  const rt = await qC('-除外z', { tags: ['除外テスト用タグ'] });
+  assert.deepEqual(rt.items.map(i => i.id), ['tag-b', 'tag-c'], 'タグの無い tag-out は絞り込みの時点で入らない');
+  assert.equal(rt.total, 2);
+  assert.equal(rt.total_capped, false);
+});
+
+// 追38 用: 肯定語の FTS 該当が TOTAL_CAP 超〜FTS_EXTRA_PROBE 以下（qCountViaFts）で、
+// 部分一致の外から段で入るサイト（outsideHits）と、その段の除外対象を置く。
+const dbD = mkDb(), dD = wrap(dbD);
+{
+  const ins = dbD.prepare('INSERT INTO sites (id,url,name,description_ja,registered_at,country_code,bulk_import,search_text) VALUES (?,?,?,?,?,?,?,?)');
+  dbD.exec('BEGIN');
+  for (let i = 0; i < 1100; i++) {
+    const id = 'f' + i, desc = `www.abc.example の店 ${i}${i < 200 ? ' 除外q' : ''}`;
+    ins.run(id, `https://${id}.example/`, 'f' + i, desc, '2026-01-01T00:00:00Z', 'JP', 0, searchText({ name: 'f' + i, description_ja: desc, description_en: null, url: `https://${id}.example/` }));
+  }
+  // 部分一致（www.abc.example）には入らないが鍵 abc.example が完全一致するサイト = outsideHits の対象
+  ins.run('tierout', 'https://abc.example/', 'ティア', '別の店', '2026-01-01T00:00:00Z', 'JP', 0, searchText({ name: 'ティア', description_ja: '別の店', description_en: null, url: 'https://abc.example/' }));
+  // 同じく段のサイトだが除外語を含むので、段にも outsideHits にも入らない
+  ins.run('tieroutx', 'https://abc.example/sub', 'ティア除外', '除外q の店', '2026-01-01T00:00:00Z', 'JP', 0, searchText({ name: 'ティア除外', description_ja: '除外q の店', description_en: null, url: 'https://abc.example/sub' }));
+  dbD.exec('COMMIT');
+  buildFts(dbD);
+}
+
+test('追38: qCountViaFts × loose な段 × outsideHits × 除外 — 総件数は「FTS カウント（除外後 900）＋段外分（1）」の合算で 901', async () => {
+  const plan = await planQuery(dD, { q: cleanQuery('www.abc.example -除外q'), cc: 'JP' });
+  assert.equal(plan.qCountViaFts, true, '前提: 総件数だけ索引から数える経路');
+  assert.equal(plan.qOver, false, '前提: 除外があるので上限付きショートカットは使わない');
+  assert.equal(plan.relevance, true, '前提: 関連度の段あり（URL 形の語なので loose）');
+  const r = await querySites(dD, { q: cleanQuery('www.abc.example -除外q'), cc: 'JP', limit: 100 });
+  assert.equal(r.items[0].id, 'tierout', '部分一致の外の段のサイトが先頭に出る');
+  assert.ok(!r.items.some(i => i.id === 'tieroutx'), '除外された段のサイトは出ない');
+  assert.equal(r.total, 901, '900（FTS カウント・除外後）+ 1（outsideHits。除外された tieroutx は足されない）');
+  assert.equal(r.total_capped, false);
+});
