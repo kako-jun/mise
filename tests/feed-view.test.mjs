@@ -292,9 +292,9 @@ test('縦フィードの位置表示は押せない・読み上げ控えめ・�
 test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照する(キャッシュ版の上げ忘れ防止は変更時に手で上げる)', () => {
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
-  assert.ok(html.includes('/feed.css?v=31'), 'feed.css は ?v=31(サーフィン再設計側の ?v=29 と main 側の ?v=30 が重なったため両側より大きい値へ再解決)');
-  assert.ok(html.includes('/feed.js?v=40'), 'feed.js は ?v=40(サーフィン再設計側の ?v=34 と main 側の ?v=39 が重なったため両側より大きい値へ再解決)');
-  assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js は ?v=12(#318 の版上げ。本変更では内容不変のため据え置き)');
+  assert.ok(html.includes('/feed.css?v=32'), 'feed.css は ?v=32(#353 サーフィン作り直し)');
+  assert.ok(html.includes('/feed.js?v=41'), 'feed.js は ?v=41(#353 サーフィン作り直し)');
+  assert.ok(html.includes('/feed-lib.js?v=13'), 'feed-lib.js は ?v=13(#353 で surf 生成関数を追加)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
 
@@ -405,11 +405,17 @@ test('settleTarget: ゴムバンドで範囲外でも先頭〜末尾の中へ丸
   assert.match(appJs, /reduced\.matches\) \{ scroller\.scrollTop = to; let n = 0/);
 });
 
-// ---- #315: サーフィン猫の波タイルとボード同期(右上がりのフェイス・切り替わり契機) ----
-const surfSvg = appJs.match(/const surfSvg = '([^']*)'/)?.[1];
-assert.ok(surfSvg, 'feed.js に surfSvg がある');
+// ---- #353: サーフィン猫の水面は表示範囲全体の直角三角形(左端=左下隅・右端=SVG 全体の高さの半分) ----
+// #351 の「波単体のフェイスが約20°」は kako の訂正で前提ごと無効になった(#315 の波タイル前提の
+// テスト群は廃止)。「高さ」は波帯ではなくサーフィン SVG 全体(28)の半分が正: 基本斜面は
+// atan(14/40) ≒ 19.3°。正は feed-lib の生成関数(surfBaseDepth/surfUnd/surfDepth/surfWave)で、
+// テストは lib を直接呼び、全位相(0〜59)ループで性質を固定する。
+const surfTpl = appJs.match(/const surfSvg = `([\s\S]*?)`;\n/)?.[1];
+assert.ok(surfTpl, 'feed.js に surfSvg(テンプレートリテラル)がある');
+// surfSvg はテンプレートリテラル: テンプレート文字列を取り出し、lib を L として評価して実際の SVG を得る
+const surfSvg = new Function('L', 'return `' + surfTpl + '`')(lib);
 
-// 波 path のセル展開は既存のタイルテストと同じ方式(M…h…v… を 1px セルへ)
+// 波 path のセル展開は従来と同じ方式(M…h…v… を 1px セルへ)
 const surfCells = d => {
   const cells = new Set();
   for (const m of d.matchAll(/M(-?\d+) (-?\d+)h(\d+)v(\d+)/g)) {
@@ -418,38 +424,26 @@ const surfCells = d => {
   }
   return cells;
 };
-const surfWavePaths = () => {
-  const wave = surfSvg.match(/<g class="f-surf-wave">([\s\S]*?)<\/g>/)?.[1];
-  assert.ok(wave, '.f-surf-wave がある');
-  return [...wave.matchAll(/<path fill="([^"]+)" d="([^"]+)"\/>/g)].map(m => ({ fill: m[1], cells: surfCells(m[2]) }));
+// 位相 phase の波 path(本体・泡)を lib の生成結果から組み立てる
+const surfWavePaths = phase => {
+  const w = lib.surfWave(phase);
+  return [
+    { cls: 'f-surf-body', fill: '#7fd6e6', cells: surfCells(w.body) },
+    { cls: 'f-surf-foam', fill: '#dff7ff', cells: surfCells(w.foam) },
+  ];
 };
-// x を周期 60px に畳んだセル集合(タイル内位相 u=0〜59 で見る)
-const surfNorm = cells => {
-  const s = new Set();
-  for (const c of cells) { const [x, y] = c.split(',').map(Number); s.add(`${((x % 60) + 60) % 60},${y}`); }
-  return s;
-};
-// 本体 path の列ごとの最上段(topY)。セルが無い列は Infinity
-const surfTopY = bodyNorm => u => {
-  let min = Infinity;
-  for (const c of bodyNorm) { const [x, y] = c.split(',').map(Number); if (x === u && y < min) min = y; }
-  return min;
-};
-// bob のキーフレーム。「0%, 100% { … }」の併記も展開して パーセント順に並べる(しぶきの展開と同じ方式)
+// bob のキーフレーム。「0%, 100% { … }」の併記も展開してパーセント順に並べる。
+// 切り出しは @keyframes f-surf-bob から次の @keyframes まで(f-surf-flow は廃止されたので終端には使えない)
 const surfBobFrames = () => {
-  const bobBlock = css.slice(css.indexOf('@keyframes f-surf-bob'), css.indexOf('@keyframes f-surf-flow'));
+  const start = css.indexOf('@keyframes f-surf-bob');
+  assert.ok(start >= 0, '@keyframes f-surf-bob がある');
+  const rest = css.slice(start);
+  const block = rest.slice(0, rest.indexOf('@keyframes', 1));
   const frames = [];
-  for (const m of bobBlock.matchAll(/((?:[\d.]+%\s*,\s*)*[\d.]+%)\s*\{ transform: translateY\((-?[\d.]+)(?:px)?\) rotate\((-?[\d.]+)(?:deg)?\); \}/g)) {
+  for (const m of block.matchAll(/((?:[\d.]+%\s*,\s*)*[\d.]+%)\s*\{ transform: translateY\((-?[\d.]+)(?:px)?\) rotate\((-?[\d.]+)(?:deg)?\); \}/g)) {
     for (const p of m[1].split(',').map(s => Number(s.trim().replace('%', '')))) frames.push({ at: p, ty: Number(m[2]), rot: Number(m[3]) });
   }
   return frames.sort((a, b) => a.at - b.at);
-};
-// 逐次ラン列挙: us の並び順どおりに、同じ topY が連続する区間を [y, 列数] の列にする。
-// 既存 runWidth(区間内の総列数)とは別物: 背面のように同じ y が複数回現れる区間では総列数 ≠ 段ランになるため流用しない
-const surfSeqRuns = (topY, us) => {
-  const runs = [];
-  for (const u of us) { const y = topY(u); const last = runs[runs.length - 1]; if (last && last[0] === y) last[1]++; else runs.push([y, 1]); }
-  return runs;
 };
 // セル集合を上下左右の連結成分に分ける(しぶきの雫形=連結 5 セルと、泡の孤立 1×1 セルを見分けるため)
 const surfComponents = cells => {
@@ -468,49 +462,186 @@ const surfComponents = cells => {
   return comps;
 };
 
-test('surfSvg(#315): 波 path は 60px 周期でタイルしている(flow の -60px ループが継ぎ目なく繋がる)', () => {
+test('surfSvg(#353): テンプレートリテラルで、波 path は lib.surfWave(0) の生成結果が class 付きで差し込まれる', () => {
+  assert.ok(surfTpl.includes('${L.surfWave(0).body}'), '本体は ${L.surfWave(0).body} で差し込む');
+  assert.ok(surfTpl.includes('${L.surfWave(0).foam}'), '泡は ${L.surfWave(0).foam} で差し込む');
   const wave = surfSvg.match(/<g class="f-surf-wave">([\s\S]*?)<\/g>/)?.[1];
   assert.ok(wave, '.f-surf-wave がある');
-  const paths = [...wave.matchAll(/<path fill="[^"]+" d="([^"]+)"\/>/g)].map(m => m[1]);
-  assert.equal(paths.length, 2, '波は本体+泡の 2 path');
-  paths.forEach((d, i) => {
-    const cells = new Set();
-    for (const m of d.matchAll(/M(-?\d+) (-?\d+)h(\d+)v(\d+)/g)) {
-      const [x, y, w, h] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-      for (let dx = 0; dx < w; dx++) for (let dy = 0; dy < h; dy++) cells.add(`${x + dx},${y + dy}`);
+  const body = wave.match(/<path class="f-surf-body" fill="([^"]+)" d="([^"]*)"\/>/);
+  const foam = wave.match(/<path class="f-surf-foam" fill="([^"]+)" d="([^"]*)"\/>/);
+  assert.ok(body, 'class="f-surf-body" の path がある');
+  assert.ok(foam, 'class="f-surf-foam" の path がある');
+  assert.equal(body[1], '#7fd6e6', '本体の fill は #7fd6e6');
+  assert.equal(foam[1], '#dff7ff', '泡の fill は #dff7ff');
+  assert.equal(body[2], lib.surfWave(0).body, '評価後の本体 d は lib.surfWave(0).body と一致');
+  assert.equal(foam[2], lib.surfWave(0).foam, '評価後の泡 d は lib.surfWave(0).foam と一致');
+  // 波のクリップはストリップちょうど(x0〜39・y14〜28)
+  assert.ok(surfSvg.includes('<rect x="0" y="14" width="40" height="14"/>'), 'clip はストリップちょうど');
+});
+
+test('surfLib(#353): ストリップ定数は SURF_W=40・SURF_TOP=14・SURF_BOT=28・SURF_H=14・SURF_PERIOD=60', () => {
+  assert.equal(lib.SURF_W, 40);
+  assert.equal(lib.SURF_TOP, 14);
+  assert.equal(lib.SURF_BOT, 28);
+  assert.equal(lib.SURF_H, 14);
+  assert.equal(lib.SURF_PERIOD, 60);
+  assert.equal(lib.SURF_H, lib.SURF_BOT - lib.SURF_TOP, '高さは BOT-TOP');
+  assert.equal(lib.SURF_H, 28 / 2, '水面の高さ 14 は SVG 全体(28)の半分');
+});
+
+test('surfBaseDepth(#353): 基本水深は指定の値の列で、左端 0・右端 14(=SVG 全体 28 の半分)・全幅で単調非減少', () => {
+  const base = Array.from({ length: lib.SURF_W }, (_, x) => lib.surfBaseDepth(x));
+  assert.equal(base[0], 0, '左端 x=0 は水深 0(左下隅に接する)');
+  assert.equal(base[lib.SURF_W - 1], 14, '右端 x=39 は水深 14(SVG 全体の高さ 28 の半分)');
+  assert.deepEqual(base, [0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12, 12, 13, 13, 13, 14], '基本水深の値の列(round(14*(x+0.5)/40))');
+  const runs = [];
+  for (const v of base) { const last = runs[runs.length - 1]; if (last && last[0] === v) last[1]++; else runs.push([v, 1]); }
+  assert.deepEqual(runs, [[0, 1], [1, 3], [2, 3], [3, 3], [4, 3], [5, 3], [6, 3], [7, 2], [8, 3], [9, 3], [10, 3], [11, 3], [12, 3], [13, 3], [14, 1]], '基本水深のラン列');
+  for (let x = 1; x < lib.SURF_W; x++) assert.ok(base[x] >= base[x - 1], `基本水深は単調非減少(x=${x})`);
+  // 基本斜面の勾配は 14/40 で角度は atan(14/40) ≒ 19.3°(kako の言う「常に20度くらい」)
+  const angle = Math.atan(lib.SURF_H / lib.SURF_W) * 180 / Math.PI;
+  assert.ok(angle >= 19 && angle <= 20, `基本斜面の角度 ${angle}° は約 19.3°`);
+  assert.ok(Math.abs(angle - 19.3) < 0.1, `基本斜面の角度 ${angle}° ≒ 19.3°`);
+});
+
+test('surfUnd(#353): うねりは ±1 に量子化され、山(+1)の中心は s=50、谷底の中心は s=35 で 0', () => {
+  for (let s = -120; s < 180; s++) assert.ok([-1, 0, 1].includes(lib.surfUnd(s)), `surfUnd(${s}) は -1/0/1 のいずれか`);
+  assert.equal(lib.surfUnd(50), 1, '山の中心 s=50 で +1');
+  assert.equal(lib.surfUnd(35), 0, 's=35 は 0(正弦のゼロ交点)');
+  const peak = Array.from({ length: 60 }, (_, s) => s).filter(s => lib.surfUnd(s) === 1);
+  assert.deepEqual(peak, Array.from({ length: 19 }, (_, i) => 41 + i), '+1 の区間は s=41〜59');
+  assert.equal((peak[0] + peak[peak.length - 1]) / 2, 50, '+1 区間の中心は s=50');
+  // 周期性: 60 ずらしても同じ
+  for (let s = 0; s < 60; s++) assert.equal(lib.surfUnd(s + 60), lib.surfUnd(s), `surfUnd は周期 60(s=${s})`);
+});
+
+test('surfDepth(#353): 全位相で三角形は崩れない(両端固定・|depth-base|<=1・濡れた列は乾かない・穴なし)', () => {
+  for (let p = 0; p < lib.SURF_PERIOD; p++) {
+    assert.equal(lib.surfDepth(0, p), 0, `位相 ${p}: 左端の水深は 0`);
+    assert.equal(lib.surfDepth(lib.SURF_W - 1, p), 14, `位相 ${p}: 右端の水深は 14`);
+    for (let x = 0; x < lib.SURF_W; x++) {
+      const d = lib.surfDepth(x, p), b = lib.surfBaseDepth(x);
+      assert.ok(Math.abs(d - b) <= 1, `位相 ${p} x=${x}: |depth ${d} - base ${b}| <= 1`);
+      assert.ok(d >= 0 && d <= lib.SURF_H, `位相 ${p} x=${x}: 水深は 0〜14 の範囲`);
+      if (b >= 1) assert.ok(d >= 1, `位相 ${p} x=${x}: 基本水深 >= 1 の列は乾かない(穴防止)`);
+      // 穴なし: 濡れた列より右に乾いた列は来ない
+      if (d > 0) for (let y = x + 1; y < lib.SURF_W; y++) assert.ok(lib.surfDepth(y, p) > 0, `位相 ${p}: x=${x} が濡れているので右の x=${y} も濡れている`);
     }
-    assert.ok(cells.size > (i === 0 ? 100 : 0), '波のセルが描かれている');
-    // 可視範囲(0..40)を含む窓で、60px ずらした模様が一致すること
-    for (let x = -5; x < 45; x++) {
-      for (let y = 19; y < 28; y++) {
-        assert.equal(cells.has(`${x},${y}`), cells.has(`${x + 60},${y}`), `(${x},${y}) と (${x + 60},${y}) が一致する`);
+  }
+});
+
+test('surfWave(#353): 本体 path は全位相で surfDepth の列どおり(水面から底まで・ストリップ内)に描かれる', () => {
+  for (let p = 0; p < lib.SURF_PERIOD; p++) {
+    const [body] = surfWavePaths(p);
+    for (const c of body.cells) {
+      const [x, y] = c.split(',').map(Number);
+      assert.ok(x >= 0 && x < lib.SURF_W && y >= lib.SURF_TOP && y < lib.SURF_BOT, `位相 ${p}: セル ${c} はストリップ内`);
+    }
+    for (let x = 0; x < lib.SURF_W; x++) {
+      const d = lib.surfDepth(x, p);
+      const col = [...body.cells].filter(c => Number(c.split(',')[0]) === x).map(c => Number(c.split(',')[1])).sort((a, b) => a - b);
+      const expect = d === 0 ? [] : Array.from({ length: d }, (_, i) => lib.SURF_BOT - d + i);
+      assert.deepEqual(col, expect, `位相 ${p} x=${x}: 本体は水深 ${d} の列(水面 y=${lib.SURF_BOT - d} から底まで)`);
+    }
+  }
+});
+
+test('surfWave(#353): 泡は全位相で孤立 1×1(斜め隣接もなし)・本体セルの上にある', () => {
+  for (let p = 0; p < lib.SURF_PERIOD; p++) {
+    const [body, foam] = surfWavePaths(p);
+    // セル数の範囲は訂正後の形状(高さ 14)での実測 5〜6。旧形状(高さ 9)では 2〜5 だったが、
+    // 水深が深くなり面下ドット(水深 4 以上)の候補が増えたため増えている(仕様側の上限再確認は報告済み)
+    assert.ok(foam.cells.size >= 5 && foam.cells.size <= 6, `位相 ${p}: 泡は ${foam.cells.size} セル(5〜6)`);
+    for (const comp of surfComponents(foam.cells)) assert.equal(comp.length, 1, `位相 ${p}: 泡セルは全て孤立 1×1`);
+    for (const c of foam.cells) {
+      const [x, y] = c.split(',').map(Number);
+      for (const o of foam.cells) {
+        if (o === c) continue;
+        const [a, b] = o.split(',').map(Number);
+        assert.ok(Math.max(Math.abs(a - x), Math.abs(b - y)) >= 2, `位相 ${p}: 泡 ${c} と ${o} のチェビシェフ距離は 2 以上`);
       }
+      assert.ok(body.cells.has(c), `位相 ${p}: 泡 ${c} は本体セルの上にある(水面ドット・面下ドットとも水の中)`);
     }
-  });
+  }
 });
 
-test('feed.css(#315): f-surf-bob と f-surf-flow は同じ 3.3s 周期で、bob のピークは 50% の右上がり', () => {
-  const bobAnim = css.match(/#feed \.f-surf-rig \{[^}]*animation: f-surf-bob ([\d.]+)s/)?.[1];
-  const flowAnim = css.match(/#feed \.f-surf-wave \{[^}]*animation: f-surf-flow ([\d.]+)s/)?.[1];
-  assert.equal(bobAnim, '3.3', 'bob は 3.3s');
-  assert.equal(flowAnim, '3.3', 'flow も 3.3s で波とボードが同期する');
+test('feed.js(#353): 波は ticker が 55ms 刻み(3.3s/60)で位相を進めて生成し直し、f-surf-flow は廃止済み', () => {
+  const counter = appJs.slice(appJs.indexOf('function surfCounter()'), appJs.indexOf('function hopEl'));
+  assert.ok(counter.includes('surfCounter'), '切り出し対象が surfCounter 本体である');
+  assert.match(counter, /const p = Math\.floor\(\(\(performance\.now\(\) - t0\) % 3300\) \/ 55\);/, '位相は時計から 55ms 刻みで決める');
+  assert.match(counter, /\}, 55\);/, 'setInterval は 55ms');
+  assert.match(counter, /const w = L\.surfWave\(p\); bodyEl\.setAttribute\('d', w\.body\); foamEl\.setAttribute\('d', w\.foam\);/, '位相が変わったら surfWave で path を差し替える');
+  // nit 3: 開始条件のガードは廃止され、ticker は常時張る(reduced-motion でも起動する)
+  assert.ok(!counter.includes('if (!reduced.matches)'), 'ticker に開始条件のガード(if (!reduced.matches))は無い');
+  assert.match(counter, /const timer = setInterval\(\(\) => \{/, 'setInterval は無条件に張る');
+  // nit 2: タイマーを止めるのは、要素が外れた(!b.isConnected)ときだけ
+  assert.match(counter, /if \(!b\.isConnected\) \{ clearInterval\(timer\); return; \}/, '要素が外れたら clearInterval で止める');
+  assert.equal((counter.match(/clearInterval/g) || []).length, 1, 'clearInterval は isConnected の分岐だけ(他では止めない)');
+  // nit 3: reduced-motion の間は位相 0 の静止画に留まり、タイマーは止めない。解除されれば位相 0 から再開する(次テストで固定)
+  assert.match(counter, /if \(reduced\.matches\) \{ wasReduced = true; if \(phase !== 0\) \{ phase = 0; const w = L\.surfWave\(0\); bodyEl\.setAttribute\('d', w\.body\); foamEl\.setAttribute\('d', w\.foam\); \} return; \}/, 'reduced の間は wasReduced を立てて位相 0 に戻して留まる(止めない)');
+  assert.ok(counter.indexOf('if (reduced.matches)') < counter.indexOf('const p = Math.floor'), 'reduced 判定は位相の計算より前');
+  assert.ok(!/f-surf-flow/.test(css), 'feed.css に f-surf-flow は残らない');
+  assert.ok(!/f-surf-flow/.test(appJs), 'feed.js に f-surf-flow は残らない');
+  assert.ok(!/#feed \.f-surf-wave \{[^}]*animation/.test(css), '.f-surf-wave に CSS アニメーションは無い(生成差し替えが駆動)');
+});
+
+test('feed.js(#353): reduced-motion 解除の瞬間は起点 t0 をリセットし、波も位相 0 から CSS の 0% 再開始にそろえて再開する', () => {
+  const counter = appJs.slice(appJs.indexOf('function surfCounter()'), appJs.indexOf('function hopEl'));
+  assert.ok(counter.includes('surfCounter'), '切り出し対象が surfCounter 本体である');
+  // 起点 t0 は解除エッジで再代入するので let で宣言し、wasReduced は生成時点の reduced 状態で初期化する
+  assert.match(counter, /let t0 = performance\.now\(\), phase = 0, wasReduced = reduced\.matches;/, 't0・phase・wasReduced は let で一括宣言し、wasReduced の初期値は reduced.matches');
+  assert.ok(!/const [^;\n]*\bt0 = performance\.now\(\)/.test(counter), 't0 は const ではない(再代入できる)');
+  // reduced の間は毎 tick wasReduced を true にセットする(解除エッジの検出に使う)
+  const reducedAt = counter.indexOf('if (reduced.matches)');
+  assert.ok(reducedAt >= 0, 'reduced 分岐がある');
+  assert.match(counter.slice(reducedAt, counter.indexOf('return; }', reducedAt)), /wasReduced = true;/, 'reduced 分岐で wasReduced = true をセットする');
+  // 解除エッジ: wasReduced が立っていたら落として起点をその時刻にリセットする(この tick の位相は 0 になる)
+  assert.match(counter, /if \(wasReduced\) \{ wasReduced = false; t0 = performance\.now\(\); \}/, '解除エッジで wasReduced を落とし t0 = performance.now() にリセットする');
+  assert.equal((counter.match(/t0 = performance\.now\(\)/g) || []).length, 2, 't0 への代入は初期宣言と解除エッジのリセットの 2 箇所だけ');
+  // 順序: reduced 分岐 → 解除エッジのリセット → 位相計算。リセットが位相計算より後だと解除直後の tick が旧起点の位相でずれる
+  const edgeAt = counter.indexOf('if (wasReduced)');
+  const phaseAt = counter.indexOf('const p = Math.floor');
+  assert.ok(reducedAt < edgeAt, '解除エッジの判定は reduced 分岐の後にある');
+  assert.ok(edgeAt < phaseAt, '起点リセットは位相計算(const p = Math.floor)より前にある');
+});
+
+test('feed.css(#353): bob のフレーム表は全値固定(位相・translateY・rotate)', () => {
+  assert.deepEqual(surfBobFrames(), [
+    { at: 0, ty: -1, rot: -18.5 }, { at: 12, ty: -1, rot: -20.5 }, { at: 25, ty: -2, rot: -22.5 },
+    { at: 37, ty: -3, rot: -20.5 }, { at: 50, ty: -3, rot: -18.5 }, { at: 62, ty: -3, rot: -16.5 },
+    { at: 75, ty: -2, rot: -14 }, { at: 88, ty: -1, rot: -16.5 }, { at: 100, ty: -1, rot: -18.5 },
+  ], 'bob フレーム表の全値');
+});
+
+test('feed.css(#353): bob の rotate は全フレーム -22.5〜-14 の負の範囲(水平 0° にも逆向きにもならない)', () => {
+  // 現行の ease-in-out では補間は区間内で端点の範囲を超えないため、全キーフレームが負なら補間中も 0° に達しない。
+  // その前提として bob の animation shorthand の ease-in-out もここで固定する
+  const rigRule = css.match(/#feed \.f-surf-rig \{([^}]*)\}/)?.[1];
+  assert.ok(rigRule, '.f-surf-rig ルールがある');
+  assert.match(rigRule, /animation: f-surf-bob 3\.3s ease-in-out infinite/, 'bob は f-surf-bob 3.3s ease-in-out infinite');
   const frames = surfBobFrames();
-  assert.ok(frames.length >= 5, 'bob のキーフレームが複数ある');
-  // ピークは rotate の最小(最も負=右上がり最大)で判定する
-  const peak = frames.reduce((a, b) => (b.rot < a.rot ? b : a));
-  assert.equal(peak.at, 50, 'ピークは 50% 時点');
-  assert.equal(peak.rot, -16, 'ピークは rotate(-16deg)');
-  assert.equal(peak.ty, -4, '50% で translateY(-4px) rotate(-16deg) = 右上がりのピーク');
-  // ピークまでは右上がり側(rotate <= 0)。全フレームが負で 0° に達しないことは B1 の単独テストで固定する
-  for (const f of frames.filter(f => f.at <= peak.at)) assert.ok(f.rot <= 0, `${f.at}% の rotate ${f.rot} はピークまでは正にならない`);
+  assert.ok(frames.length > 0, 'bob のキーフレームがある');
+  for (const f of frames) assert.ok(f.rot >= -22.5 && f.rot <= -14, `${f.at}% の rotate ${f.rot} は -22.5〜-14 の範囲で負`);
 });
 
-test('surfSvg(#315): 波しぶき .f-surf-splash が存在し、bob と同じ 3.3s でアニメーションする', () => {
+test('feed.css(#353): bob の持ち上げ(translateY 最小 -3px)は 37%・50%・62% で、うねりの山が通過する 50% を含む。継ぎ目 0%/100% は一致', () => {
+  const frames = surfBobFrames();
+  const minTy = Math.min(...frames.map(f => f.ty));
+  assert.equal(minTy, -3, 'translateY の最小は -3px');
+  assert.deepEqual(frames.filter(f => f.ty === minTy).map(f => f.at), [37, 50, 62], '最小の位相は 37・50・62%');
+  assert.ok(frames.some(f => f.at === 50 && f.ty === minTy), '位相 50%(山がボード中心の下を通過)を含む');
+  const first = frames.find(f => f.at === 0), last = frames.find(f => f.at === 100);
+  assert.ok(first && last, '0% と 100% のフレームがある');
+  assert.deepEqual({ ty: last.ty, rot: last.rot }, { ty: first.ty, rot: first.rot }, '継ぎ目の translateY・rotate が一致');
+  assert.deepEqual({ ty: first.ty, rot: first.rot }, { ty: -1, rot: -18.5 }, '継ぎ目姿勢は translateY(-1px) rotate(-18.5deg)');
+});
+
+test('surfSvg(#353): 波しぶき .f-surf-splash が存在し、bob と同じ 3.3s でアニメーションする', () => {
   assert.ok(surfSvg.includes('class="f-surf-splash"'), 'surfSvg に .f-surf-splash がある');
   assert.match(css, /#feed \.f-surf-splash \{[^}]*animation: f-surf-splash 3\.3s/, 'splash も 3.3s 周期');
 });
 
-test('feed.css(#315): しぶき f-surf-splash は 0%・52% で opacity 0、63% で 1、80%・100% で 0(出るのは 52〜80% 区間の内側だけ)', () => {
+test('feed.css(#353): しぶき f-surf-splash は 0%・52% で opacity 0、63% で 1、80%・100% で 0(出るのは 52〜80% 区間の内側だけ)', () => {
   const line = css.split('\n').find(l => l.includes('@keyframes f-surf-splash'));
   assert.ok(line, '@keyframes f-surf-splash がある');
   // 「0%, 51% { opacity: 0; … }」形式も展開して パーセント→opacity の対応を作る
@@ -526,172 +657,26 @@ test('feed.css(#315): しぶき f-surf-splash は 0%・52% で opacity 0、63% �
   for (const [at, op] of frames) assert.ok(op === 0 || (at > 52 && at < 80), `${at}% の opacity ${op} は 52〜80% 区間の内側でのみ非 0`);
 });
 
-test('feed.css(#315): f-surf-hop の 30% は translateY(-9px) rotate(-19deg)(右上がり。bob ピーク -16deg より 3° 深い)', () => {
+test('feed.css(#353): f-surf-hop は継ぎ目が bob と一致(-1px, -18.5°)、30% は (-8px, -25.5°)、60% は (1px, -20.5°)', () => {
   const line = css.split('\n').find(l => l.includes('@keyframes f-surf-hop'));
   assert.ok(line, '@keyframes f-surf-hop がある');
-  const at30 = line.match(/30% \{ transform: translateY\((-?[\d.]+)px\) rotate\((-?[\d.]+)deg\); \}/);
-  assert.ok(at30, '30% の transform がある');
-  assert.equal(Number(at30[1]), -9, '30% の translateY は -9px');
-  assert.equal(Number(at30[2]), -19, '30% の傾きは rotate(-19deg)');
-  assert.ok(Number(at30[2]) < 0, '符号は負(右上がり)。+10deg への逆戻りを検出する');
-  // 両端(0%/100%)は bob の継ぎ目姿勢に合わせる: 水平(translateY(0) rotate(0))には戻さず、hop の開始・終了で bob 位相へ段差なくつなぐ
-  for (const p of ['0%', '100%']) {
-    const m = line.match(new RegExp(p.replace('%', '\\%') + ' \\{ transform: translateY\\((-?[\\d.]+)px\\) rotate\\((-?[\\d.]+)deg\\); \\}'));
-    assert.ok(m, `${p} の transform がある`);
-    assert.equal(Number(m[1]), -1.5, `${p} の translateY は -1.5px(bob の継ぎ目姿勢)`);
-    assert.equal(Number(m[2]), -6, `${p} の rotate は -6deg(bob の継ぎ目姿勢)`);
-  }
-  const at60 = line.match(/60% \{ transform: translateY\((-?[\d.]+)px\) rotate\((-?[\d.]+)deg\); \}/);
-  assert.ok(at60, '60% の transform がある');
-  assert.equal(Number(at60[1]), 1, '60% の translateY は 1px');
-  assert.equal(Number(at60[2]), -10, '60% の rotate は -10deg');
+  const frameAt = p => {
+    const m = line.match(new RegExp(p + '% \\{ transform: translateY\\((-?[\\d.]+)px\\) rotate\\((-?[\\d.]+)deg\\); \\}'));
+    assert.ok(m, `${p}% の transform がある`);
+    return { ty: Number(m[1]), rot: Number(m[2]) };
+  };
+  const seam = surfBobFrames().find(f => f.at === 0);
+  // 両端(0%/100%)は bob の継ぎ目姿勢に合わせ、hop の開始・終了で bob へ段差なくつなぐ
+  for (const p of [0, 100]) assert.deepEqual(frameAt(p), { ty: seam.ty, rot: seam.rot }, `${p}% は bob 継ぎ目(${seam.ty}px, ${seam.rot}°)と一致`);
+  assert.deepEqual(frameAt(0), { ty: -1, rot: -18.5 }, '0% は translateY(-1px) rotate(-18.5deg)');
+  assert.deepEqual(frameAt(30), { ty: -8, rot: -25.5 }, '30% は translateY(-8px) rotate(-25.5deg)');
+  assert.deepEqual(frameAt(60), { ty: 1, rot: -20.5 }, '60% は translateY(1px) rotate(-20.5deg)');
+  const bobMinRot = Math.min(...surfBobFrames().map(f => f.rot));
+  assert.equal(frameAt(30).rot, bobMinRot - 3, '30% の傾きは bob の最深(-22.5°)より 3° 深い');
+  assert.ok(frameAt(30).rot < 0, '符号は負(右上がり)');
 });
 
-test('surfSvg(#315): クレスト中心がボード中心の下を通過する位相と bob ピークが 0.05 ポイント以内で一致する', () => {
-  // クレスト中心は泡キャップの中心で定義する（本体最上段ランの中心ではない）
-  const foam = surfNorm(surfWavePaths().find(p => p.fill === '#dff7ff').cells);
-  const cap = [...foam].filter(c => c.endsWith(',19')).map(c => Number(c.split(',')[0])).sort((a, b) => a - b);
-  assert.deepEqual(cap, Array.from({ length: 7 }, (_, i) => 47 + i), '泡キャップは y=19 の u=47〜53 の連続ラン');
-  const crest = (cap[0] + cap[cap.length - 1]) / 2;
-  assert.equal(crest, 50, 'クレスト中心は 50');
-  const rig = surfSvg.slice(surfSvg.indexOf('<g class="f-surf-rig">'));
-  // ボードは #320 でデッキ(#2bb673)+レール(#0d7a4a)の 2 path に分かれた。中心は 2 path の合算で見る
-  // (デッキ単独でも中心が偶然 20 になるため、2 path の存在は個別に固定する)
-  const deckD = rig.match(/<path fill="#2bb673" d="([^"]+)"\/>/)?.[1];
-  const railD = rig.match(/<path fill="#0d7a4a" d="([^"]+)"\/>/)?.[1];
-  assert.ok(deckD, 'rig 内にデッキ path(#2bb673)がある');
-  assert.ok(railD, 'rig 内にレール path(#0d7a4a)がある');
-  const bxs = [...surfCells(deckD), ...surfCells(railD)].map(c => Number(c.split(',')[0]));
-  assert.equal(Math.min(...bxs), 3, 'ボード左端は x=3');
-  assert.equal(Math.max(...bxs), 37, 'ボード右端は x=37');
-  const boardCx = (Math.min(...bxs) + Math.max(...bxs)) / 2;
-  assert.equal(boardCx, 20, 'ボード中心は x=20');
-  const phase = (crest - boardCx) / 60 * 100;
-  const peak = surfBobFrames().reduce((a, b) => (b.rot < a.rot ? b : a));
-  assert.ok(Math.abs(phase - peak.at) <= 0.05, `通過位相 ${phase}% と bob ピーク ${peak.at}% の差は 0.05 ポイント以内`);
-});
-
-test('surfSvg(#315): 本体の最上段(クレスト)は u=49〜51 の plateau にあり、谷区間 u=16〜36 には現れない', () => {
-  const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
-  const min = Math.min(...Array.from({ length: 60 }, (_, u) => topY(u)));
-  assert.equal(min, 20, 'クレストの topY は 20');
-  const cols = Array.from({ length: 60 }, (_, u) => u).filter(u => topY(u) === min);
-  assert.deepEqual(cols, [49, 50, 51], 'クレスト plateau はちょうど u=49〜51 の 3 列');
-  assert.ok(!cols.some(u => u >= 16 && u <= 36), '谷区間 u=16〜36 にクレスト列はない');
-});
-
-test('surfSvg(#315): フェイスは谷 u=31 からクレストまで、うねりの窪み 1 か所(u40〜41・深さ 1px)だけを除いて単調非増加に浅くなる', () => {
-  const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
-  assert.equal(topY(31), 27, 'フェイスの始点は谷 topY(31)=27');
-  assert.equal(topY(51), 20, 'フェイスの終点はクレスト plateau topY(51)=20');
-  // 単調性の例外は窪みへの入り口(u39→40 の +1)だけ: 窪みの底は u40〜41 の y25 で、両側は y24
-  const rises = [];
-  for (let u = 31; u < 51; u++) if (topY(u + 1) > topY(u)) rises.push({ u, rise: topY(u + 1) - topY(u) });
-  assert.deepEqual(rises, [{ u: 39, rise: 1 }], 'フェイスで深くなる段は u39→40 の 1px だけ(窪みは 1 か所)');
-  assert.equal(topY(39), 24, '窪みの手前 topY(39)=24');
-  assert.equal(topY(40), 25, '窪みの底 topY(40)=25');
-  assert.equal(topY(41), 25, '窪みの底 topY(41)=25');
-  assert.equal(topY(42), 24, '窪みの復帰 topY(42)=24');
-  assert.equal(topY(37), 25, 'フェイスの中盤 topY(37)=25');
-  assert.equal(topY(48), 21, 'フェイスの終点寄り topY(48)=21');
-  assert.equal(topY(49), 20, 'フェイスの先はクレスト plateau topY(49)=20');
-});
-
-test('surfSvg(#315): 谷区間(u55〜次の u30)の topY は 25〜27 の範囲でうねり、全列にセルがある', () => {
-  const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
-  // 谷区間はクレスト直後のドロップ末尾 u55 から、周期をまたいで次のフェイス始点 u31 の手前 u30 まで
-  const zone = [...Array.from({ length: 5 }, (_, i) => 55 + i), ...Array.from({ length: 31 }, (_, i) => i)];
-  const ys = zone.map(u => topY(u));
-  for (const [i, u] of zone.entries()) assert.ok(Number.isFinite(ys[i]), `谷区間 u=${u} にセルがある(topY=${ys[i]})`);
-  assert.equal(Math.min(...ys), 25, '谷区間の topY 最小は 25(24 以下にはならない)');
-  assert.equal(Math.max(...ys), 27, '谷区間の topY 最大は 27');
-  assert.ok(ys.includes(25) && ys.includes(26) && ys.includes(27), '谷区間は 25・26・27 の 3 段でうねる(平坦な棚ではない)');
-  assert.ok(!zone.some(u => topY(u) <= 23), '谷区間のどの列もクレスト高さ(20〜23)には届かない');
-});
-
-test('surfSvg(#315): クレスト直後のドロップは急で、plateau 末尾 u51 から 4 列以内に y27 へ落ちる(ドロップ勾配 > フェイス勾配)', () => {
-  const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
-  assert.deepEqual([52, 53, 54, 55].map(u => topY(u)), [21, 23, 25, 27], 'ドロップは u52 y21 → u53 y23 → u54 y25 → u55 y27');
-  for (let u = 51; u < 55; u++) assert.ok(topY(u + 1) > topY(u), `topY(${u + 1})=${topY(u + 1)} > topY(${u})=${topY(u)}(ドロップは単調に深くなる)`);
-  const dropCols = [52, 53, 54, 55].find(u => topY(u) === 27) - 51;
-  assert.ok(dropCols <= 4, `plateau 末尾 u51 から y27 まで ${dropCols} 列(4 列以内)`);
-  const dropGradient = (topY(55) - topY(51)) / (55 - 51);
-  const faceGradient = (topY(31) - topY(50)) / (50 - 31);
-  assert.ok(Math.abs(dropGradient - 7 / 4) < 1e-9, `ドロップ勾配 ${dropGradient} ≒ 7/4`);
-  assert.ok(dropGradient > faceGradient, `ドロップ勾配 ${dropGradient} > フェイス勾配 ${faceGradient}`);
-});
-
-test('surfSvg(#315): フェイスの平均勾配は 7/19(谷 u31 y27 → クレスト中心 u50 y20)で、その角度は約 20°', () => {
-  const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
-  // 谷は複数列に広がったため、端点は設計アンカー(フェイス始点 u31・クレスト中心 u50)を明示する。
-  // クレスト中心は plateau 列から実データで導出し、アンカーと一致することを先に固定する
-  const plateau = Array.from({ length: 60 }, (_, u) => u).filter(u => topY(u) === 20);
-  assert.deepEqual(plateau, [49, 50, 51], 'クレスト plateau は u49〜51');
-  const crestCentre = (plateau[0] + plateau[plateau.length - 1]) / 2;
-  assert.equal(crestCentre, 50, 'クレスト plateau 中心は u50(設計アンカー)');
-  assert.equal(topY(31), 27, 'フェイス始点(設計アンカー u31)の topY は 27');
-  // フェイス: 谷 y27 → クレスト y20 を、u31 から plateau 中心 u50 までの 19 列で登る
-  const faceGradient = (topY(31) - 20) / (crestCentre - 31);
-  assert.ok(Math.abs(faceGradient - 7 / 19) < 1e-9, `フェイス勾配 ${faceGradient} ≒ 7/19 ≒ 0.368/列`);
-  const angle = Math.atan(faceGradient) * 180 / Math.PI;
-  assert.ok(angle >= 19 && angle <= 21.5, `フェイス角 ${angle}° は約 20°(19°以上 21.5°以下)`);
-  assert.ok(Math.abs(angle - 20.2) < 0.5, `フェイス角 ${angle}° ≒ 20.2°`);
-});
-
-test('surfSvg(#315): フェイスの逐次ランは窪みで 25 が再出現する列どおり(27×3・26×3・25×2・24×1・25×2・24×2・23×2・22×2・21×1・20×3)', () => {
-  const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
-  const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
-  const runs = surfSeqRuns(topY, range(31, 51));
-  assert.deepEqual(runs, [[27, 3], [26, 3], [25, 2], [24, 1], [25, 2], [24, 2], [23, 2], [22, 2], [21, 1], [20, 3]], 'フェイス(u31〜51)の逐次ラン列');
-  for (const [, w] of runs) assert.ok(w <= 3, `フェイスラン ${w} は 3 列以下`);
-});
-
-test('surfSvg(#315): 表面プロファイルの平坦ランは周期的につないでも最大 3 列', () => {
-  const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
-  // タイルを 2 つつないだ列順で逐次ランを測り、継ぎ目をまたぐランも含めて最大を見る
-  const doubled = [...Array(60).keys(), ...Array(60).keys()];
-  const runs = surfSeqRuns(topY, doubled);
-  const maxRun = Math.max(...runs.map(r => r[1]));
-  assert.equal(maxRun, 3, `平坦ランの最大は 3 列(実測 ${maxRun})`);
-});
-
-test('surfSvg(#315): ドロップ〜谷区間の逐次ランはうねりの列どおりで、全ラン 3 列以下', () => {
-  const topY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
-  const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
-  // 順序区間: ドロップ u52〜59 + 周期をまたいで谷区間末尾 u30 まで
-  const backUs = [...range(52, 59), ...range(0, 30)];
-  const runs = surfSeqRuns(topY, backUs);
-  assert.deepEqual(runs, [[21, 1], [23, 1], [25, 1], [27, 3], [26, 2], [25, 2], [26, 2], [27, 3], [26, 2], [27, 2], [26, 2], [25, 3], [26, 2], [27, 3], [26, 2], [27, 3], [26, 2], [27, 2], [26, 1]], 'ドロップ〜谷区間の逐次ラン列');
-  for (const [, w] of runs) assert.ok(w <= 3, `ラン ${w} は 3 列以下`);
-});
-
-test('surfSvg(#315): 泡はキャップ・唇・後方白波・面下散点の配置で、u=0〜34 には無い', () => {
-  const foam = surfNorm(surfWavePaths().find(p => p.fill === '#dff7ff').cells);
-  const bodyTopY = surfTopY(surfNorm(surfWavePaths().find(p => p.fill === '#7fd6e6').cells));
-  // (a) キャップ: y=19 の連続ラン u=47〜53(中心 u=50 はクレスト plateau の中心と同心)
-  const cap = [...foam].filter(c => c.endsWith(',19')).map(c => Number(c.split(',')[0])).sort((a, b) => a - b);
-  assert.deepEqual(cap, Array.from({ length: 7 }, (_, i) => 47 + i), 'キャップは u=47〜53');
-  assert.equal((cap[0] + cap[cap.length - 1]) / 2, 50, 'キャップ中心は u=50');
-  // (b) 唇のこぼれ点: フェイスの斜面に沿って右へ進むほど浅くなる単調点列(u 増加で y 減少)
-  const lip = [[37, 25], [42, 24], [44, 23], [46, 22], [48, 21]];
-  for (const [u, y] of lip) assert.ok(foam.has(`${u},${y}`), `唇のこぼれ点 (${u},${y}) がある`);
-  for (let i = 1; i < lip.length; i++) assert.ok(lip[i][0] > lip[i - 1][0] && lip[i][1] < lip[i - 1][1], '唇の点列は u 増加で y が単調に減る');
-  // (c) 後方白波: ドロップの斜面に沿う散点
-  const rear = [[52, 21], [53, 23], [54, 25], [56, 27], [58, 26]];
-  for (const [u, y] of rear) assert.ok(foam.has(`${u},${y}`), `後方白波の点 (${u},${y}) がある`);
-  // (d) 面下散点: 本体の表面(topY)より下( y が大きい側)にある散点
-  const under = [[35, 27], [40, 26], [50, 22]];
-  for (const [u, y] of under) {
-    assert.ok(foam.has(`${u},${y}`), `面下散点 (${u},${y}) がある`);
-    assert.ok(y > bodyTopY(u), `面下散点 (${u},${y}) は表面 topY(${u})=${bodyTopY(u)} より下にある`);
-  }
-  // 泡セルは合計 20(キャップ 7 + 唇 5 + 後方 5 + 面下 3)ちょうど
-  assert.equal(foam.size, 20, `泡セルは合計 20(実測 ${foam.size})`);
-  // 谷区間の大半(u=0〜34)には泡セルなし。u=35 は面下散点 (35,27) の分だけ例外
-  assert.deepEqual([...foam].filter(c => { const x = Number(c.split(',')[0]); return x >= 0 && x <= 34; }), [], 'u=0〜34 に泡セルなし');
-});
-
-test('surfSvg(#315): しぶきはボード後方(テール側)に多く、最大 x は 38 以上', () => {
+test('surfSvg(#353): しぶきはボード後方(テール側)に多く、最大 x は 38 以上', () => {
   const rig = surfSvg.slice(surfSvg.indexOf('<g class="f-surf-rig">'));
   const splash = rig.match(/<g class="f-surf-splash">([\s\S]*?)<\/g>/)?.[1];
   assert.ok(splash, 'rig 内に .f-surf-splash がある');
@@ -703,9 +688,7 @@ test('surfSvg(#315): しぶきはボード後方(テール側)に多く、最大
   assert.ok(Math.max(...xs) >= 38, `しぶきの最大 x ${Math.max(...xs)} は 38 以上`);
 });
 
-test('surfSvg(#315): しぶきは静止ドット(泡)と見分けられる(別色・雫形の連結 5 セル、泡の散点は孤立 1×1)', () => {
-  const paths = surfWavePaths();
-  const bodyFill = paths.find(p => p.fill === '#7fd6e6').fill;
+test('surfSvg(#353): しぶきは静止ドット(泡)と見分けられる(別色・雫形の連結 5 セル、泡は全位相で孤立 1×1)', () => {
   const rig = surfSvg.slice(surfSvg.indexOf('<g class="f-surf-rig">'));
   const splash = rig.match(/<g class="f-surf-splash">([\s\S]*?)<\/g>/)?.[1];
   assert.ok(splash, 'rig 内に .f-surf-splash がある');
@@ -714,7 +697,7 @@ test('surfSvg(#315): しぶきは静止ドット(泡)と見分けられる(別�
   assert.ok(splashPaths.length > 0, 'しぶきの path がある');
   for (const p of splashPaths) {
     assert.equal(p.fill, '#dff7ff', 'しぶきの fill は泡色 #dff7ff');
-    assert.notEqual(p.fill, bodyFill, 'しぶきの fill は本体色と異なる');
+    assert.notEqual(p.fill, '#7fd6e6', 'しぶきの fill は本体色と異なる');
   }
   // (b) しぶきのマークは雫形 3 組(2×2 の胴+上に 1×1 の尾)で、各組が連結 5 セル。1×1 単独マークは無い
   const splashCells = new Set(splashPaths.flatMap(p => [...p.cells]));
@@ -727,86 +710,21 @@ test('surfSvg(#315): しぶきは静止ドット(泡)と見分けられる(別�
   assert.deepEqual(marks.map(m => m.join(' ')).sort(), expectedMarks.map(m => m.join(' ')).sort(), 'しぶきは雫形 3 組の点列どおり');
   for (const m of marks) assert.ok(m.length >= 3, `しぶきの各マークは連結 ${m.length} セル(3 セル以上)`);
   assert.ok(!marks.some(m => m.length === 1), 'しぶきに 1×1 単独マークは無い');
-  // (c) キャップ(y19)を除く泡の散点は全て孤立 1×1(上下左右・斜めの8方向いずれにも泡セルが隣接しない)
-  const foam = surfNorm(paths.find(p => p.fill === '#dff7ff').cells);
-  const scattered = new Set([...foam].filter(c => !c.endsWith(',19')));
-  assert.equal(scattered.size, 13, `キャップ以外の泡は 13 セル(実測 ${scattered.size})`);
-  for (const comp of surfComponents(scattered)) assert.equal(comp.length, 1, 'キャップ以外の泡セルは全て孤立 1×1');
-  for (const c of scattered) {
-    const [x, y] = c.split(',').map(Number);
-    for (const nb of [`${x + 1},${y}`, `${x - 1},${y}`, `${x},${y + 1}`, `${x},${y - 1}`, `${x + 1},${y + 1}`, `${x + 1},${y - 1}`, `${x - 1},${y + 1}`, `${x - 1},${y - 1}`]) assert.ok(!foam.has(nb), `泡セル ${c} の隣 ${nb} に泡セルはない`);
+  // (c) 泡は全位相で孤立 1×1(斜め隣接もなし)。詳細な全位相固定は surfWave の泡テスト側で行い、ここでは見分けの対比だけを見る
+  for (let p = 0; p < lib.SURF_PERIOD; p++) {
+    const [, foam] = surfWavePaths(p);
+    for (const comp of surfComponents(foam.cells)) assert.equal(comp.length, 1, `位相 ${p}: 泡セルは孤立 1×1`);
   }
 });
 
-test('feed.css(#315): bob は 0%→50% で rotate・translateY とも単調に深まり、背面通過区間でも右上がりを保って継ぎ目へ戻る', () => {
-  const frames = surfBobFrames();
-  const peak = frames.reduce((a, b) => (b.rot < a.rot ? b : a));
-  assert.equal(peak.at, 50, 'ピークは 50%');
-  assert.equal(peak.rot, -16, 'ピークの rotate は -16deg');
-  const up = frames.filter(f => f.at <= peak.at), down = frames.filter(f => f.at >= peak.at);
-  for (let i = 1; i < up.length; i++) {
-    assert.ok(up[i].rot <= up[i - 1].rot, `${up[i].at}% の rotate は単調非増加`);
-    assert.ok(up[i].ty <= up[i - 1].ty, `${up[i].at}% の translateY は単調非増加(-1.5→-4)`);
-  }
-  // 谷区間通過区間でも右上がり(負の rotate)を保ったまま、rotate・translateY とも単調に継ぎ目へ戻る(厳密な単調性は B4 で固定)
-  for (let i = 1; i < down.length; i++) {
-    assert.ok(down[i].rot >= down[i - 1].rot, `${down[i].at}% の rotate は単調非減少(-16→-6)`);
-    assert.ok(down[i].ty >= down[i - 1].ty, `${down[i].at}% の translateY は単調非減少(-4→-1.5)`);
-  }
-  const at = p => frames.find(f => f.at === p);
-  assert.equal(at(62).rot, -14, '谷区間通過 62% は rotate(-14deg)');
-  assert.equal(at(75).rot, -12, '谷区間通過 75% は rotate(-12deg)');
-  assert.equal(at(88).rot, -9, '継ぎ目へ近づく 88% は rotate(-9deg)');
-  assert.equal(up[0].ty, -1.5, '0% の translateY は -1.5(継ぎ目でも 0 に戻らない)');
-  assert.equal(up[0].rot, -6, '0% の rotate は -6(継ぎ目でも右上がり)');
-  assert.equal(peak.ty, -4);
-  const last = down[down.length - 1];
-  assert.equal(last.at, 100); assert.equal(last.ty, -1.5, '100% で translateY は -1.5(0% と同じ継ぎ目)');
-  assert.equal(last.rot, -6, '100% で rotate は -6(0% と同じ継ぎ目。水平には戻らない)');
-});
-
-test('feed.css(#315): bob の全キーフレームは -16 <= rotate <= -6(0° でなく・全て負・|rotate| >= 6)', () => {
-  // 現行の ease-in-out では補間は区間内で端点の範囲を超えないため、全キーフレームの rotate が -6 以下なら補間中も 0° に達しない。
-  // この保証の前提はイージングがオーバーシュートしないことなので、bob の animation shorthand の ease-in-out もここで固定する
-  // (従来はしっぽテスト内の副次的アサーションにしか無かったものを、bob 専用テストへ寄せた)
-  const rigRule = css.match(/#feed \.f-surf-rig \{([^}]*)\}/)?.[1];
-  assert.ok(rigRule, '.f-surf-rig ルールがある');
-  assert.match(rigRule, /animation: f-surf-bob 3\.3s ease-in-out/, 'bob の animation shorthand は f-surf-bob 3.3s ease-in-out を含む(ease-in-out はオーバーシュートしないため、キーフレームが全て負なら補間中も 0° に達しない)');
-  const frames = surfBobFrames();
-  assert.ok(frames.length > 0, 'bob のキーフレームがある');
-  for (const f of frames) {
-    assert.ok(f.rot >= -16 && f.rot <= -6, `${f.at}% の rotate ${f.rot} は -16〜-6 の範囲`);
-    assert.ok(f.rot !== 0 && Math.abs(f.rot) >= 6, `${f.at}% の rotate ${f.rot} は 0° でなく |rotate| >= 6`);
-  }
-});
-
-test('feed.css(#315): bob のフレーム表は全値固定(位相・translateY・rotate)', () => {
-  assert.deepEqual(surfBobFrames(), [
-    { at: 0, ty: -1.5, rot: -6 }, { at: 12, ty: -2, rot: -9 }, { at: 25, ty: -2.5, rot: -12 },
-    { at: 37, ty: -3, rot: -14 }, { at: 50, ty: -4, rot: -16 }, { at: 62, ty: -3, rot: -14 },
-    { at: 75, ty: -2.5, rot: -12 }, { at: 88, ty: -2, rot: -9 }, { at: 100, ty: -1.5, rot: -6 },
-  ], 'bob フレーム表の全値');
-});
-
-test('feed.css(#315): bob のループ境界(0% と 100%)は translateY・rotate とも完全一致する', () => {
-  const frames = surfBobFrames();
-  const first = frames.find(f => f.at === 0), last = frames.find(f => f.at === 100);
-  assert.ok(first && last, '0% と 100% のフレームがある');
-  assert.equal(last.ty, first.ty, '継ぎ目の translateY が一致');
-  assert.equal(last.rot, first.rot, '継ぎ目の rotate が一致');
-});
-
-test('feed.css(#315): bob は 0→50% で rotate・translateY とも隣接ごとに厳密に深まり、50→100% で厳密に戻る', () => {
-  const frames = surfBobFrames();
-  const up = frames.filter(f => f.at <= 50), down = frames.filter(f => f.at >= 50);
-  for (let i = 1; i < up.length; i++) {
-    assert.ok(up[i].rot < up[i - 1].rot, `${up[i].at}% の rotate は厳密に減少`);
-    assert.ok(up[i].ty < up[i - 1].ty, `${up[i].at}% の translateY は厳密に減少`);
-  }
-  for (let i = 1; i < down.length; i++) {
-    assert.ok(down[i].rot > down[i - 1].rot, `${down[i].at}% の rotate は厳密に増加`);
-    assert.ok(down[i].ty > down[i - 1].ty, `${down[i].at}% の translateY は厳密に増加`);
-  }
+test('surfSvg(#353): 波の色は本体 #7fd6e6 と泡 #dff7ff の2色だけ(猫・ボードは対象外)。しぶきもこの範囲内', () => {
+  const wave = surfSvg.match(/<g class="f-surf-wave">([\s\S]*?)<\/g>/)?.[1];
+  assert.ok(wave, '.f-surf-wave がある');
+  const fills = [...new Set([...wave.matchAll(/<path[^>]* fill="([^"]+)"/g)].map(m => m[1]))].sort();
+  assert.deepEqual(fills, ['#7fd6e6', '#dff7ff'], 'wave グループ内 path の fill 集合はちょうど2色');
+  const rig = surfSvg.slice(surfSvg.indexOf('<g class="f-surf-rig">'));
+  const splash = rig.match(/<g class="f-surf-splash">([\s\S]*?)<\/g>/)?.[1];
+  for (const m of splash.matchAll(/<path fill="([^"]+)"/g)) assert.ok(fills.includes(m[1]), `しぶきの fill ${m[1]} は波の2色の範囲内`);
 });
 
 test('feed.js(#315): 猫の跳ねと数字のふくらみは契機が別で、それぞれ定義1回+呼び出し1回だけ', () => {
@@ -857,37 +775,21 @@ test('feed.js(#315): surfHopRig / surfNumPop は reduced-motion で何もしな�
   assert.ok(!hopEl.includes('reduced'), 'hopEl 側には reduced ガードを持たない前提');
 });
 
-test('feed.css(#315): surf 系の animation はすべて prefers-reduced-motion: no-preference のブロック内にある', () => {
+test('feed.css(#353): surf 系の CSS animation はすべて prefers-reduced-motion: no-preference のブロック内にある(波は生成差し替えなので対象外)', () => {
   const rigAt = css.indexOf('#feed .f-surf-rig {');
   assert.ok(rigAt >= 0, '.f-surf-rig ルールがある');
   const media = css.lastIndexOf('@media', rigAt), open = css.indexOf('{', media);
   const close = (() => { let d = 0; for (let i = open; i < css.length; i++) { if (css[i] === '{') d++; else if (css[i] === '}' && --d === 0) return i; } return -1; })();
   assert.ok(media >= 0 && rigAt > open && rigAt < close, '.f-surf-rig は @media の中');
   assert.match(css.slice(media, open), /prefers-reduced-motion:\s*no-preference/);
-  for (const sel of ['#feed .f-surf-rig {', '#feed .f-surf-wave {', '#feed .f-surf-splash {', '#feed .f-surf-rig.is-hop {', '#feed .f-surf-num.is-hop {', '#feed .f-surf-tail {']) {
+  for (const sel of ['#feed .f-surf-rig {', '#feed .f-surf-splash {', '#feed .f-surf-rig.is-hop {', '#feed .f-surf-num.is-hop {', '#feed .f-surf-tail {']) {
     const at = css.indexOf(sel);
     assert.ok(at > open && at < close, `${sel} は no-preference ブロック内にある`);
     assert.match(css.slice(at, css.indexOf('}', at)), /animation\s*:/, `${sel} に animation 指定がある`);
   }
 });
 
-test('feed.css(#315): f-surf-flow は translateX(0) から -60px へ進み、.f-surf-wave は steps(60) で駆動する', () => {
-  const line = css.split('\n').find(l => l.includes('@keyframes f-surf-flow'));
-  assert.ok(line, '@keyframes f-surf-flow がある');
-  assert.match(line, /from \{ transform: translateX\(0\); \}/);
-  assert.match(line, /to \{ transform: translateX\(-60px\); \}/);
-  assert.match(css, /#feed \.f-surf-wave \{ animation: f-surf-flow 3\.3s steps\(60\) infinite; \}/);
-});
-
-test('surfSvg(#315): 波の色は本体 #7fd6e6 と泡 #dff7ff の2色だけ(猫・ボードは対象外)。しぶきもこの範囲内', () => {
-  const fills = [...new Set(surfWavePaths().map(p => p.fill))].sort();
-  assert.deepEqual(fills, ['#7fd6e6', '#dff7ff'], 'wave グループ内 path の fill 集合はちょうど2色');
-  const rig = surfSvg.slice(surfSvg.indexOf('<g class="f-surf-rig">'));
-  const splash = rig.match(/<g class="f-surf-splash">([\s\S]*?)<\/g>/)?.[1];
-  for (const m of splash.matchAll(/<path fill="([^"]+)"/g)) assert.ok(fills.includes(m[1]), `しぶきの fill ${m[1]} は波の2色の範囲内`);
-});
-
-test('surf(#315): 猫・波は左右反転していない(surfSvg 全体と feed.css の surf 系ルールに反転指定なし)', () => {
+test('surf(#353): 猫・波は左右反転していない(surfSvg 全体と feed.css の surf 系ルールに反転指定なし)', () => {
   assert.ok(!/scaleX\(-1\)|scale\(-1|rotateY|flip/.test(surfSvg), 'surfSvg に反転指定なし');
   const surfCss = css.split('\n').filter(l => /f-surf/.test(l)).join('\n');
   assert.ok(!/scaleX\(-1\)|scale\(-1|rotateY|flip/.test(surfCss), 'feed.css の surf 系ルールに反転指定なし');
@@ -1021,8 +923,9 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間修正): feed.css の参照は ?v=31 ちょうどで、?v=30・?v=29・?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=31'), 'feed.css?v=31 を参照する(サーフィン再設計側の ?v=29 と main 側の ?v=30 が重なったため両側より大きい値へ再解決)');
+test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間修正+#353): feed.css の参照は ?v=32 ちょうどで、?v=31・?v=30・?v=29・?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=32'), 'feed.css?v=32 を参照する(#353 サーフィン作り直し)');
+  assert.ok(!html.includes('feed.css?v=31'), '合体再解決時点の ?v=31 が残っていない');
   assert.ok(!html.includes('feed.css?v=30'), 'main 側のタグ行間修正時点の ?v=30 が残っていない');
   assert.ok(!html.includes('feed.css?v=29'), 'サーフィン再設計側のレビュー対応時点の ?v=29 が残っていない');
   assert.ok(!html.includes('feed.css?v=28'), 'サーフィン再設計時点の ?v=28 が残っていない');
@@ -1032,12 +935,14 @@ test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間�
   assert.ok(!html.includes('feed.css?v=24'), '#318・#323・#319 側がそれぞれ付けた ?v=24 が残っていない');
   assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '31', '版数は 31(両側より大きい値への再解決)');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '32', '版数は 32');
 });
 
-test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体): feed-lib.js は ?v=12(#318 の版上げ。#332 でも lib は無変更のため据え置き)、feed.js は ?v=40(サーフィン再設計側の ?v=34 と main 側の ?v=39 が重なったため、両側より大きい ?v=40 へ再解決)', () => {
-  assert.ok(html.includes('/feed-lib.js?v=12'), 'feed-lib.js?v=12 は #318 の版上げ(#332 でも lib は無変更のため据え置き)');
-  assert.ok(html.includes('/feed.js?v=40'), 'feed.js?v=40 はサーフィン再設計と main 側変更の合体による再版上げ');
+test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353): feed-lib.js は ?v=13(#353 で surf 生成関数を追加)、feed.js は ?v=41(#353 サーフィン作り直し)', () => {
+  assert.ok(html.includes('/feed-lib.js?v=13'), 'feed-lib.js?v=13 は #353 の版上げ');
+  assert.ok(!html.includes('/feed-lib.js?v=12'), '#318 時点の feed-lib.js?v=12 が残っていない');
+  assert.ok(html.includes('/feed.js?v=41'), 'feed.js?v=41 は #353 サーフィン作り直し');
+  assert.ok(!html.includes('/feed.js?v=40'), '合体再解決時点の ?v=40 が残っていない');
   assert.ok(!html.includes('/feed.js?v=39'), 'main 側の #267+#327+#328 合体時点の ?v=39 が残っていない');
   assert.ok(!html.includes('/feed.js?v=38'), '#327+#328 合体時点の ?v=38 が残っていない');
   assert.ok(!html.includes('/feed.js?v=37'), '#267/#327/#328 がそれぞれ名乗った ?v=37 が残っていない');
@@ -1061,10 +966,8 @@ test('docs/design/ui.md(#319): 設計ドキュメントの数値が CSS と一�
   assert.ok(ui.includes('#319'), 'ドキュメントに #319 への言及がある');
 });
 
-// ---- #320: bob の傾き持続・板の緑2色・ピークで反応するしっぽ ----
-// tail 専用パーサ: surfBobFrames() の切り出し区間(f-surf-bob〜f-surf-flow)には f-surf-tail も含まれるが、
-// bob 側の正規表現は translateY+rotate の併記フレームしか拾わないため既存テストには影響しない。
-// ここでは tail だけを切り出す(@keyframes f-surf-tail から次の @keyframes まで)
+// ---- #320/#353: 板の緑2色・ピークで反応するしっぽ(契機は #353 で「うねりの山の通過」に読み替え) ----
+// tail 専用パーサ: @keyframes f-surf-tail から次の @keyframes までを切り出す
 const surfTailFrames = () => {
   const start = css.indexOf('@keyframes f-surf-tail');
   assert.ok(start >= 0, '@keyframes f-surf-tail がある');
@@ -1076,21 +979,6 @@ const surfTailFrames = () => {
   }
   return frames.sort((a, b) => a.at - b.at);
 };
-
-test('feed.css(#320): bob は 12% フレームを持ち、登り区間(0<at<50)は rotate <= -9 に滞留せず傾き続ける', () => {
-  const frames = surfBobFrames();
-  assert.deepEqual(frames.map(f => f.at), [0, 12, 25, 37, 50, 62, 75, 88, 100], 'フレーム位相集合は {0,12,25,37,50,62,75,88,100}(12% は新規)');
-  const at = p => frames.find(f => f.at === p);
-  assert.equal(at(12).rot, -9, '12% は rotate(-9deg)');
-  assert.equal(at(12).ty, -2, '12% は translateY(-2px)');
-  assert.equal(at(25).rot, -12, '25% は rotate(-12deg)');
-  assert.equal(at(25).ty, -2.5, '25% は translateY(-2.5px)');
-  assert.equal(at(37).rot, -14, '37% は rotate(-14deg)');
-  assert.equal(at(37).ty, -3, '37% は translateY(-3px)');
-  // 滞留削減の目的そのもの: 登り区間の全フレームが -9deg 以下まで傾いている(水平付近で止まらない)
-  for (const f of frames.filter(f => f.at > 0 && f.at < 50)) assert.ok(f.rot <= -9, `${f.at}% の rotate ${f.rot} は -9 以下`);
-  assert.equal(at(62).ty, -3, '谷区間通過 62% の translateY は -3px');
-});
 
 test('surfSvg(#320): ボードは緑2色(デッキ #2bb673 が y=21・レール #0d7a4a が y=22)で、旧色 #e8b44a は残らない', () => {
   const rig = surfSvg.slice(surfSvg.indexOf('<g class="f-surf-rig">'));
@@ -1138,7 +1026,7 @@ test('surfSvg(#320): しっぽは .f-surf-tail に分離された 8 セルで、
   assert.deepEqual([...tailCells].filter(c => bodyCells.has(c)), [], 'tail と本体の交わりは空');
 });
 
-test('feed.css(#320): f-surf-tail は 40% まで静止し、bob のピーク(50%)で -8deg まで跳ねて減衰しながら戻る', () => {
+test('feed.css(#320): f-surf-tail は 40% まで静止し、50% で -8deg まで跳ねて減衰しながら戻る', () => {
   const frames = surfTailFrames();
   const at = p => frames.find(f => f.at === p);
   for (const p of [0, 40, 50, 60, 72, 84, 100]) assert.ok(at(p), `${p}% フレームがある`);
@@ -1161,11 +1049,19 @@ test('feed.css(#320): f-surf-tail は 40% まで静止し、bob のピーク(50%
   for (const f of frames.filter(f => f.at <= 40)) assert.equal(f.rot, 0, `${f.at}% は 40% 以前なので 0`);
 });
 
-test('feed.css(#320): .f-surf-tail は付け根(左下)を軸に、bob と同じ 3.3s ease-in-out infinite で同期する', () => {
+test('feed.css(#353): しっぽの契機は「うねりの山がボード中心 x=20 の下を通過する位相 50%」で、bob の持ち上げ最大と同期する', () => {
+  // 契機の読み替え(#353): 旧「クレスト通過」は波単体の消滅に伴い廃止。山の中心 s=50 が
+  // ボード中心 x=20 の下に来るのは位相 p=30 のときで、30/60 = 50% が CSS 側の契機位相になる
+  assert.equal((20 + 30) % 60, 50, '位相 30 でボード中心 x=20 の下に来るのは s=50');
+  assert.equal(lib.surfUnd(50), 1, 's=50 はうねりの山の中心');
+  assert.equal(lib.surfDepth(20, 30) - lib.surfBaseDepth(20), 1, '位相 30 ではボード中心の水深が基本形より 1 深い(山が下にある)');
   const tailMin = surfTailFrames().reduce((a, b) => (b.rot < a.rot ? b : a));
-  const bobPeak = surfBobFrames().reduce((a, b) => (b.rot < a.rot ? b : a));
-  assert.equal(tailMin.at, bobPeak.at, 'tail の最小 rot 位相 = bob のピーク位相');
-  assert.equal(tailMin.at, 50, '同期位相は 50%');
+  assert.equal(tailMin.at, 50, 'tail の最小 rot 位相は 50%(= 位相 30/60)');
+  assert.equal(tailMin.rot, -8, 'tail の最小 rot は -8');
+  // bob 側も同じ 50% で持ち上げ最大(translateY 最小)に達する
+  const bobAt50 = surfBobFrames().find(f => f.at === 50);
+  assert.ok(bobAt50, 'bob に 50% フレームがある');
+  assert.equal(bobAt50.ty, Math.min(...surfBobFrames().map(f => f.ty)), 'bob の 50% は translateY 最小(持ち上げ最大)');
   const rule = css.match(/#feed \.f-surf-tail \{([^}]*)\}/)?.[1];
   assert.ok(rule, '.f-surf-tail ルールがある');
   assert.match(rule, /animation: f-surf-tail 3\.3s ease-in-out infinite/, 'tail の animation は 3.3s ease-in-out infinite(bob と同じ周期・イージング)');
@@ -1176,41 +1072,46 @@ test('feed.css(#320): .f-surf-tail は付け根(左下)を軸に、bob と同じ
 
 test('feed.js(#320): f-surf-tail は surfSvg の1箇所だけに現れる(JS ロジック側に tail 操作はない)', () => {
   assert.equal((appJs.match(/f-surf-tail/g) || []).length, 1, 'feed.js 内の f-surf-tail は1回だけ');
-  assert.ok(surfSvg.includes('f-surf-tail'), 'その1回は surfSvg の中');
+  assert.ok(surfTpl.includes('f-surf-tail'), 'その1回は surfSvg の中');
 });
 
-// ---- docs/design/ui.md との整合(坂っぽさ再設計の数値がドキュメントにも残ること) ----
+// ---- docs/design/ui.md との整合(#353 の直角三角形の定義がドキュメントにも残ること) ----
 test('docs/design/ui.md: 「右上の猫サーフィン」節の数値は実装と一致する', () => {
   const uiMd = readFileSync(new URL('../docs/design/ui.md', import.meta.url), 'utf8');
   const secStart = uiMd.indexOf('**右上の猫サーフィン');
   assert.ok(secStart >= 0, '「右上の猫サーフィン」節がある');
   const sec = uiMd.slice(secStart, uiMd.indexOf('**日付の表示は', secStart));
   assert.ok(sec.length > 0, '節を切り出せる');
-  // (a) 含むべき新値
-  for (const s of ['最大 16°', '-6°〜-16°', '0%/100% -6°', '50% -16°',
-    '0%/100% -6°、12% -9°、25% -12°、37% -14°、50% -16°、62% -14°、75% -12°、88% -9°',
-    '0%/100% -1.5px、12% -2px、25% -2.5px、37% -3px、50% -4px、62% -3px、75% -2.5px、88% -2px',
-    'u31', '0.368', '20.2°', '7px/4列', 'u40〜41 で y25', '最大 3 列']) {
+  // (a) 含むべき新値(#353 の定義と生成モデルの数値)
+  for (const s of ['#353', '表示範囲全体（サーフィン SVG 40×28）の水面がなす直角三角形',
+    '水深 14/28', '勾配 14/40、角度約 19.3°', 'round(14*(x+0.5)/40)', '55ms 刻み',
+    '単調な右上がりは基本形の性質で、うねりを重ねた水面自体は谷の箇所で局所的に 1 行下がりうる',
+    'キーフレームは 0%/100%（-1px, -18.5°）、12%（-1px, -20.5°）、25%（-2px, -22.5°）、37%（-3px, -20.5°）、50%（-3px, -18.5°）、62%（-3px, -16.5°）、75%（-2px, -14°）、88%（-1px, -16.5°）',
+    'うねりの山がボード中心（x=20）の下を通過する位相', 'translateY(-8px) rotate(-25.5deg)', 'translateY(1px) rotate(-20.5deg)']) {
     assert.ok(sec.includes(s), `節に「${s}」がある`);
   }
-  // (b) 残存禁止は意味に限定する(素朴な文字列禁止にしない: -14° は 37%/62% の正当な値、+6° は tail の正当な値として残る)
-  assert.ok(!/最大\s*-?6°/.test(sec), '最大としての -6° は残らない');
-  assert.ok(!/ピーク[^。]*-6°/.test(sec), 'ピークとしての -6° は残らない');
-  assert.ok(!sec.includes('4・4・4・3・3・2'), '旧フェイスのラン列は残らない');
-  assert.ok(!sec.includes('+1.5'), 'bob 文脈の +1.5 は残らない');
-  // 水平・0° への復帰の記述(否定形「戻る局面は作らない」は正当なので、肯定の復帰表現だけを禁止する)
-  assert.ok(!/水平に戻|0°\s*に戻|0°\s*へ戻/.test(sec), '水平・0° への復帰の記述は残らない');
+  // (b) 旧設計の数値は残らない(「誤読だった」という経緯の言及自体は正当なので、数値の形でだけ見る)
+  assert.ok(!sec.includes('最大 16°'), '旧 bob の最大 16° は残らない');
+  assert.ok(!sec.includes('-16°'), '旧 bob の -16° は残らない');
+  assert.ok(!sec.includes('0.368'), '旧フェイス勾配 0.368 は残らない');
+  assert.ok(!sec.includes('7px/4列'), '旧ドロップ勾配は残らない');
+  assert.ok(!sec.includes('最大 3 列'), '旧タイルの平坦ラン上限は残らない');
+  assert.ok(!sec.includes('約 6.4°'), '旧基本斜面の角度 約 6.4°(高さ 9 前提)は残らない');
+  assert.ok(!sec.includes('水深 4/9'), '旧右端の水深 4/9 は残らない');
 });
 
-test('feed.css: f-surf-bob 直前のコメントは実装値(最大 -16°・継ぎ目 -6°・水平に戻らない)と一致する', () => {
+test('feed.css: f-surf-bob 直前のコメントは #353 の定義(表示範囲全体の直角三角形・約 19.3°・-22.5°〜-14°)と一致する', () => {
   const kfAt = css.indexOf('@keyframes f-surf-bob');
   assert.ok(kfAt >= 0, '@keyframes f-surf-bob がある');
   const comment = css.slice(css.lastIndexOf('/*', kfAt), kfAt);
-  assert.ok(comment.includes('最大 -16°'), 'コメントに最大 -16° がある');
-  assert.ok(comment.includes('継ぎ目の -6°'), 'コメントに継ぎ目の -6° がある');
-  assert.ok(comment.includes('20.2°'), 'コメントにフェイス角 20.2° がある');
+  assert.ok(comment.includes('直角三角形の定義(#353 で訂正'), 'コメントに #353 の訂正がある');
+  assert.ok(comment.includes('表示範囲全体(サーフィン SVG 40×28)'), 'コメントに表示範囲全体の定義がある');
+  assert.ok(comment.includes('角度約 19.3°'), 'コメントに基本斜面の角度約 19.3° がある');
+  assert.ok(comment.includes('-22.5°〜-14°'), 'コメントに bob の rotate 範囲がある');
   assert.ok(comment.includes('水平(0°)にも'), 'コメントに水平(0°)にもならない旨がある');
-  assert.ok(!comment.includes('+1.5'), 'コメントに bob 文脈の +1.5 は残らない');
+  assert.ok(!comment.includes('最大 -16°'), 'コメントに旧 bob の最大 -16° は残らない');
+  assert.ok(!comment.includes('20.2°'), 'コメントに旧フェイス角 20.2° は残らない');
+  assert.ok(!comment.includes('6.4°'), 'コメントに旧斜面角 6.4°(高さ 9 前提)は残らない');
 });
 
 // ---- #318: 終了カードの「見たサイト」ボタン削除と、終端でも自動送りを回して満了で先頭へ戻る配線 ----
@@ -1431,10 +1332,11 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体): フックのキャッシュ版数は feed.js?v=40 / feed.css?v=31 に上がっている(TC-29。サーフィン再設計側は feed.js ?v=34・feed.css ?v=29、main 側は #267+#327+#328 合体で feed.js ?v=39・タグ行間修正で feed.css ?v=30 を名乗ったため、合体にあたり両側より大きい値へ再解決)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353): フックのキャッシュ版数は feed.js?v=41 / feed.css?v=32 に上がっている(TC-29 の版上げ先を #353 で更新)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=40'), 'feed.js は v=40');
-  assert.ok(hook.includes('/feed.css?v=31'), 'feed.css は v=31');
+  assert.ok(hook.includes('/feed.js?v=41'), 'feed.js は v=41');
+  assert.ok(hook.includes('/feed.css?v=32'), 'feed.css は v=32');
+  assert.ok(hook.includes('/feed-lib.js?v=13'), 'feed-lib.js は v=13');
 });
 
 // ---- #328: カテゴリ名の他言語フォールバックと、両方空なら id のテキスト表示 ----
