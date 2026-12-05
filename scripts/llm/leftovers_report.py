@@ -21,7 +21,7 @@ The one output is a Markdown report under var/ (git-ignored), shaped so it can b
     verification route. Being listed here is not a judgement: since #306 a public body is listed like any other
     site, so this section only routes the rows the first load held back for a second look.
   - failed (frontier.state='failed'): counts by cause, derived from last_error / last_http_status (dns / connect /
-    robots_unavailable / http_5xx / protocol / too_many_redirects / no_response / exception / other / unknown),
+    robots_unavailable / http_5xx / http_other / protocol / too_many_redirects / no_response / exception / other / unknown),
     and the rows a re-fetch would pick up now: exactly the failed half of scripts/pipeline/run.py fetch's
     selection (fetch_attempts < MAX_ATTEMPTS and the backoff in next_fetch_at has passed). Rows still backing off
     and rows that used up their attempts are counted separately. This script never re-fetches.
