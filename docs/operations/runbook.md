@@ -87,7 +87,7 @@ SELECT COALESCE(CASE WHEN json_valid(c.categories) AND json_type(c.categories)='
  WHERE p.state IN ('fetched','reviewing','approved','queued') GROUP BY leaf;
 ```
 
-(9a) から、`data/categories.csv` で `assign='rule'` の葉（`priority.rule_leaf_ids`。国の機関・都道府県・市・町・村など規則で埋める葉。D1 の `categories` には assign 列が無いので SQL だけでは除けない）を除く。各葉について 不足 = max(0, 100 − (9b) − (9c)) を計算し、不足の大きい順（同数は葉 id 順）に上位を出す（`leaf_deficits` の返し方・ `Selector.report` の並びと一致）。
+(9a) から、`data/categories.csv` で `assign='rule'` の葉（`priority.rule_leaf_ids`。国の機関・都道府県・市・町・村など規則で埋める葉。D1 の `categories` には assign 列が無いので SQL だけでは除けない）を除く。各葉について 不足 = max(0, 100 − (9b) − (9c)) を計算する。(9c) は leaf が NULL の行も 1 グループとして返すが、実装（`leaf_deficits`）は NULL を集計から外すので、計算でも NULL グループは数えない。並びを決めるのは `leaf_deficits` ではない（あれは全葉の不足の dict を返すだけ）: 出力は `Selector.report` と同じく、不足の大きい順（同数は葉 id 順）に上位 5 件を出す。
 10. **整合チェック（既定の手順。省略しない）**: `uv run python3 scripts/check-data-integrity.py --remote`。終了コード 0 が正。error があれば、その内容を status の結論に含める（次の apply はしない）。
 
 **正味の新規の「前回値」の出所（Q1 への明記）**: 前回値は D1 からは引けない。status / apply の報告で出した `sites` 件数を、下の「記録」のとおり**該当 Issue（#39 / #237 / #235）への運用コメントに毎回記録し、次回はその最新コメントの `sites` 件数から引く**。記録が無い回は「基準なし・今回が基準」とし、今回の件数を記録して次回の基準にする。
@@ -239,15 +239,16 @@ bookmark: <控えた bookmark>（取れなければ未実行とその理由）
 ## 6. rollback（ロールバック）
 
 1. 戻す理由と対象の bookmark を特定する（apply の前に控えたもの。控えが無ければ Time Travel で戻せる範囲を `npx wrangler d1 time-travel info mise` で確認し、戻せない場合はその旨を報告して止まる）。
-2. **影響範囲を数えて提示する（件数ガード）**: bookmark に対応する時刻（`time-travel info` が返すその bookmark の時刻。以下 `<bookmark時刻>`）を基準に、次で数える:
+2. **影響範囲を数えて提示する（件数ガード）**: 基準にする時刻（以下 `<bookmark時刻>`）は、**bookmark を控えたときの実施時刻**を使う。`wrangler d1 time-travel info` は bookmark 文字列を返すだけで、bookmark から時刻を取り出す機能は無いので、時刻の出所は「bookmark を控えた apply / decide の実施時刻（記録の節のとおり、bookmark と一緒に該当 Issue の運用コメントに記録されるもの。コメント自体の投稿時刻でも辿れる）」とする。記録が無い bookmark では、時刻を特定できないものとしてその旨を提示する（推測で数えない）。
+   形式の注意: `url_progress.updated_at` と `requests.created_at` は `YYYY-MM-DD HH:MM:SS`（スペース区切り）で、実施時刻の記録は RFC3339 形式になりうる。RFC3339 のまま文字列比較すると同日分を過少に数えるので、**必ず `datetime('<bookmark時刻>')` で正規化してから比べる**:
 
 ```sql
 -- bookmark 以後に状態が動いた URL（state 別。これが巻き戻しの主な内訳）
-SELECT state, COUNT(*) AS n FROM url_progress WHERE updated_at >= '<bookmark時刻>' GROUP BY state ORDER BY state;
+SELECT state, COUNT(*) AS n FROM url_progress WHERE updated_at >= datetime('<bookmark時刻>') GROUP BY state ORDER BY state;
 -- bookmark 以後に published へ進んだ件数（消える掲載の目安）
-SELECT COUNT(*) AS published_after FROM url_progress WHERE updated_at >= '<bookmark時刻>' AND state='published';
+SELECT COUNT(*) AS published_after FROM url_progress WHERE updated_at >= datetime('<bookmark時刻>') AND state='published';
 -- bookmark 以後に受付した申請（消える申請）
-SELECT COUNT(*) AS requests_after FROM requests WHERE created_at >= '<bookmark時刻>';
+SELECT COUNT(*) AS requests_after FROM requests WHERE created_at >= datetime('<bookmark時刻>');
 ```
 
 注意: **bookmark 時点の `sites` 件数は、現在の D1 からは直接数えられない**（`sites` に履歴が無い）。戻した後に `sites` が何件になるかの見込みは、apply の記録（手順5の出力形式の「事前: sites 件数」。記録の節のとおり該当 Issue の運用コメントに残る）から引く。記録が無い bookmark へは、戻し後の件数が見積もれないものとしてその旨を提示する。restore は**その時点以降の全書き込み（申請の受付を含む）を巻き戻す**。この影響を kako-jun へ伝え、明示合意を取ってからでなければ実行しない。
@@ -259,4 +260,4 @@ SELECT COUNT(*) AS requests_after FROM requests WHERE created_at >= '<bookmark�
 
 ## 記録
 
-各回の運用（入口・所要・件数・詰まった点）は mise の該当 Issue（収集の集約は #39、収集機の移行は #237、公式ディレクトリからの収集は #235）にコメントする。**status / apply の記録にはその回の `sites` 件数を必ず含める**（次回 status の「正味の新規」の前回値と、rollback 時の戻し後件数の見込みは、この記録から引く）。私的な情報（パス・機器の詳細・件数の棚卸し）は freeza の `docs/operations/notes/` に置く（スキル側の約束）。
+各回の運用（入口・所要・件数・詰まった点）は mise の該当 Issue（収集の集約は #39、収集機の移行は #237、公式ディレクトリからの収集は #235）にコメントする。**status / apply の記録にはその回の `sites` 件数を必ず含める**（次回 status の「正味の新規」の前回値と、rollback 時の戻し後件数の見込みは、この記録から引く）。**bookmark を控えた回（apply / decide）は、bookmark とその取得時刻（UTC）を一緒に記録する**（rollback の `<bookmark時刻>` の出所はこの記録）。私的な情報（パス・機器の詳細・件数の棚卸し）は freeza の `docs/operations/notes/` に置く（スキル側の約束）。

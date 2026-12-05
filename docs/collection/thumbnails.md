@@ -8,7 +8,7 @@
 
 | 実装済み（#130 第1段） | 未実装（後続） |
 |---|---|
-| 量産ジョブ `scripts/thumbnail/`（台帳・キュー・1 日の上限・除外・`sql`・`upload`・`delete`）、検査付きフィルタリングプロキシ（`netfilter.py`）とサンドボックス（bwrap）での撮影、配信ルート `/thumb/<k>.webp`、API の `thumb_url` / `thumb_lqip`、migration 0028、デプロイ前の適用確認（`scripts/check-migrations-applied.mjs`）、[夜間ジョブでの新規掲載分の取得・配信](../operations/nightly.md#新規掲載の画像取得) | 全件の撮影、更新検知・閲覧トリガの再撮影、既掲載サイトの成人向け属性による自動除外、取り下げ申請（#29）の画面・API からの `delete` 呼び出し、カード側の見た目（#52・#160）、ファビコンの孤児掃除（#163） |
+| 量産ジョブ `scripts/thumbnail/`（台帳・キュー・1 日の上限・除外・`sql`・`upload`・`delete`）、検査付きフィルタリングプロキシ（`netfilter.py`）とサンドボックス（bwrap）での撮影、配信ルート `/thumb/<k>.webp`、API の `thumb_url` / `thumb_lqip`、migration 0028、デプロイ前の適用確認（`scripts/check-migrations-applied.mjs`）、[夜間ジョブでの新規掲載分の取得・配信](../operations/nightly.md#画像キューd1r2) | 全件の撮影、更新検知・閲覧トリガの再撮影、既掲載サイトの成人向け属性による自動除外、取り下げ申請（#29）の画面・API からの `delete` 呼び出し、カード側の見た目（#52・#160）、ファビコンの孤児掃除（#163） |
 
 ## 設計（決定）
 
