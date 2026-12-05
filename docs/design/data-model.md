@@ -100,7 +100,7 @@ D1 の現行スキーマ（実装済み）と、将来案（未実装）を分�
 ### 制約と注意
 
 - カテゴリ未所属のサイトも `GET /api/sites`（`category` 指定なし）と検索には出る（`category_ids` が空配列。画面では「未分類」）。カテゴリ別の一覧には出ない。
-- 官公庁の台帳（`data/public-bodies/`）が正本で、D1 へは `scripts/public_bodies_sql.py` が生成する migration（`0015`）で入れる（[public-bodies.md](../collection/public-bodies.md)）。自動発見・ユーザー申請・掲載サイトは D1 の `url_progress` で URL ごとに一行へまとめる（0032、`/api/progress`、[進捗画面](/progress/)）。`identity_key` はスキーム・`www`・末尾スラッシュを畳んだ URL キーで、`source` は発見元、`state` は処理段階。申請の種別と審査状態は理由・連絡先を含めず記録する。ユーザー申請は `requests` の trigger から同期し、夜間処理は発見・取得・判定・公開・画像段階の区切りで frontier の状態を同期する。`sites` と結合して説明・タグ・カテゴリ・画像の登録状況を出し、公開済みは右端を完了にする。frontier は夜間処理の実行・再開用キューであり、URL の公開進捗を別一覧に分けない。
+- 官公庁の台帳（`data/public-bodies/`）が正本で、D1 へは `scripts/public_bodies_sql.py` が生成する migration（`0015`）で入れる（[public-bodies.md](../collection/public-bodies.md)）。自動発見・ユーザー申請・掲載サイトは D1 の `url_progress` で URL ごとに一行へまとめる（0032、`/api/progress`、[進捗画面](/progress/)）。`identity_key` はスキーム・`www`・末尾スラッシュを畳んだ URL キーで、`source` は発見元、`state` は処理段階。申請の種別と審査状態は理由・連絡先を含めず記録する。ユーザー申請は `requests` の trigger から同期し、夜間処理は発見・取得・判定・公開・画像段階の区切りで frontier の状態を同期する。`sites` と結合して説明・タグ・カテゴリ・画像の登録状況を出し、公開済みは公開の段階を完了にする。frontier は夜間処理の実行・再開用キューであり、URL の公開進捗を別一覧に分けない。
 
 ## 将来案（未実装）
 
@@ -166,4 +166,4 @@ deliberations と違い**公開データ**: 公開 API（`/api/sites`・`/api/fe
 
 ## council_posts（公開、0046）
 
-審議コーナー（#53）の公開投影。合議段の後段（`scripts/enrich/council_stage.py`）が、`deliberations` の `decided` / `meeting` 行から**公開してよい項目だけ**を写す。1 URL 1 行（`identity_key`）。載るのは表示名（掲載済みは `sites.name`、未掲載は `url_candidates.site_name`、無ければ NULL）・ホスト名・URL・3 匹の票と理由・`decision`・成人向け属性（`url_candidates.adult`。属性のみで題材の詳細は持たない）。モデル名・申請者情報・内部メモは入れない。`source_hash` は投影元の指紋で、変わった行だけ書き直し、元が `decided` / `meeting` でなくなった行は消す（冪等）。公開側はこの表だけを読む（`GET /api/council`）。その並びは投影時刻 `updated_at` の降順（同順は `identity_key` 順）で、理由が書き直された行は再投影のたびに先頭へ跳ぶ。取り下げ申請はこの表に入れない（公開は件数・状態・一般的な理由のみで別途扱う）。本番 D1 への migration 0046 の適用はデプロイ時に別途行う。
+審議コーナー（#53）の公開投影。合議段の後段（`scripts/enrich/council_stage.py`）が、`deliberations` の `decided` / `meeting` 行から**公開してよい項目だけ**を写す。1 URL 1 行（`identity_key`）。載るのは表示名（掲載済みは `sites.name`、未掲載は `url_candidates.site_name`、無ければ NULL）・ホスト名・URL・3 匹の票と理由・`decision`・成人向け属性（`url_candidates.adult`。属性のみで題材の詳細は持たない）。モデル名・申請者情報・内部メモは入れない。`source_hash` は投影元の指紋で、変わった行だけ書き直し、元が `decided` / `meeting` でなくなった行は消す（冪等）。公開側はこの表だけを読む（`GET /api/council`）。その並びは投影時刻 `updated_at` の降順（同順は `identity_key` 順）で、理由が書き直された行は再投影のたびに先頭へ跳ぶ。取り下げ申請はこの表に入れない（公開は件数・状態・一般的な理由のみで別途扱う）。本番 D1 への migration 0046 の適用はデプロイ時に別途行う。画面は進捗ページ（/progress/）が担う：一覧の行を開いたときに `GET /api/council` をホスト名で引き、URL が完全一致する行をそのサイトの審議として詳細に表示する（専用の単一取得 API は足さない）。

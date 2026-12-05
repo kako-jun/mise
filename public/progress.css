@@ -1,18 +1,118 @@
-:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:#101619;color:#fff8e9}main{max-width:1500px;margin:auto;padding:24px}a{color:#e6ad60}.logo{display:inline-block;color:#fff8e9;font-size:1.5rem;font-weight:900;text-decoration:none;letter-spacing:.12em}h1{margin:.8rem 0 .25rem;font-size:clamp(1.5rem,4vw,2.4rem)}header p{margin:.4rem 0}.table-wrap{overflow:auto;margin-top:1.5rem;border:1px solid #596366;border-radius:8px}table{border-collapse:collapse;min-width:1050px;width:100%}th,td{padding:10px 12px;border-bottom:1px solid #384448;text-align:left;vertical-align:top}th{position:sticky;top:0;background:#202a2e;white-space:nowrap}tbody tr:hover{background:#1b2529}td.url{min-width:220px;max-width:340px;overflow-wrap:anywhere}td.desc{min-width:200px;max-width:300px}.done{color:#91d5a8}.wait{color:#e6ad60}.pager{display:flex;justify-content:center;align-items:center;gap:1rem;padding:1rem}.pager button{padding:.5rem 1rem}.note{margin-top:1.5rem;color:#c6cecb;font-size:.9rem}button{cursor:pointer}
+/* /progress/ 専用。書体・配色・ダークはトップページと共通の style.css を引き継ぐ。地球の背景は持たない(#53)。 */
+:root{color-scheme:light}
+html[data-theme="dark"]{color-scheme:dark}
+main{max-width:1500px;margin:0 auto;padding:8px 16px 24px;position:relative;z-index:1}
+/* 背景(#53): 地球そのものは置かず、トップの地球と同じ色合いの地に、顔のない巨大な猫のシルエット
+   3匹(輪郭と模様のみ、一部が見切れる)を固定する。猫は図形描画でなく画像生成で作り、透過シルエットに
+   整えた素材(public/progress-bg-*.png。3匹とも頭と首までのバスト型で大きさはそろえる。上の白猫は
+   真上から見た頭部のみ)を使う。半透明にし、ダークでもライトでも馴染む濃さにする。白猫は純白でなく
+   地球の海に寄せた淡い青灰に塗り、ライトの淡い地でも輪郭が読めるようにする。黒猫はダークで地に
+   溶けるため、ダークでは明るく持ち上げて三角形の構図が両テーマで読めるようにする。配置はマギへの
+   オマージュの三角形: 真上から見た白猫(猫耳が逆さま)を上、黒猫を左下、縞模様のよもぎ猫を右下に、
+   いずれも画面中心へ向ける。本文の裏で主張しない薄さにし、可読性は損なわない。
+   縦長(ポートレート)では比率に応じて小さくし、3匹が重ならないようにする */
+.progress-bg{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:linear-gradient(180deg,#f5fcfc,#e0f2f3)}
+.progress-bg .bg-cat{position:absolute;display:block}
+.bg-cat-top{width:min(460px,110vw);left:50%;top:-200px;transform:translateX(-50%) rotate(180deg);opacity:.55}
+.bg-cat-bl{width:min(460px,110vw);left:-105px;bottom:-250px;transform:rotate(17deg);opacity:.13}
+.bg-cat-br{width:min(460px,110vw);right:-105px;bottom:-130px;transform:scaleX(-1) rotate(17deg);opacity:.16}
+html[data-theme="dark"] .progress-bg{background:linear-gradient(180deg,#07141c,#0b212d)}
+html[data-theme="dark"] .bg-cat-top{opacity:.16}
+html[data-theme="dark"] .bg-cat-bl{opacity:.5;filter:brightness(2.1)}
+html[data-theme="dark"] .bg-cat-br{opacity:.22}
+@media (max-aspect-ratio:1/1){
+.bg-cat-top{width:50vw;top:-90px}
+.bg-cat-bl{width:46vw;left:-13vw;bottom:-110px}
+.bg-cat-br{width:46vw;right:-13vw;bottom:-55px}
+}
+/* ロゴはトップページの .logo そのまま(style.css の .logo / .logo-row が中央に置く)。
+   テーマ・言語ボタンも style.css の .preferences(右上)の作りに従う。 */
+.preferences[hidden]{display:none}
+h1{margin:.6rem 0 .25rem;font-size:clamp(1.4rem,3.5vw,2rem)}
+main>header{text-align:left}
+header p{margin:.4rem 0}
+.table-wrap{overflow:auto;margin-top:0;border:1px solid #b9c0c2;border-radius:8px}
+table{border-collapse:collapse;min-width:1050px;width:100%}
+th,td{padding:10px 12px;border-bottom:1px solid #d8dcdc;text-align:left;vertical-align:top}
+th{position:sticky;top:0;background:#f2f2f2;white-space:nowrap}
+tbody tr:hover{background:#f7f7f5}
+td.url{min-width:220px;max-width:340px;overflow-wrap:anywhere}
+td.desc{min-width:200px;max-width:300px}
+.done{color:#177245}
+.wait{color:#9a6a00}
+.pager{display:flex;justify-content:center;align-items:center;gap:1rem;padding:1rem}
 
-.filters{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:22px 0 12px;padding:14px;background:#202a2e;border-radius:8px}
+/* 絞り込みとページ移動の部品は、トップページのフォーム部品(style.css の button / input / .request-form の欄)とそろえる。囲みのパネルは持たない。 */
+.filters{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:22px 0 12px}
 .filters label,.pager label{display:flex;align-items:center;gap:6px}
 .filters label{flex-direction:column;align-items:stretch;gap:3px}
-.filters input,.filters select,.pager input,.pager select,.filters button,.pager button{min-height:38px;border:1px solid #596366;border-radius:5px;background:#101619;color:inherit;font:inherit;padding:6px 10px}
+.filters input,.filters select,.pager input,.pager select{padding:6px 8px;border:1px solid #94b5be;border-radius:6px;background:rgba(255,255,255,.94);color:#12272c;font:inherit;box-sizing:border-box}
 .filters #query{width:min(34vw,360px);min-width:220px}
-.filters button,.pager button{background:#303c40;cursor:pointer}
-.filters button:hover,.pager button:hover:not(:disabled){background:#405055}
-.filters .quiet{background:transparent}
-.summary{margin:10px 2px;color:#c6cecb;font-variant-numeric:tabular-nums}
+.filters button[type="submit"]{margin-left:auto}
+.filters .quiet{background:transparent;border-color:transparent;color:inherit}
+.filters .quiet:hover{background:rgba(8,123,144,.14)}
+.summary{margin:10px 2px;color:#555;font-variant-numeric:tabular-nums}
 .pager{flex-wrap:wrap;gap:7px;padding:10px 0}
 .pager label{white-space:nowrap}
 .pager .page-input{width:5.2em;text-align:center;font-variant-numeric:tabular-nums}
 .pager .page-size{margin-left:auto}
 .pager button:disabled{opacity:.4;cursor:default}
-.filters button:focus-visible,.pager button:focus-visible,.filters input:focus-visible,.filters select:focus-visible,.pager input:focus-visible,.pager select:focus-visible{outline:2px solid #e6ad60;outline-offset:2px}
-@media(max-width:700px){main{padding:14px}.filters{align-items:stretch}.filters label{flex:1 1 145px}.filters #query{width:100%;min-width:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}}
+.filters select:focus-visible,.pager select:focus-visible{outline:2px solid #007f98;outline-offset:2px}
+.site-row:focus-visible{outline:2px solid #007f98;outline-offset:-2px}
+
+/* 審議の詳細(#53)。行クリック(と行へのキー操作)で開く詳細行と、3匹の票と理由。
+   開閉の操作子は行自身で、行頭にボタンは置かない。 */
+.site-row{cursor:pointer}
+.site-row[aria-expanded="true"]{background:#eef7f8}
+.detail-row td{background:#fafafa}
+.council-head{margin:.2rem 0}
+.council-host{color:#555}
+.council-decision{margin:.2rem 0 .8rem;font-weight:700}
+.council-cats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.council-cat{background:#fff;border:1px solid #d8dcdc;border-radius:8px;padding:10px 12px}
+.council-cat h3{margin:0 0 6px;font-size:1rem}
+.council-icon{display:inline-block;vertical-align:-6px;margin-right:8px;width:26px;height:26px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}
+.council-icon img{display:block;width:100%;height:100%}
+.council-view{margin-left:.5em;color:#555;font-size:.85em;font-weight:400}
+.council-vote{display:inline-block;margin:0;padding:1px 10px;border:1px solid #b9c0c2;border-radius:999px}
+.vote-approve{color:#177245;border-color:#177245}
+.vote-hold{color:#9a6a00;border-color:#9a6a00}
+.vote-reject{color:#b3261e;border-color:#b3261e}
+.council-reason{margin:.5rem 0 0}
+.council-adult{margin:.8rem 0 0;color:#9a6a00}
+.council-none{margin:.2rem 0;color:#555}
+
+html[data-theme="dark"] .table-wrap{border-color:#3d6674}
+html[data-theme="dark"] th,html[data-theme="dark"] td{border-bottom-color:#2a4550}
+html[data-theme="dark"] th{background:#0d2430}
+html[data-theme="dark"] tbody tr:hover{background:#0a1e29}
+html[data-theme="dark"] .done{color:#91d5a8}
+html[data-theme="dark"] .wait{color:#e6ad60}
+html[data-theme="dark"] .summary,html[data-theme="dark"] .council-host,html[data-theme="dark"] .council-view,html[data-theme="dark"] .council-none{color:#c6cecb}
+html[data-theme="dark"] .filters input,html[data-theme="dark"] .filters select,html[data-theme="dark"] .pager input,html[data-theme="dark"] .pager select{background:#0d2430;border-color:#3d6674;color:#effaff}
+html[data-theme="dark"] .filters .quiet{background:transparent;border-color:transparent;color:inherit}
+html[data-theme="dark"] .filters .quiet:hover{background:rgba(130,221,234,.18)}
+html[data-theme="dark"] .site-row[aria-expanded="true"]{background:#0d2a38}
+html[data-theme="dark"] .detail-row td{background:#0a1e29}
+html[data-theme="dark"] .council-cat{background:#0d2430;border-color:#2a4550}
+html[data-theme="dark"] .council-vote{border-color:#3d6674}
+html[data-theme="dark"] .vote-approve{color:#91d5a8;border-color:#91d5a8}
+html[data-theme="dark"] .vote-hold{color:#e6ad60;border-color:#e6ad60}
+html[data-theme="dark"] .vote-reject{color:#ff9aa8;border-color:#ff9aa8}
+html[data-theme="dark"] .council-adult{color:#e6ad60}
+
+@media(max-width:700px){main{padding:8px 8px 16px}.filters{align-items:stretch}.filters label{flex:1 1 145px}.filters #query{width:100%;min-width:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}.council-cats{grid-template-columns:1fr}
+/* スマホでは横スクロール前提にしない(#53): 表は1行=1カードに積み上げ、列見出しは各セルの data-label で出す。審議の詳細も電話幅に収める */
+.table-wrap{overflow:visible;border:0;border-radius:0}
+table,tbody{display:block;min-width:0;width:auto}
+thead{display:none}
+tbody tr{display:block}
+.site-row{border:1px solid #b9c0c2;border-radius:8px;margin-bottom:10px;padding:8px 12px}
+.site-row td{display:block;border-bottom:0;padding:3px 0}
+.site-row td[data-label]::before{content:attr(data-label);display:block;font-size:.78rem;color:#555;margin-bottom:1px}
+td.url,td.desc{min-width:0;max-width:none}
+.detail-row{margin-bottom:10px}
+.detail-row td{display:block;border:1px solid #d8dcdc;border-radius:8px;padding:10px 12px}
+tbody tr:last-child{margin-bottom:0}}
+html[data-theme="dark"] .site-row{border-color:#3d6674}
+@media(max-width:700px){html[data-theme="dark"] .site-row td[data-label]::before{color:#c6cecb}html[data-theme="dark"] .detail-row td{border-color:#2a4550}}

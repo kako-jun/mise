@@ -132,7 +132,7 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
 #feed .f-bubble-row.is-left { transform-origin: left top; }
 #feed .f-bubble-row.is-right { flex-direction: row-reverse; transform-origin: right top; }
 #feed .f-bubble-icon { flex: none; width: 26px; height: 26px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.45)); }
-#feed .f-bubble-icon svg { display: block; }
+#feed .f-bubble-icon img { display: block; width: 100%; height: 100%; }
 #feed .f-bubble-col { display: flex; flex-direction: column; gap: 1px; max-width: 78%; min-width: 0; }
 #feed .f-bubble-row.is-right .f-bubble-col { align-items: flex-end; }
 #feed .f-bubble-name { font-size: 10px; line-height: 1.3; opacity: .85; padding: 0 4px; }

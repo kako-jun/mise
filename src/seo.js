@@ -278,9 +278,11 @@ export async function renderAbout(assetResponse) {
 
 // Progress page loads its table from a same-origin script and API. Give it the page CSP rather than
 // the static response CSP (default-src 'none'), which would block both the script and fetch.
+// テーマ・言語の初期化インラインスクリプト(トップページと共通)があるため、アバウトと同じくハッシュを入れる。
 export async function renderProgress(assetResponse) {
   const html = await assetResponse.text();
+  const csp = pageCsp(await inlineScriptHashes(html));
   const res = new Response(html, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=0, must-revalidate, s-maxage=60' } });
-  for (const [k, v] of Object.entries(securityHeaders(pageCsp([])))) res.headers.set(k, v);
+  for (const [k, v] of Object.entries(securityHeaders(csp))) res.headers.set(k, v);
   return res;
 }

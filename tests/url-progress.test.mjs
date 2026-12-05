@@ -262,6 +262,104 @@ test('GET /progress redirects bare path and the screen is linked from the footer
   assert.match(readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8'), /overflow:auto/);
 });
 
+test('progress screen follows the top page design and opens the council deliberation in a detail row (#53)', async () => {
+  const db = fixture();
+  const screenHtml = readFileSync(new URL('../public/progress.html', import.meta.url), 'utf8');
+  const screenJs = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
+  const screenCss = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
+  // トップページと共通の style.css・テーマ/言語の初期化を引き継ぎ、地球の背景は持たない
+  assert.match(screenHtml, /\/style\.css\?v=70/);
+  assert.match(screenHtml, /mise-theme/);
+  // ロゴはトップページの .logo そのまま(.logo-row でセンタリング、実測スクリプトも本体と同一)
+  assert.match(screenHtml, /class="logo-row"><a href="\/jp\/" id="home-link" class="logo" aria-label="MISE Home"><span>M<\/span><span>I<\/span><span>S<\/span><span>E<\/span><\/a>/);
+  assert.match(screenHtml, /window\.__miseLogo/);
+  assert.doesNotMatch(screenHtml, /progress-logo/);
+  // 一番下は作者リンク列だけ。説明文(.note・フッタの一文)と「MISE に戻る」は置かない
+  assert.match(screenHtml, /class="author-links"/);
+  assert.doesNotMatch(screenHtml, /class="footer-meta"/);
+  assert.doesNotMatch(screenHtml, /class="note"/);
+  assert.doesNotMatch(screenHtml, /<footer>/);
+  assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
+  assert.match(screenHtml, /progress\.css\?v=7/);
+  assert.match(screenHtml, /progress\.js\?v=8/);
+  // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
+  assert.doesNotMatch(screenHtml, /右端の公開/);
+  assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
+  assert.doesNotMatch(screenHtml, /globe-background/);
+  assert.doesNotMatch(screenCss, /#101619/);
+  assert.match(screenCss, /html\[data-theme="dark"\]/);
+  // テーマ・言語の切替は本体と保存キーが共通
+  assert.match(screenJs, /localStorage\.setItem\('mise-theme'/);
+  assert.match(screenJs, /localStorage\.setItem\('mise-language'/);
+  // インラインスクリプトは CSP のハッシュでだけ許可される
+  const screen = await api(db, '/progress/');
+  assert.match(screen.headers.get('content-security-policy'), /script-src 'self' 'sha256-/);
+  // 審議は公開 API(GET /api/council)だけから読み、ホストで引いて URL の完全一致で選ぶ。
+  // 同じホストの審議が100件を超えても取りこぼさないよう、見つかるか全件を引き終えるまで
+  // offset でページングし、上限(COUNCIL_MAX_PAGES)に達したら諦める
+  assert.match(screenJs, /fetch\(`\/api\/council\?q=\$\{encodeURIComponent\(host\)\}&limit=\$\{COUNCIL_PAGE_SIZE\}&offset=\$\{offset\}`\)/);
+  assert.match(screenJs, /data\.results\.find\(p => p\.url === url\)/);
+  assert.match(screenJs, /offset \+ data\.results\.length >= data\.total/);
+  assert.match(screenJs, /COUNCIL_MAX_PAGES/);
+  assert.match(screenJs, /aria-expanded/);
+  // 開閉の操作子は行自身(行頭の再生マーク様ボタンは置かない)。行がフォーカス可能でキー操作でき、
+  // 行ごとにサイトを識別できるラベルと aria-controls を持ち、詳細行と結ばれる
+  assert.doesNotMatch(screenJs, /detail-toggle/);
+  assert.doesNotMatch(screenJs, /▸/);
+  assert.match(screenJs, /tabindex="0"/);
+  assert.match(screenJs, /aria-controls="progress-detail-\$\{i\}"/);
+  assert.match(screenJs, /esc\(x\.url\)\} の審議の詳細/);
+  assert.match(screenJs, /Deliberation details for \$\{esc\(x\.url\)\}/);
+  assert.match(screenJs, /row\.getAttribute\('aria-controls'\)/);
+  assert.match(screenJs, /detail\.id = controls/);
+  assert.match(screenJs, /addEventListener\('keydown'/);
+  assert.match(screenJs, /shiro/); assert.match(screenJs, /kuro/); assert.match(screenJs, /yomogi/);
+  assert.match(screenCss, /\.council-cats/);
+  // 審議の3匹には、縦フィードの吹き出し(#307)と共通の画像生成アイコン(public/cat-icon-*.png)が付く
+  assert.match(screenJs, /catIconImg/);
+  assert.match(screenJs, /cat-icon-shiro\.png/);
+  assert.match(screenJs, /cat-icon-kuro\.png/);
+  assert.match(screenJs, /cat-icon-yomogi\.png/);
+  assert.doesNotMatch(screenJs, /CAT_FACE|catFaceSvg/);
+  assert.match(screenJs, /council-icon/);
+  assert.match(screenCss, /\.council-icon\{/);
+  assert.match(screenCss, /\.council-icon img\{/);
+  // 絞り込みのボタン(絞り込む・クリア)は右寄せ
+  assert.match(screenCss, /\.filters button\[type="submit"\]\{margin-left:auto\}/);
+  // スマホ幅では横スクロール前提にしない: 表は1行=1カードに積み上げ、列見出しはセルの data-label で出す
+  assert.match(screenJs, /colLabels/);
+  assert.match(screenJs, /data-label="\$\{esc\(L\(1\)\)\}"/);
+  assert.match(screenCss, /@media\(max-width:700px\)\{[\s\S]*?\.table-wrap\{overflow:visible/);
+  assert.match(screenCss, /thead\{display:none\}/);
+  assert.match(screenCss, /content:attr\(data-label\)/);
+  // 背景は地球でなく、同じ色合いの地に猫のシルエット3匹(上・左下・右下)を固定する。
+  // 猫は図形描画でなく、画像生成で作って透過シルエットに整えた素材を使い、半透明で両テーマに馴染ませる
+  assert.match(screenHtml, /class="progress-bg"/);
+  assert.match(screenHtml, /class="bg-cat bg-cat-top"/);
+  assert.match(screenHtml, /class="bg-cat bg-cat-bl"/);
+  assert.match(screenHtml, /class="bg-cat bg-cat-br"/);
+  assert.match(screenHtml, /src="\/progress-bg-shiro\.png"/);
+  assert.match(screenHtml, /src="\/progress-bg-kuro\.png"/);
+  assert.match(screenHtml, /src="\/progress-bg-yomogi\.png"/);
+  assert.doesNotMatch(screenHtml, /bgcat-/);
+  assert.match(screenCss, /\.progress-bg\{position:fixed/);
+  assert.match(screenCss, /\.bg-cat-top\{[^}]*rotate\(180deg\)/);
+  assert.doesNotMatch(screenCss, /\.paint-|\.cat-stripes/);
+  assert.match(screenCss, /\.bg-cat-bl\{[^}]*opacity:\.13/);
+  // ダークでは黒猫を明るく持ち上げ、三角形の構図が両テーマで読めるようにする
+  assert.match(screenCss, /html\[data-theme="dark"\] \.bg-cat-bl\{opacity:\.5;filter:brightness\(2\.1\)\}/);
+  // 上の白猫は真上から見た頭部のみの素材で、表示幅は他の2匹とそろえ(460px)、
+  // 純白でない色味の素材をライトでも輪郭が読める濃さで置く
+  assert.match(screenCss, /\.bg-cat-top\{[^}]*width:min\(460px/);
+  assert.match(screenCss, /\.bg-cat-top\{[^}]*opacity:\.55/);
+  // 縦長(ポートレート)ではビューポートの比率に応じて猫を小さくし、3匹が重ならないようにする
+  assert.match(screenCss, /@media \(max-aspect-ratio:1\/1\)\{\s*\.bg-cat-top\{width:50vw/);
+  assert.match(screenCss, /@media \(max-aspect-ratio:1\/1\)\{[\s\S]*?\.bg-cat-bl\{width:46vw/);
+  assert.match(screenCss, /@media \(max-aspect-ratio:1\/1\)\{[\s\S]*?\.bg-cat-br\{width:46vw/);
+  // 表と上下のページャーの距離は詰めて上下でそろえる(表は上に余白を持たず、ページャーの padding でそろう)
+  assert.match(screenCss, /\.table-wrap\{overflow:auto;margin-top:0/);
+});
+
 test('GET /api/progress sets the browser API cache policy and database failures are not cached', async () => {
   const db = fixture();
   const ok = await api(db, '/api/progress');
