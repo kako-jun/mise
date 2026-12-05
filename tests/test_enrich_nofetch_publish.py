@@ -67,6 +67,30 @@ class PublishNoFetch(unittest.TestCase):
                          {'favicon': ('excluded', 0, 1), 'thumbnail': ('excluded', 0, 1)})
 
 
+class RunnerStopped(unittest.TestCase):
+    """S2: nofetch 段の Wikidata 中断(429/503)がランナーの終了コード 3(レート制限)に伝わること。"""
+
+    def run_with_nofetch_stats(self, stats):
+        orig = eo.nofetch_stage.run
+        eo.nofetch_stage.run = lambda *a, **k: stats
+        try:
+            out = []
+            code, _, _ = eo.run_pipeline(FakeD1(), stages=('nofetch',), apply=True, out=out.append, bookmark_fn=lambda c: 'bm-1')
+            return code, '\n'.join(map(str, out))
+        finally:
+            eo.nofetch_stage.run = orig
+
+    def test_wikidata_abort_becomes_exit_3(self):
+        code, text = self.run_with_nofetch_stats({'selected': 2, 'moved': 0, 'held': 0, 'lookup_failed': 0, 'verify_failed': 0, 'stopped': 'WDQS 429'})
+        self.assertEqual(code, 3)
+        self.assertIn('nofetch', text)
+        self.assertIn('WDQS 429', text)
+
+    def test_no_stop_stays_exit_0(self):
+        code, _ = self.run_with_nofetch_stats({'selected': 0, 'moved': 0, 'held': 0, 'lookup_failed': 0, 'verify_failed': 0, 'stopped': None})
+        self.assertEqual(code, 0)
+
+
 class Migration0043(unittest.TestCase):
     def test_applies_to_a_fresh_candidates_table_and_preserves_rows(self):
         db = sqlite3.connect(':memory:')

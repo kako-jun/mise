@@ -255,6 +255,8 @@ def run_round(client, n, active, limits, apply, out, *, budget_month, concurrenc
         guard_lease()
         res['nofetch'] = nofetch_stage.run(client, limit=limits['nofetch'], apply=apply, log=out, heartbeat=beat)
         selected += res['nofetch'].get('moved', 0)   # 保留(held)は状態が動かないので進捗に数えない
+        if res['nofetch'].get('stopped'):
+            raise Stop(3, f'nofetch: Wikidata のレート制限で止まった: {res["nofetch"]["stopped"]}(制限中と完了をスケジューラが区別できるよう、取得・判定段の 429 と同じ exit 3)')
         if res['nofetch'].get('verify_failed'):
             raise Stop(1, f'nofetch: 読み戻し検証が {res["nofetch"]["verify_failed"]} 件不一致(ログの verify failed の行を確認)')
     guard_on = True
