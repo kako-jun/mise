@@ -125,5 +125,52 @@
   const settleMs = (dist, h) => Math.round(150 + 150 * Math.min(1, Math.abs(dist) / (h || 1)));
   const easeOutCubic = x => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
 
-  g.MiseFeedLib = { windowRange, settleTarget, releaseVelocity, settleMs, easeOutCubic, makeAutoAdvance, panGeometry, fmtCount, navPosition, isPending, safeHttpUrl, thumbOf, hash32, rngOf, updatedOf, order, inScope, covers, validSeenKey, cleanSeen, parseSeenImport, SEEN_MAX_BYTES };
+  // ---- サーフィン猫の波(#353): 基本形は「波単体」ではなく表示範囲全体の直角三角形 ----
+  // 表示範囲はサーフィン SVG 全体(幅 SURF_W・高さ 28)で、水面は常に左端でその左下隅に
+  // 接し(水深 0)、右端で全体の高さの約半分(水深 14 = SURF_H)の Y 位置に来る。基本水面は
+  // その 2 点を結ぶ 1 本の右上がり斜面(勾配 14/40 ≒ 19.3°、kako の言う「常に20度くらい」)
+  // で、60px 周期タイルでは作らず列ごとに生成する(幅が変われば SURF_W を変えるだけで
+  // 追従する)。上に小さなうねり(±1 行)が乗り、位相とともに左へ流れるが、包絡で両端へ
+  // 行くほど弱めるので三角形はどの位相でも崩れない。
+  const SURF_W = 40, SURF_TOP = 14, SURF_BOT = 28, SURF_H = SURF_BOT - SURF_TOP, SURF_PERIOD = 60;
+  // 基本水深(行数): 列の中心で斜面を評価して丸める。左端 0 → 右端 SURF_H、全幅で単調
+  const surfBaseDepth = x => Math.round(SURF_H * (x + 0.5) / SURF_W);
+  // うねり: 周期 SURF_PERIOD の正弦を ±1 行に量子化。山の中心は s=50(ボード中心 x=20 の
+  // 下を位相 30 = 周期の 50% で通過する。しっぽの反応と bob の持ち上げはこの位相に合わせる)
+  const surfUnd = s => { s = ((s % SURF_PERIOD) + SURF_PERIOD) % SURF_PERIOD; return Math.max(-1, Math.min(1, Math.round(Math.sin(2 * Math.PI * (s - 35) / SURF_PERIOD)))); };
+  // 包絡: 両端 8 列で 0→1 に漸増・漸減させ、端ではうねりを消す(左端の水深 0 と右端の
+  // 約半分を全位相で保つため)
+  const surfEnv = x => Math.min(1, x / 8, (SURF_W - x) / 8);
+  // 位相 p での列 x の水深。うねりの谷が来ても、濡れている列(基本水深 >= 1)は乾かさない
+  // (水深 0 の穴が斜面の途中に開いて三角形が崩れるのを防ぐ)
+  const surfDepth = (x, p) => { const b = surfBaseDepth(x); return Math.max(b >= 1 ? 1 : 0, Math.min(SURF_H, b + Math.round(surfUnd(x + p) * surfEnv(x)))); };
+  // 行ごとに連続する列をまとめて path 化する(従来のタイルと同じ M…h…v… の 1px セル記法)
+  const surfRunsD = cells => {
+    const rows = new Map();
+    for (const [x, y] of cells) { if (!rows.has(y)) rows.set(y, []); rows.get(y).push(x); }
+    let d = '';
+    for (const y of [...rows.keys()].sort((a, b) => a - b)) {
+      const xs = rows.get(y).sort((a, b) => a - b);
+      for (let i = 0; i < xs.length;) { let j = i; while (j + 1 < xs.length && xs[j + 1] === xs[j] + 1) j++; d += `M${xs[i]} ${y}h${xs[j] - xs[i] + 1}v1H${xs[i]}z`; i = j + 1; }
+    }
+    return d;
+  };
+  // 位相 p の波(本体 #7fd6e6 と泡 #dff7ff の path の d)。泡は流れに乗る孤立した 1×1:
+  // 表面ドットは (x+p)%13==4 の列の水面セル、面下ドットは (x+p)%11==7 で水深 4 以上の
+  // 列の水面+2 行。斜め隣接も含め、泡同士が接しないよう貪欲に間引く(しぶきの雫形と
+  // 見分けるための約束 #351)
+  function surfWave(phase) {
+    const p = ((phase % SURF_PERIOD) + SURF_PERIOD) % SURF_PERIOD, body = [], surf = [], sub = [];
+    for (let x = 0; x < SURF_W; x++) {
+      const d = surfDepth(x, p); if (!d) continue;
+      for (let y = SURF_BOT - d; y < SURF_BOT; y++) body.push([x, y]);
+      if ((x + p) % 13 === 4) surf.push([x, SURF_BOT - d]);
+      if ((x + p) % 11 === 7 && d >= 4) sub.push([x, SURF_BOT - d + 2]);
+    }
+    const foam = [];
+    for (const c of [...surf, ...sub]) if (!foam.some(a => Math.max(Math.abs(a[0] - c[0]), Math.abs(a[1] - c[1])) < 2)) foam.push(c);
+    return { body: surfRunsD(body), foam: surfRunsD(foam) };
+  }
+
+  g.MiseFeedLib = { windowRange, settleTarget, releaseVelocity, settleMs, easeOutCubic, makeAutoAdvance, panGeometry, fmtCount, navPosition, isPending, safeHttpUrl, thumbOf, hash32, rngOf, updatedOf, order, inScope, covers, validSeenKey, cleanSeen, parseSeenImport, SEEN_MAX_BYTES, SURF_W, SURF_TOP, SURF_BOT, SURF_H, SURF_PERIOD, surfBaseDepth, surfUnd, surfDepth, surfWave };
 })(globalThis);
