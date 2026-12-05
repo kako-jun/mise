@@ -390,7 +390,7 @@
     // 生成関数で path を差し替える。bob・しっぽ・しぶきの CSS アニメーション(同じ 3.3s)とは
     // このカウンターを作った時刻を起点にそろえる。reduced-motion の間は位相 0 の静止画にし、
     // 解除されれば時計の位相に復帰する(タイマー自体は止めず、要素が外れたときだけ止める)
-    if (!reduced.matches) {
+    {
       const bodyEl = $('.f-surf-body', b), foamEl = $('.f-surf-foam', b), t0 = performance.now();
       let phase = 0;
       const timer = setInterval(() => {
