@@ -18,9 +18,39 @@
 - 既知の制限: 取得するのはホスト + パス（URL のクエリ文字列とポートは落ちる）。
 - テスト: `tests/test_enrich_fetch_stage.py`（偽 D1 と偽 fetcher）。
 
+## 取得しない段（#305）
+
+`scripts/enrich/nofetch_stage.py`（`run(client, *, limit, apply, log, wikidata=)`）。取得段が `blocked` にした行（`url_candidates.reject_reason` が `robots` または `http_403`）を対象ページを取らずに掲載へ進める経路。ランナーでは取得段と判定段の間（`--nofetch-limit` 既定 30）。前提: migration 0045（`url_candidates.material_source`）が本番に適用済みであること（preflight が検査する）。
+
+- 拒否されたページは取得しない。User-Agent の偽装もしない。403 の行を同じ経路に入れる根拠は decisions.md の #305 の行（取得段で robots 拒否と同じ `blocked` に振り分けられ、#306 の決定が両者を一体で #305 に委ねた）。
+- 材料は Wikidata のみ実装済み: 公式サイト（P856）の URL を正規化してホストキーが一致する項目の日英ラベル・説明（CC0）を、WDQS へ直列・5 秒間隔・`MiseResearchBot` の UA で引く（`discover_wikidata` の作法。キャッシュファイルは作らない）。対象オリジンへは一切リクエストしない。リンク元ページのリンク文字・周辺文は保存先が無いため未実装、LLM の知識は「広く知られたサービス」の線引きが決められないため使わない（どちらも #305 の論点）。
+- **「公式サイト URL の一致」の解釈（確定）**: ホストキーの完全一致だけを一致とし、畳むのは `www.` の有無だけ。候補がサブドメイン（例 `shop.example.jp`）で P856 が apex（`example.jp`）の場合、およびその逆は、**材料なし**として扱う。これは意図した倒し方で、安全側の解釈（別サイト＝サブドメイン側の別サービスかもしれない相手のラベル・説明を誤って付けない）。サブドメイン側に独自の Wikidata 項目ができれば、その時点で通常どおり材料が付く。
+- 材料が付いた行は、ラベルを `title`、説明を `description`、材料文を `text_head`（300 字まで）に置き、出所を `material_source`（例 `wikidata:Q866`）に記録して `fetched` にする。以後は判定段が通常どおり審査する（スパム・成人向けは判定段、ブロックリスト・取り下げ申請は掲載段のガード。知名度・規模では絞らない）。材料が無ければ推測で作らず、`notes` の接頭辞 `nofetch_hold=<理由>` を残して `blocked` のまま保留する。
+- claim は状態を変えず `updated_at` の比較交換で行う（`blocked` のまま。判定段の `reviewing` と衝突しない）。claim に負けた行は統計の `lost_claim` に数える（`selected` と各カウンタの差分で推測させない）。書き込みは read-back で検証する。Wikidata が 429/503 を返したらその回は止める（ランナーは終了コード 3 で終わり、制限中と完了をスケジューラが区別できる）。
+- **ページング上限到達が恒常化した場合の運用（確定）**: 1 ホストで P856 の行が上限（1,000 行）を超えると `LookupError` になり、その行は保留印が付かないので次回実行でも再選択され、そのたびに最大 20 ページ × 5 秒間隔（約 100 秒／行、応答時間は別）を消費し続ける。リース TTL（1,800 秒）の中で上限到達行が増えると他の段の時間を圧迫するので、恒常化を放置しない。見分け方は、ログで同じ `identity_key` の行 `nofetch: lookup of <identity_key> failed (LookupError)` が実行のたびに繰り返されること（失敗行のログに出るのは例外の型名だけで、例外メッセージ `WDQS too_many_results` 自体はログに出ない。`lookup_failed` は段の集計行のカウンタで、行ごとの内訳は出ない点にも注意。同じ形式の行は他の `LookupError`（`WDQS http_*`・`WDQS bad_json`）でも出るため、この行の繰り返しだけでは上限到達と断定はできず、他の行は進んでいるのにその行だけが毎回失敗し続けることが実務上の目安になる）。その場合は運用者が手作業で保留印 `nofetch_hold=wdqs_too_many_results` を付けて自動再試行から外す（下の再開手順と同型に、`notes` の先頭へ接頭辞を置く）。再開は、Wikidata 側でそのホストの P856 が絞られるなど理由が解消したことを確認した人が、接頭辞を外して行う（再開 SQL の理由部分はこの理由に読み替える）。
+
+```sql
+-- 上限到達が恒常化した行を手作業で保留にする(identity_key を 1 行ずつ指定。既存の notes は '; ' の後ろに残す)
+UPDATE url_candidates SET notes = 'nofetch_hold=wdqs_too_many_results' || COALESCE('; ' || NULLIF(notes, ''), ''),
+       updated_at=datetime('now')
+ WHERE identity_key=? AND COALESCE(notes, '') NOT LIKE 'nofetch_hold=%';
+```
+- **保留行の再開（手作業）**: 保留印（`notes` 先頭の `nofetch_hold=<理由>`）のある行は自動では再選択されない。再開条件は「保留理由が解消したこと」（例: `no_material` なら Wikidata に公式サイトが一致する項目が後から作られた、`wikidata_no_label` なら日英どちらかのラベルが付いた）。確認した**人が**、対象行の接頭辞だけを手作業 SQL で外すと、次の実行から通常どおり再選択される（状態は `blocked` のままなので、ほかに直すものは無い）。自動再開の仕組みは無い（材料が無い行を毎回叩き直さないため）。
+
+```sql
+-- 保留行の一覧と理由
+SELECT identity_key, notes FROM url_candidates WHERE notes LIKE 'nofetch_hold=%' ORDER BY identity_key LIMIT 50;
+-- 再開する行(identity_key を 1 行ずつ指定。理由の接頭辞と後続の '; ' だけを取り除き、残りが無ければ NULL にする)
+UPDATE url_candidates SET notes = NULLIF(REPLACE(notes, 'nofetch_hold=no_material; ', ''), 'nofetch_hold=no_material'),
+       updated_at=datetime('now')
+ WHERE identity_key=? AND notes LIKE 'nofetch_hold=no_material%';
+```
+上の再開 SQL は理由が `no_material` の行の例で、`wikidata_no_label` の行にはそのまま使えない（`REPLACE` の対象文字列と `LIKE` の条件が理由を含んでいるため、理由の違う行には一致せず何も外れない）。`wikidata_no_label` の行を再開するときは、SQL 中の `no_material` の 3 か所すべてを `wikidata_no_label` に書き換えてから実行する。理由を取り違えると接頭辞が外れず再選択もされないので、一覧 SQL で対象行の理由を先に確認すること。
+- 画像は取らない: 掲載段は `material_source` のある行の favicon・サムネイルのジョブを、サイト行と同じバッチで `excluded` にする（publish_stage）。画像なしで掲載する。
+
 ## 判定段
 
-`scripts/enrich/judge_stage.py`。取得段が `fetched` にした行（`url_candidates` に特徴列がある）だけを読む。取得段の `discovered` / `queued` / `failed` / `blocked` / `rejected` には触れない。取得段は `reviewing` を使わないので、判定段の claim（下記）と衝突しない。成人向けは取得段が本文冒頭と description を保存しないため、判定は title などの少ない材料になり、多くは `pending`（人が見る）に落ちる（拒否はしない）。
+`scripts/enrich/judge_stage.py`。取得段が `fetched` にした行（`url_candidates` に特徴列がある）だけを読む。取得しない段（#305）が材料を置いて `fetched` にした行も同じく読む（その行の LLM 入力は取得した本文でなく `material_source` に記録した材料であり、「入力は取得した文章のみ」の例外。判定段自身の処理は変えない）。取得段の `discovered` / `queued` / `failed` / `blocked` / `rejected` には触れない。取得段は `reviewing` を使わないので、判定段の claim（下記）と衝突しない。成人向けは取得段が本文冒頭と description を保存しないため、判定は title などの少ない材料になり、多くは `pending`（人が見る）に落ちる（拒否はしない）。
 
 `run(client, limit=, apply=, log=, llm=)`。`client` は `query(sql, params)` / `batch([(sql, params)...])`（D1 REST、1 文 100 パラメータまで）。
 
@@ -75,7 +105,7 @@ UPDATE url_candidates SET review_state=NULL, review_reason=NULL, reviewed_at=NUL
 
 ## 合議段（`scripts/enrich/deliberate_stage.py`、migration 0039）
 
-判定段の審査（`approve_policy`）で決まらず `url_progress.state='candidate'` / `url_candidates.review_state='pending'` に残った行（`review_reason` が `not_pass`・`suspect_spam`・`suspect_parking`・`no_description` など）を、3 匹の猫が投票して終点へ進める。`run(client, *, limit, apply, log, llm, budget_month, concurrency, heartbeat, llm_enabled)`。ランナーでは判定段と掲載段の間（`--stages fetch,judge,deliberate,requalify,publish`、既定は全段、`--deliberate-limit` 既定 20・上限 200）。猫の呼び出しも Message Batches 経由（#284。判定段の「LLM のバッチ呼び出し」参照）: バッチが終わっていない猫がいる行は claim を戻して次回に投票し直し（同じ `input_hash` のバッチは再送せず回収する）、統計に `batch_pending` を出す。
+判定段の審査（`approve_policy`）で決まらず `url_progress.state='candidate'` / `url_candidates.review_state='pending'` に残った行（`review_reason` が `not_pass`・`suspect_spam`・`suspect_parking`・`no_description` など）を、3 匹の猫が投票して終点へ進める。`run(client, *, limit, apply, log, llm, budget_month, concurrency, heartbeat, llm_enabled)`。ランナーでは判定段と掲載段の間（`--stages fetch,nofetch,judge,deliberate,requalify,publish`、既定は全段、`--deliberate-limit` 既定 20・上限 200）。猫の呼び出しも Message Batches 経由（#284。判定段の「LLM のバッチ呼び出し」参照）: バッチが終わっていない猫がいる行は claim を戻して次回に投票し直し（同じ `input_hash` のバッチは再送せず回収する）、統計に `batch_pending` を出す。
 
 - 3 匹（性格は Issue #53 で確定、指示文は `PROMPTS`）: **白猫** = 用心深い番猫（安全と法。なりすまし・著作権・個人情報・マルウェア/誘導。厳しめ、迷えば保留/却下。モデル sonnet）/ **黒猫** = 潔癖な審査員（独立性と質。広告中心・量産・パーキング。中庸。haiku）/ **よもぎ猫** = 好奇心旺盛な探検家（手作り感・個性・ニッチ・長続き。寛容、迷えば承認。haiku）。各猫は `{vote: approve|hold|reject, reason, evidence_quote?}` を返す。理由は事実の短い日本語 1 文（「スパム」などのレッテルは検証で弾く）。成人向けは属性にすぎず、それだけで reject しない（指示文に明記。成人向けの行への reject で理由が成人向けを挙げていれば無効票として 1 回再試行）。人気・流入・規模・フォロワー・被リンクは基準にしない（各指示文に明記）。入力は取得・判定段が保存した材料（`<candidate>` と `<judge_notes>`）を「信用できないデータ」として渡す。LLM にツールは無い。`evidence_quote` はサイト本文の逐語であること（`judge.quote_source` で検査）。
 - 追加の歯止め（すべて自動決定を止めて人へ回す向き。#53 の素の 2/3 多数決からの変更）:
@@ -127,6 +157,7 @@ DELETE FROM deliberations WHERE identity_key=? AND status='meeting';
 3. `site_categories`（最大 3、旧 id の変換と祖先の除去済み、D1 の `categories` に存在する id のみ）。2・3 は `changes()` を使わず、「その sites 行があり、そのサイトの行がまだ無い」で守る（カテゴリ 0 件の sites 行はこのトランザクション内にしか存在しえない）。バッチの最後に、sites があるのにカテゴリが 0 件なら NOT NULL 違反を起こす文を置き、全体をロールバックする
 4. `site_media_jobs`（favicon・thumbnail、`pending`、`identity_key=progress_key`。成人サイトは thumbnail が `excluded`/`eligible=0`。migration 0033/0035 のトリガが作るので、同じ規則の `INSERT OR IGNORE` を保険として添える）
 5. `url_progress.state='published'`
+6. 取得しない経路（#305。`material_source` のある行）は、同じバッチで favicon・thumbnail の両ジョブを `excluded`/`eligible=0` にする（拒否されたオリジンへ取得に行かない。画像なしで掲載する）。読み戻し検証（`verify()`）も、この段が新規掲載した行については両ジョブの `excluded` 状態まで確認する。**境界**: 既に掲載済みのサイトとして寄せた行（`already_listed`）では除外処理は走らない。掲載済みのサイト行は変更しない原則どおりで、そのサイトのメディアジョブが通常行由来（通常の取得経路で掲載されたサイト）なら対象外。除外の対象は、この段が新規に掲載した `material_source` のある行だけ
 
 件数表（`category_counts`・`scope_counts`）、`search_text`・FTS、`registered_at` は既存トリガが同じトランザクションで更新する。`bulk_import` は既定の 0。
 
@@ -293,7 +324,7 @@ uv run python scripts/enrich_online.py --apply --stages fetch,judge --limit 30 -
 uv run python scripts/enrich_online.py --backfill-empty [--apply]        # 判定済みの空ページを empty_content で却下（1 回で終了。既定 dry-run）
 ```
 
-主な引数: `--stages`（既定は全段）、`--limit`（全段共通）/`--fetch-limit`/`--judge-limit`/`--deliberate-limit`/`--requalify-limit`/`--publish-limit`（既定 60 / 30 / 20 / 20 / 60。上限 200、超える指定は引数エラー。リースの有効時間に収めるため）、`--rounds`（0 = 残り無しまで）、`--max-seconds`（超えたら次の回に入らない）、`--budget-month`、`--max-publish-per-day`（日次の掲載上限。既定 5000、1 以上。0 以下は引数エラー）、`--judge-concurrency`（1〜4）、`--priority leaf|none`（既定 leaf。「優先順」）、`--tag-vocab-in-prompt`（既定オフ。「タグの方針」）、`--dry-run` / `--apply`。`ANTHROPIC_API_KEY` と `CLOUDFLARE_API_TOKEN` は環境変数のみ。
+主な引数: `--stages`（既定は全段）、`--limit`（全段共通）/`--fetch-limit`/`--nofetch-limit`/`--judge-limit`/`--deliberate-limit`/`--requalify-limit`/`--publish-limit`（既定 60 / 30 / 30 / 20 / 20 / 60。上限 200、超える指定は引数エラー。リースの有効時間に収めるため）、`--rounds`（0 = 残り無しまで）、`--max-seconds`（超えたら次の回に入らない）、`--budget-month`、`--max-publish-per-day`（日次の掲載上限。既定 5000、1 以上。0 以下は引数エラー）、`--judge-concurrency`（1〜4）、`--priority leaf|none`（既定 leaf。「優先順」）、`--tag-vocab-in-prompt`（既定オフ。「タグの方針」）、`--dry-run` / `--apply`。`ANTHROPIC_API_KEY` と `CLOUDFLARE_API_TOKEN` は環境変数のみ。
 
 終了コード: `0` 正常（残り無し・`--max-seconds`・`--rounds`・日次の掲載上限）/ `1` 検証不一致・整合チェック違反・異常ガード・前提チェック不合格・判定段の停止・判定の費用ガード / `2` リースが取れない・引数不正 / `3` レート制限（429）/ `4` 実行中にリースを失った / `5` 費用台帳を確定できない（人の対応が必要）。`6` LLM が使えない（下の「LLM が使えない間」）。**スケジューラは 5 で再試行しない**（再実行のたびに課金して `reserve` 行が増える。「残った reserve 行の解消」を人が済ませてから再開）。**6 は失敗ではない**: 取得・掲載は実行済みなので、スケジューラは停止せず、間隔を空けて同じコマンドを再実行する。
 
