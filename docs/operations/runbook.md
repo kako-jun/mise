@@ -73,7 +73,7 @@ SELECT COUNT(*) AS stale_deliberations FROM deliberations WHERE status='running'
 SELECT cursor_key, cursor_value FROM discovery_cursors WHERE source='lease';
 ```
 
-(7b) の読み方: `cursor_key` は `discover` / `enrich`。期限の epoch 秒が現在より前なのに行が残っていて、かつランナーが動いていないなら、落ちたランナーの lease が残っている（次回起動時に期限切れとして奪い直される。手で消す前にランナーの生存を確認する）。
+(7b) の読み方: `cursor_key` は継続収集分が `discover` / `enrich`（是正ツール `cleanup_quality.py` の `cleanup` 行が出ることもある）。期限の epoch 秒が現在より前なのに行が残っていて、かつランナーが動いていないなら、落ちたランナーの lease が残っている（次回起動時に期限切れとして奪い直される。手で消す前にランナーの生存を確認する）。
 
 続けて:
 
@@ -223,7 +223,7 @@ bookmark: <控えた bookmark>（取れなければ未実行とその理由）
 
 ### 実行
 
-5. **実行直前の再確認 (b)**: bookmark を控えた後に時間が空いた場合は、3 の見積りの元になった集計（掲載対象（approved）件数・`sites` 件数）を再実行し、合意時の数字と 1 件でも違えば止まって再提示する（件数ガード (b)。decide の手順 3 と同じ）。
+5. **実行直前の再確認 (b)**: bookmark を控えた後、実行の直前に、3 の見積りの元になった集計（掲載対象（approved）件数・`sites` 件数）を必ず再実行し、合意時の数字と 1 件でも違えば止まって再提示する（件数ガード (b) は無条件の約束で、ここはその再掲。decide の手順 3 と同じ）。
 6. `--apply` は小さく回す（段ごとの `--<段>-limit` で区切る。D1 は 1 クエリ束縛 100 個まで）。同時に 2 台で回さない（リースを取れたときだけ動く実装の終了コードを守る）。
 
 ### 後確認
