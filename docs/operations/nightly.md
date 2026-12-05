@@ -21,7 +21,7 @@
 10 gate       生成 SQL をメモリ DB に流す整合チェック（integrity.gate）。違反なら停止
 11 prod       --apply-prod のときだけ: bookmark 取得 -> 本番投入 -> 整合チェック(--remote)
 12 favicon    --favicon-limit N のときだけ(既定は無効): ファビコン取得(#125。`uv run --with pillow` で起動。Pillow が無ければ失敗として guards に出る) -> `scripts/nightly_media.py` へ委譲し、本番 D1 の画像キュー（`site_media_jobs`）から期限が来たファビコン仕事を取得して、画像 bytes を R2 へ直接置き、結果を D1 に記録する（[画像キュー（D1/R2）](#画像キューd1r2)）。**本番 D1/R2 に触れる段**で、失敗しても夜間全体は失敗にしない。旧来の `favicon.py` 単体運用（ローカル保存 + 手での SQL 反映）は [favicons.md](../collection/favicons.md) 参照で、この段では使わない
-13 media      #176: 本番に反映したサイトを画像取得の待ち行列へ追加し、取得 → R2 → D1 の順に進める（既定は無効。[設定と再開](#新規掲載の画像取得)）
+13 media      #176: 本番に反映したサイトを画像取得の待ち行列へ追加し、取得 → R2 → D1 の順に進める（既定は無効。現行の画像キューの手順は [画像キュー（D1/R2）](#画像キューd1r2)）
 14 usage      使用量ガード(#157。既定で有効、`--no-usage-guard` で無効): Cloudflare の Workers リクエスト・D1 行数を込みの枠(アカウント全体の合計［Workers と Pages Functions］。mise は内数の表示だけ)と比べ、50%/80%・月末予測・急増を guards に載せる(読むだけ。トークンが無い・API が失敗しても警告のみで続行し、前の段が失敗した夜も動く。手順は [usage-guard.md](usage-guard.md))
 15 progress   `--apply-prod` のとき、発見・取得・判定・公開・画像処理の区切りで D1 `url_progress` へ URL の状態を同期（差分だけ更新）。申請 URL も同じ表へ入る。失敗しても収集・公開を止めず guards に記録
 ```
@@ -198,6 +198,6 @@ prod 段は次の順に動く。どれかが失敗した時点で止まる。
 
 - **Issue #124 の段 6（ローカル D1 で検証してから本番）は未対応**。現状の gate 段は生成 SQL を**空 DB（マイグレーションのみ）**に流す整合チェックで、本番の既存データでの検証ではない。`--current-db`（本番再現の sqlite）を渡せば、その上で SQL を流して判定する。cron の既定では未使用。
 - 葉（カテゴリ）の目標未達を優先した選抜（各葉 100 件の最低ライン）。今は key 順。
-- 既存全サイトの一括画像取得は未対応。新規掲載分は [media 段](#新規掲載の画像取得)で取得できる。
+- 既存全サイトの一括画像取得は未対応。新規掲載分は media 段で取得できる（現行の画像キューの手順は [画像キュー（D1/R2）](#画像キューd1r2)）。
 - 再巡回（[recrawl](../collection/recrawl.md)）の夜間組み込み。
 - 構想の全体は [ideas/llm-judging.md](../ideas/llm-judging.md) と Issue #124。

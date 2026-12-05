@@ -31,7 +31,7 @@ Issue 本文は旧 nightly 前提の表現で書かれている。現行方式�
 |---|---|---|---|
 | 1 | `status` 状態を見る | 本番 D1/R2 の読み取りと公開 `/api/progress` だけ | なし（SELECT のみ） |
 | 2 | `review` 保留の確認 | pending / 会議中のサンプルを観点表で目視 | なし |
-| 3 | `decide` 承認 / 却下 | 人が決める行の状態遷移（`url_candidates` + `url_progress` を同時に） | あり（件数ガード必須） |
+| 3 | `decide` 承認 / 却下 | 人が決める行の状態遷移（`url_candidates` + `url_progress` を同時に） | あり（bookmark・件数ガード必須） |
 | 4 | `tune` 基準の調整 | 閾値・目標数の定義箇所（コード）を確認し、変更は PR で | コード変更のみ。D1 を直接書き換えて基準を変えない |
 | 5 | `apply` 本番投入の前後確認 | dry-run → bookmark → `--apply` → 読み戻し・整合チェック | あり（件数ガード必須） |
 | 6 | `rollback` ロールバック | bookmark への restore | あり（件数ガード・明示合意必須） |
@@ -54,7 +54,7 @@ Issue 本文は旧 nightly 前提の表現で書かれている。現行方式�
 ```sql
 -- (1) 進み具合: state 別件数と最終更新
 SELECT state, COUNT(*) AS n, MAX(updated_at) AS last_updated FROM url_progress GROUP BY state ORDER BY state;
--- (2) 却下理由別（直近の却下の内訳）
+-- (2) 却下理由別（全期間の累計。他のクエリと同じく期間で絞らない）
 SELECT review_reason, COUNT(*) AS n FROM url_candidates WHERE review_state='rejected' GROUP BY review_reason ORDER BY n DESC;
 -- (3) 保留の件数（入口 review の母数）
 SELECT review_reason, COUNT(*) AS n FROM url_candidates WHERE review_state='pending' GROUP BY review_reason ORDER BY n DESC;
@@ -74,8 +74,23 @@ SELECT COUNT(*) AS stale_deliberations FROM deliberations WHERE status='running'
 続けて:
 
 8. 公開 `/api/progress` で最新行を確認する（D1 の数字と画面の数字が食い違えば異常として扱う）。
-9. 葉の充足: 不足の大きい葉は `scripts/enrich/priority.py` の `leaf_deficits`（不足 = 100 − 掲載数 − 処理中）が正本の定義。件数の出所は本番の `/api/categories`（葉ごとの `site_count`）と (1) の処理中件数で、目安として不足上位の葉を出す。
+9. 葉の充足: `scripts/enrich/priority.py` の `leaf_deficits`（不足 = max(0, `FLOOR` 100 − 掲載数 − 処理中)）が正本の定義で、次の 3 クエリがその実装そのまま（`/api/categories` の `site_count` と (1) の全件集計からは葉別の不足は出ないので使わない）:
+
+```sql
+-- (9a) 葉の一覧（子を持たないカテゴリ）
+SELECT id FROM categories WHERE id NOT IN (SELECT parent_id FROM categories WHERE parent_id IS NOT NULL) ORDER BY id;
+-- (9b) 葉ごとの掲載数
+SELECT category_id, COUNT(*) AS n FROM site_categories GROUP BY category_id;
+-- (9c) 葉ごとの処理中件数（LEAF_EXPR と INFLIGHT_STATES は priority.py の定義どおり）
+SELECT COALESCE(CASE WHEN json_valid(c.categories) AND json_type(c.categories)='array' THEN json_extract(c.categories,'$[0]') END, c.hint_leaf) AS leaf, COUNT(*) AS n
+ FROM url_progress p JOIN url_candidates c ON c.identity_key=p.identity_key
+ WHERE p.state IN ('fetched','reviewing','approved','queued') GROUP BY leaf;
+```
+
+(9a) から、`data/categories.csv` で `assign='rule'` の葉（`priority.rule_leaf_ids`。国の機関・都道府県・市・町・村など規則で埋める葉。D1 の `categories` には assign 列が無いので SQL だけでは除けない）を除く。各葉について 不足 = max(0, 100 − (9b) − (9c)) を計算し、不足の大きい順（同数は葉 id 順）に上位を出す（`leaf_deficits` の返し方・ `Selector.report` の並びと一致）。
 10. **整合チェック（既定の手順。省略しない）**: `uv run python3 scripts/check-data-integrity.py --remote`。終了コード 0 が正。error があれば、その内容を status の結論に含める（次の apply はしない）。
+
+**正味の新規の「前回値」の出所（Q1 への明記）**: 前回値は D1 からは引けない。status / apply の報告で出した `sites` 件数を、下の「記録」のとおり**該当 Issue（#39 / #237 / #235）への運用コメントに毎回記録し、次回はその最新コメントの `sites` 件数から引く**。記録が無い回は「基準なし・今回が基準」とし、今回の件数を記録して次回の基準にする。
 
 ### 初回分岐（実行履歴が無いとき）
 
@@ -142,10 +157,12 @@ SELECT d.identity_key, d.shiro_vote, d.shiro_reason, d.kuro_vote, d.kuro_reason,
 
 人が保留を決める入口。自動の審査（`scripts/llm/approve_policy.py` の決定論ポリシーと合議）は [enrich.md](enrich.md) が正本で、ここは**人が決める行だけ**を扱う。旧ローカル台帳の `scripts/llm/review_state.py`（frontier SQLite 用）は現行の本番 D1 には使わない。
 
-手順:
+手順（件数ガード (a)〜(d) を行う）:
 
-1. 対象の確定: review のサンプルではなく、決める行のキーを列挙し、件数ガード（共通の約束）の (a) を行う。承認と却下は分けて数える。
-2. 遷移（承認の例。却下は `approved`→`rejected`、`human:approve`→`human:reject`）: **2 文を必ず同時に**動かし、現在の状態を条件に含める。合議の会議中の行は [enrich.md の「会議中の行を人が決める」](enrich.md#会議中の行を人が決める) の SQL が正本で、形は同じ:
+1. 対象の確定 (a): review のサンプルではなく、決める行のキーを列挙して件数を数え、キー一覧と一緒に kako-jun へ見せて合意を得る。承認と却下は分けて数える。
+2. **bookmark を控える**: (a) の合意後・遷移の実行前に `npx wrangler d1 time-travel info mise` で bookmark を控える（SKILL.md の絶対ルール「本番 D1 への書き込みは前に bookmark」と同じ。**取れなければ実行しない**）。
+3. 実行直前の再確認 (b): 遷移の直前に (a) と同じクエリを再実行し、件数が合意時と 1 件でも違えば止まって再提示する。
+4. 遷移 (c)（承認の例。却下は `approved`→`rejected`、`human:approve`→`human:reject`）: **2 文を必ず同時に**動かし、対象キーと現在の状態を条件に含める。合議の会議中の行は [enrich.md の「会議中の行を人が決める」](enrich.md#会議中の行を人が決める) の SQL が正本で、形は同じ:
 
 ```sql
 UPDATE url_candidates SET review_state='approved', reviewed_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'), review_reason='human:approve'
@@ -154,10 +171,18 @@ UPDATE url_progress SET state='approved', updated_at=datetime('now')
  WHERE identity_key='<key>' AND state='candidate';
 ```
 
-3. 読み戻し: 2 表とも遷移していることをキーごとに確認する。片方だけ動いた行があれば追加の書き込みを止め、状態を報告する（承認した行は次の publish 段が拾う。decide 自体は掲載しない）。
-4. 申請（推薦・取り下げ・訂正）への承認 / 却下はこの入口ではなく [requests.md](requests.md) の手順が正本。
+5. 読み戻し (d): 2 表とも遷移していることをキーごとに確認し、**遷移した件数が (a) の件数と一致すること**を確認する。片方だけ動いた行があれば追加の書き込みを止め、状態を報告する（承認した行は次の publish 段が拾う。decide 自体は掲載しない）。
+6. 申請（推薦・取り下げ・訂正）への承認 / 却下はこの入口ではなく [requests.md](requests.md) の手順が正本。
 
-出力形式: `承認 N 件 / 却下 M 件（合意時の件数と一致するか）`、キー一覧、読み戻しの結果、次に publish が拾う件数。
+出力形式:
+
+```
+bookmark: <控えた bookmark>（取れなければ未実行とその理由）
+承認 N 件 / 却下 M 件（(a) 合意時の件数と一致するか）
+キー一覧:
+読み戻し: (d) の結果（遷移件数と (a) の一致）
+次に publish が拾う件数:
+```
 
 ## 4. tune（基準の調整）
 
@@ -214,7 +239,18 @@ UPDATE url_progress SET state='approved', updated_at=datetime('now')
 ## 6. rollback（ロールバック）
 
 1. 戻す理由と対象の bookmark を特定する（apply の前に控えたもの。控えが無ければ Time Travel で戻せる範囲を `npx wrangler d1 time-travel info mise` で確認し、戻せない場合はその旨を報告して止まる）。
-2. **影響範囲を数えて提示する（件数ガード）**: bookmark 以後に変わったものの件数 — `sites` の現在件数と bookmark 時点以降に `published` へ進んだ件数、受付した申請（`requests` の bookmark 以後の行数）など。restore は**その時点以降の全書き込み（申請の受付を含む）を巻き戻す**。この影響を kako-jun へ伝え、明示合意を取ってからでなければ実行しない。
+2. **影響範囲を数えて提示する（件数ガード）**: bookmark に対応する時刻（`time-travel info` が返すその bookmark の時刻。以下 `<bookmark時刻>`）を基準に、次で数える:
+
+```sql
+-- bookmark 以後に状態が動いた URL（state 別。これが巻き戻しの主な内訳）
+SELECT state, COUNT(*) AS n FROM url_progress WHERE updated_at >= '<bookmark時刻>' GROUP BY state ORDER BY state;
+-- bookmark 以後に published へ進んだ件数（消える掲載の目安）
+SELECT COUNT(*) AS published_after FROM url_progress WHERE updated_at >= '<bookmark時刻>' AND state='published';
+-- bookmark 以後に受付した申請（消える申請）
+SELECT COUNT(*) AS requests_after FROM requests WHERE created_at >= '<bookmark時刻>';
+```
+
+注意: **bookmark 時点の `sites` 件数は、現在の D1 からは直接数えられない**（`sites` に履歴が無い）。戻した後に `sites` が何件になるかの見込みは、apply の記録（手順5の出力形式の「事前: sites 件数」。記録の節のとおり該当 Issue の運用コメントに残る）から引く。記録が無い bookmark へは、戻し後の件数が見積もれないものとしてその旨を提示する。restore は**その時点以降の全書き込み（申請の受付を含む）を巻き戻す**。この影響を kako-jun へ伝え、明示合意を取ってからでなければ実行しない。
 3. 実行: `npx wrangler d1 time-travel restore mise --bookmark=<値>`。
 4. 後確認: status の全クエリと整合チェックを回し、`sites` 件数・state 別件数が想定どおりかを確認する。巻き戻しで消えた申請・掲載は、消えた件数を記録に残す（黙って再投入しない。再投入するかどうかは改めて apply の手順で合意を取る）。
 5. 部分的な戻しで足りる場合（特定の投入分だけを消す等）は、D1 全体の restore より [deploy.md](deploy.md) の個別の戻し方（例: 官公庁名簿の投入分の削除）を優先する。
@@ -223,4 +259,4 @@ UPDATE url_progress SET state='approved', updated_at=datetime('now')
 
 ## 記録
 
-各回の運用（入口・所要・件数・詰まった点）は mise の該当 Issue（収集の集約は #39、収集機の移行は #237、公式ディレクトリからの収集は #235）にコメントする。私的な情報（パス・機器の詳細・件数の棚卸し）は freeza の `docs/operations/notes/` に置く（スキル側の約束）。
+各回の運用（入口・所要・件数・詰まった点）は mise の該当 Issue（収集の集約は #39、収集機の移行は #237、公式ディレクトリからの収集は #235）にコメントする。**status / apply の記録にはその回の `sites` 件数を必ず含める**（次回 status の「正味の新規」の前回値と、rollback 時の戻し後件数の見込みは、この記録から引く）。私的な情報（パス・機器の詳細・件数の棚卸し）は freeza の `docs/operations/notes/` に置く（スキル側の約束）。
