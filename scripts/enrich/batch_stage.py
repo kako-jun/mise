@@ -56,7 +56,20 @@ D1_NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 
 
 class BatchRefused(Exception):
-    """The API answered the submit with an error: nothing was queued or billed; the reservation has been released."""
+    """The submit was not queued: nothing was billed and the reservation has been released.
+    local=True marks a LOCAL configuration error (e.g. ANTHROPIC_API_KEY not set): the API was never called,
+    so callers must not report it as an API refusal (#284 review S6 / round 2, N2)."""
+
+    def __init__(self, message, local=False):
+        super().__init__(message)
+        self.local = local
+
+
+def stop_reason_for_refusal(e):
+    """The stage stop reason for a BatchRefused: an API refusal keeps the 'API refused the request:' prefix
+    (judge_stage.llm_unavailable matches on it, #308); a local configuration error is reported as itself,
+    never under that prefix -- 'API refused: not an API refusal' would contradict itself."""
+    return str(e)[:300] if getattr(e, "local", False) else f"API refused the request: {e}"
 
 
 class BatchLimit(Exception):
@@ -263,7 +276,7 @@ class BatchSession:
                 # "API refused". The original message is kept on the row and in the exception.
                 self.ledger.release(rid, f"batch not sent (local configuration): {e}"[:200])
                 self._mark(row, "failed", f"not sent (local configuration): {e}")
-                raise BatchRefused(f"not an API refusal (local configuration error; the API was never called): {e}"[:300]) from None
+                raise BatchRefused(f"not an API refusal (local configuration error; the API was never called): {e}"[:300], local=True) from None
             if judge.answered_with_error(e):               # the API itself refused: nothing queued, nothing billed
                 self.ledger.release(rid, f"batch refused: {e}"[:200])
                 self._mark(row, "failed", f"refused: {e}")

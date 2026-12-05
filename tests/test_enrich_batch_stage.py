@@ -476,6 +476,8 @@ class SubmitUnknownAndRefusedTests(Base):
         self.api.submit_errors = [SystemExit('API error 401 on batches: invalid x-api-key')]
         with self.assertRaises(bs.BatchRefused) as cm:
             self.call()
+        self.assertFalse(cm.exception.local)                               # a real API answer: not a local error (N2)
+        self.assertTrue(bs.stop_reason_for_refusal(cm.exception).startswith('API refused the request:'))
         self.assertIn('invalid x-api-key', str(cm.exception))              # the refusal carries its cause (S6)
         row = self.row('failed')
         self.assertIn('refused', row['error'])
@@ -490,6 +492,8 @@ class SubmitUnknownAndRefusedTests(Base):
         self.api.submit_errors = [SystemExit('ANTHROPIC_API_KEY is not set (load it from the env file; see docs)')]
         with self.assertRaises(bs.BatchRefused) as cm:
             self.call()
+        self.assertTrue(cm.exception.local)                                # marked as a local error (N2)...
+        self.assertFalse(bs.stop_reason_for_refusal(cm.exception).startswith('API refused'))   # ...so no stage may prefix it so
         self.assertIn('not an API refusal', str(cm.exception))
         self.assertIn('ANTHROPIC_API_KEY is not set', str(cm.exception))
         row = self.row('failed')
@@ -989,6 +993,32 @@ class JudgeStageWiringTests(Base):
         self.assertGreater(led[0]['cost_usd'], 0)
         row = self.row('submitted')
         self.assertEqual(json.loads(row['identity_keys']), ['a.example/'])
+
+    def test_judge_stage_stop_reason_for_a_missing_key_is_not_api_refused(self):
+        """#284 review round 2 (N2): judge_stage wrapped every BatchRefused as 'API refused the request: ...',
+        so a missing API key stopped the run with the self-contradictory 'API refused: not an API refusal'."""
+        def sync_llm(params):
+            raise AssertionError('the synchronous LLM must not be called on the batch path')
+        self.api.submit_errors = [SystemExit('ANTHROPIC_API_KEY is not set (load it from the env file; see docs)')]
+        ctx = js.Ctx(sync_llm, self.ledger, self.logs.append, judge.load_categories(), batch_api=self.api)
+        cand = {'id': 'a.example/', 'url': 'https://a.example/', 'title': 't', 'meta_description': 'm',
+                'lang': 'ja', 'body_excerpt': '小さな工房の紹介ページです。作品を公開しています。', 'features': {}}
+        with self.assertRaises(js.BudgetExceeded):
+            js.call(ctx, 'triage', js.TRIAGE_MODEL, [(cand, None)])
+        self.assertFalse(ctx.stop.startswith('API refused'), ctx.stop)
+        self.assertIn('local configuration error', ctx.stop)
+        self.assertFalse(js.llm_unavailable(ctx.stop))                     # not an API-side unavailability either (#308)
+
+    def test_deliberate_stage_stop_reason_for_a_missing_key_is_not_api_refused(self):
+        """#284 review round 2 (N2): deliberate_stage.one_call had the same uniform 'API refused' wrapping."""
+        def sync_llm(params):
+            raise AssertionError('the synchronous LLM must not be called on the batch path')
+        self.api.submit_errors = [SystemExit('ANTHROPIC_API_KEY is not set (load it from the env file; see docs)')]
+        ctx = ds.Ctx(sync_llm, self.ledger, self.logs.append, batch_api=self.api)
+        with self.assertRaises(js.BudgetExceeded):
+            ds.one_call(ctx, 'shiro', '候補の本文です。', 'deliberate:shiro')
+        self.assertFalse(ctx.stop.startswith('API refused'), ctx.stop)
+        self.assertIn('local configuration error', ctx.stop)
 
 
 class StageAPI:

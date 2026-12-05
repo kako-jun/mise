@@ -280,7 +280,7 @@ def batch_call(ctx, stage, model, chunk, max_tokens=None, note=None, fresh=False
         msg, problem = ctx.batch_session.call(stage=stage, identity_keys=[c["id"] for c, _ in chunk], params=params, model=model,
                                               worst_usd=wc, note=f"{stage}x{len(chunk)}", fresh=fresh)
     except batch_stage.BatchRefused as e:
-        ctx.stop = f"API refused the request: {e}"[:200]
+        ctx.stop = batch_stage.stop_reason_for_refusal(e)[:200]   # a local config error is not an 'API refused' (#284 review N2)
         raise BudgetExceeded(ctx.stop) from None
     except LedgerSettleError:
         ctx.stop = "ledger error"

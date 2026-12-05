@@ -205,7 +205,7 @@ def one_call(ctx, cat, user_text, note, max_tokens=MAX_TOKENS, identity_keys=(),
             return ctx.batch_session.call(stage=f"deliberate:{cat}", identity_keys=list(identity_keys), params=params,
                                           model=model, worst_usd=wc, note=note, fresh=fresh)
         except bs.BatchRefused as e:
-            ctx.stop = f"API refused the request: {e}"[:200]
+            ctx.stop = bs.stop_reason_for_refusal(e)[:200]   # a local config error is not an 'API refused' (#284 review N2)
             raise js.BudgetExceeded(ctx.stop) from None
         except js.LedgerSettleError:
             ctx.stop = "ledger error"
