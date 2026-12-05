@@ -211,24 +211,24 @@ def build_report(data, p, now, db_label, sample=20):
              "| frontier.state | 件数 |",
              "|---|---:|"]
     for state, n in data["states"]:
-        lines.append(f"| {state} | {n} |")
+        lines.append(f"| {_cell(state)} | {n} |")
     lines += ["",
               f"## pending（review_state='pending'）: {len(pending)} 件",
               "",
               "| verdict | confidence | 件数 |",
               "|---|---|---:|"]
     for (v, c), n in sorted(p["by_verdict_conf"].items(), key=lambda kv: (kv[0][0], kv[0][1])):
-        lines.append(f"| {v} | {c} | {n} |")
+        lines.append(f"| {_cell(v)} | {_cell(c)} | {n} |")
     lines += ["", "### suspect の種別（spam_kind）", "", "| spam_kind | 件数 |", "|---|---:|"]
     for kind, n in p["suspect_kinds"].most_common():
-        lines.append(f"| {kind} | {n} |")
+        lines.append(f"| {_cell(kind)} | {n} |")
     if not p["suspect_kinds"]:
         lines.append("| （suspect は無い） | 0 |")
     lines += ["", "### 現在の承認ポリシー（approve_policy.py）での内訳", "",
               "基準そのものは変えていない。サンプル確認の結果を受けて基準を調整するかどうかは、この表を見て人が決める。",
               "", "| decision | reason | 件数 |", "|---|---|---:|"]
     for (d, why), n in sorted(p["policy"].items(), key=lambda kv: (kv[0][0], -kv[1])):
-        lines.append(f"| {d} | {why} | {n} |")
+        lines.append(f"| {_cell(d)} | {_cell(why)} | {n} |")
     lines += ["",
               f"## 公的機関らしい pending: {len(p['public_rows'])} 件（裏取り経路への振り分け）",
               "",
@@ -244,7 +244,7 @@ def build_report(data, p, now, db_label, sample=20):
                   "|---|---|---|---|---|---|---|---|---|"]
         for r in p["public_rows"]:
             url = r.get("url") or ""
-            lines.append(f"| {_cell(r['key'])} | {_cell(url)} | {_cell(r.get('title'))} | {r['spam_verdict']} / {r['confidence']} | "
+            lines.append(f"| {_cell(r['key'])} | {_cell(url)} | {_cell(r.get('title'))} | {_cell(r['spam_verdict'])} / {_cell(r['confidence'])} | "
                          f"{_cell(r['public_reason'])} |  |  |  |  |")
     lines += ["",
               f"## failed（frontier.state='failed'）: {len(failed)} 件",
@@ -254,7 +254,7 @@ def build_report(data, p, now, db_label, sample=20):
     label = dict(CAUSES)
     for cause, _ in CAUSES:
         if p["causes"].get(cause):
-            lines.append(f"| {label[cause]}（{cause}） | {p['causes'][cause]} |")
+            lines.append(f"| {_cell(label[cause])}（{_cell(cause)}） | {p['causes'][cause]} |")
     lines += ["",
               f"- 再取得可能（試行 {RETRY_MAX_ATTEMPTS} 回未満でバックオフ明け）: {len(p['retryable'])} 件（下の一覧）",
               f"- バックオフ中（next_fetch_at が未来）: {p['backing_off']} 件",
@@ -266,7 +266,7 @@ def build_report(data, p, now, db_label, sample=20):
         lines += ["| key | URL | 原因 | 試行 | next_fetch_at | 最終取得 |",
                   "|---|---|---|---:|---|---|"]
         for r in p["retryable"]:
-            lines.append(f"| {_cell(r['key'])} | {_cell(r.get('url'))} | {r['cause']} | {int(r['fetch_attempts'] or 0)} | "
+            lines.append(f"| {_cell(r['key'])} | {_cell(r.get('url'))} | {_cell(r['cause'])} | {int(r['fetch_attempts'] or 0)} | "
                          f"{_cell(r.get('next_fetch_at'))} | {_cell(r.get('last_fetched_at'))} |")
     lines += ["",
               f"## deferred（frontier.state='deferred'）: {sum(n for _, n in data['deferred'])} 件",
@@ -274,7 +274,7 @@ def build_report(data, p, now, db_label, sample=20):
               "#50 の方針（共有サービス配下は当面載せない）に従い再判定しない。件数の確認だけを行う。",
               "", "| reject_reason | 件数 |", "|---|---:|"]
     for reason, n in data["deferred"]:
-        lines.append(f"| {reason} | {n} |")
+        lines.append(f"| {_cell(reason)} | {n} |")
     if not data["deferred"]:
         lines.append("| （deferred は無い） | 0 |")
     lines += ["",
@@ -291,8 +291,8 @@ def build_report(data, p, now, db_label, sample=20):
         for r in p["sample_rows"]:
             d, why = _policy(r)
             pub = public_reason(r) if approve_policy.public_looking(r) else ""
-            lines.append(f"| {_cell(r['key'])} | {_cell(r.get('title'))} | {r['spam_verdict']} | {r['spam_kind']} | {r['confidence']} | "
-                         f"{d} / {why} | {_cell(pub)} |  |  |")
+            lines.append(f"| {_cell(r['key'])} | {_cell(r.get('title'))} | {_cell(r['spam_verdict'])} | {_cell(r['spam_kind'])} | {_cell(r['confidence'])} | "
+                         f"{_cell(d)} / {_cell(why)} | {_cell(pub)} |  |  |")
     lines.append("")
     return "\n".join(lines)
 

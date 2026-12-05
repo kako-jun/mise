@@ -21,6 +21,7 @@
   → Sampling.test_evenly_spaced / test_sample_larger_than_population / test_remainder_population_spans_whole_population / test_deterministic_and_sample_one
 - --now の検証と正規化（日付だけ・オフセット形は UTC 秒精度の正規形に直し、不正値は終了コード1）
   → NowParsing.test_bare_date_is_normalized_and_matches_run_py / test_offset_form_is_converted_to_utc / test_invalid_now_is_an_error
+- 自由文字列セルのエスケープ（'|'・改行を含む spam_kind / reject_reason 等でも表が崩れない） → CellEscaping.test_free_text_cells_are_escaped_everywhere
 - 台帳なし（終了コード1）・空台帳・必須テーブル/列が欠けた台帳 → LedgerErrors.test_missing_ledger / test_empty_ledger / test_missing_table / test_missing_column
 - レポート出力先への書き込み（--report）と標準出力の関係（標準出力は要約のみ、本文はファイル）
   → ReportOutput.test_report_written_to_given_path_and_stdout_is_summary_only / test_report_parent_dir_is_created
@@ -444,6 +445,25 @@ class NowParsing(unittest.TestCase):
                 self.assertEqual(rc, 1, bad)
                 self.assertIn('invalid --now', err)
                 self.assertFalse((td / 'r.md').exists())
+
+
+class CellEscaping(unittest.TestCase):
+    """自由文字列のセルは全て _cell() を通す: '|' や改行を含む値でも表が崩れない。"""
+
+    def test_free_text_cells_are_escaped_everywhere(self):
+        rows = [prow(key='a.jp', spam_verdict='suspect', spam_kind='sp|am\nkind', confidence='hi|gh')]
+        d = data(pending=rows, deferred=[('bad|reason\nx', 3)])
+        report = lr.build_report(d, lr.plan(d, NOW), NOW, 'ledger.sqlite')
+        self.assertIn('| sp\\|am kind | 1 |', report)          # suspect 種別表
+        p2 = lr.plan(d, NOW)
+        p2['policy'] = collections.Counter({('hold', 'bad|why\nx'): 1})
+        self.assertIn('| hold | bad\\|why x | 1 |', lr.build_report(d, p2, NOW, 'ledger.sqlite'))   # ポリシー内訳の reason
+        self.assertIn('| bad\\|reason x | 3 |', report)        # deferred の reject_reason
+        sample_line = [ln for ln in report.splitlines() if ln.startswith('| a.jp |')][0]
+        self.assertIn('| suspect | sp\\|am kind | hi\\|gh |', sample_line)   # サンプル表の verdict 以外の自由文字列
+        for ln in report.splitlines():
+            if ln.startswith('|'):
+                self.assertNotIn('sp|am', ln.replace('\\|', ''), ln)   # エスケープされていない '|' が残らない
 
 
 class LedgerErrors(unittest.TestCase):
