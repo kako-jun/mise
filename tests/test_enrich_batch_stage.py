@@ -914,6 +914,65 @@ class FreshRetryTests(Base):
         self.assertEqual([r['stage'] for r in self.d1.batch_rows()], ['deliberate:shiro'] * 2)
 
 
+TRIAGE_OK = json.dumps({'r': [{'i': 1, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 's',
+                                'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': ['libraries'], 'r': ''}]})
+DESCRIBE_OK = json.dumps({'r': [{'i': 1, 'dj': '小さな工房のサイト。', 'de': 'A small workshop site.', 'lj': None,
+                                 'le': None, 'ev': [], 'tg': ['工芸|craft'], 'cc': None, 'rc': None, 'q': None}]},
+                         ensure_ascii=False)
+MISSING = json.dumps({'r': []})          # a well-formed answer with NO item for the candidate: 'missing from response'
+
+
+class JudgeFreshRetryTests(Base):
+    """#284 review round 2 (S1): judge_stage.run_stage's retry had no fresh concept, so for a 1-item chunk whose
+    retry params are unchanged (not truncated, not quality -- e.g. a missing / invalid item) the batch path handed
+    the SAME collected answer back and the retry was a no-op. describe_row is always 1 item, so every describe /
+    describe-after-approve / requalify retry hit this. The retry now submits fresh, like deliberate_stage.ask,
+    and stays exactly one retry per item."""
+
+    def _ctx(self, api):
+        def sync_llm(params):
+            raise AssertionError('the synchronous LLM must not be called on the batch path')
+        return js.Ctx(sync_llm, self.ledger, self.logs.append, judge.load_categories(), batch_api=api)
+
+    def _cand(self, key='a.example/'):
+        return {'id': key, 'url': 'https://' + key, 'title': 't', 'meta_description': 'm', 'lang': 'ja',
+                'body_excerpt': '小さな工房の紹介ページです。作品を公開しています。', 'features': {}}
+
+    def test_run_stage_retry_with_unchanged_params_gets_a_new_answer(self):
+        api = ScriptedBatchAPI([MISSING, TRIAGE_OK])
+        ctx = self._ctx(api)
+        out = js.run_stage(ctx, 'triage', js.TRIAGE_MODEL, [(self._cand(), None, None)])
+        self.assertIsNone(out[0][1])
+        self.assertEqual(out[0][0]['spam']['verdict'], 'pass')             # the SECOND (new) answer was used
+        self.assertEqual(len(api.submits), 2)
+        self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['superseded', 'collected'])
+
+    def test_run_stage_retry_is_bounded_to_one_fresh_retry(self):
+        api = ScriptedBatchAPI([MISSING, MISSING, MISSING])
+        ctx = self._ctx(api)
+        out = js.run_stage(ctx, 'triage', js.TRIAGE_MODEL, [(self._cand(), None, None)])
+        self.assertEqual(out[0], (None, 'missing from response'))          # the retry's failure is the result...
+        self.assertEqual(len(api.submits), 2)                              # ...and there is no third submit (no loop)
+        self.assertEqual(len(api.texts), 1)                                # the third scripted answer was never fetched
+
+    def test_describe_row_retry_gets_a_new_answer(self):
+        api = ScriptedBatchAPI([MISSING, DESCRIBE_OK])
+        ctx = self._ctx(api)
+        row = {'identity_key': 'a.example/', 'url': 'https://a.example/', 'final_url': None, 'title': '工房',
+               'description': 'about', 'lang': 'ja', 'text_head': '小さな工房の紹介ページです。作品を公開しています。',
+               'flags': '{}', 'spam_verdict': 'pass', 'spam_kind': 'none', 'spam_reason': 'ok',
+               'categories': json.dumps(['libraries']), 'adult': 'no', 'site_scope': 'standalone',
+               'site_kind': 'business', 'site_kind_reason': 'stored', 'freshness': 'active', 'exempt': 'none',
+               'confidence': 'high'}
+        out, problem = js.describe_row(ctx, row)
+        self.assertIsNone(problem)
+        self.assertIsNotNone(out)
+        self.assertEqual(out['description_ja'], '小さな工房のサイト。')    # the fresh second answer, not the missing first
+        self.assertEqual(len(api.submits), 2)
+        self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['superseded', 'collected'])
+        self.assertTrue(all(r['stage'] == 'describe' for r in self.d1.batch_rows()))
+
+
 class JudgeStageWiringTests(Base):
     def test_judge_stage_call_uses_the_batch_path_when_batch_api_is_set(self):
         def sync_llm(params):

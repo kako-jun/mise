@@ -256,13 +256,15 @@ def build_request(ctx, stage, model, chunk, max_tokens, note=None, cache_ttl=Non
             "messages": [{"role": "user", "content": ((note + "\n\n") if note else "") + group_text(chunk)}], "output_config": out}
 
 
-def batch_call(ctx, stage, model, chunk, max_tokens=None, note=None):
+def batch_call(ctx, stage, model, chunk, max_tokens=None, note=None, fresh=False):
     """Message Batches version of call() (#284): reserve (half price) -> submit -> collect, via batch_stage.
     The system prompt carries a 1h prompt cache: a batch may run for up to an hour, so the 5m cache would mostly be
     cold by the time later requests of the same batch execute, while the same system text is shared by every request.
     Returns (msg|None, problem|None); problem == BATCH_PENDING when the batch has not ended (the caller leaves the
     rows claimed and moves on; a later run collects the same llm_batches row instead of submitting again).
-    Raises BudgetExceeded / LedgerSettleError (same contract as call())."""
+    Raises BudgetExceeded / LedgerSettleError (same contract as call()).
+    fresh=True is forwarded to batch_stage (a validation retry whose params are unchanged: the collected answer it
+    rejected is superseded and a new request submitted, as in deliberate_stage.ask; see run_stage)."""
     mt = max_tokens or min(16000, llm_pipeline.PER_ITEM_TOKENS[stage] * len(chunk) + llm_pipeline.THINKING_BUFFER[stage])
     params = build_request(ctx, stage, model, chunk, mt, note, cache_ttl="1h")
     try:
@@ -276,7 +278,7 @@ def batch_call(ctx, stage, model, chunk, max_tokens=None, note=None):
         ctx.batch_session = batch_stage.BatchSession(ctx.ledger.client, ctx.ledger, ctx.batch_api, ctx.log)
     try:
         msg, problem = ctx.batch_session.call(stage=stage, identity_keys=[c["id"] for c, _ in chunk], params=params, model=model,
-                                              worst_usd=wc, note=f"{stage}x{len(chunk)}")
+                                              worst_usd=wc, note=f"{stage}x{len(chunk)}", fresh=fresh)
     except batch_stage.BatchRefused as e:
         ctx.stop = f"API refused the request: {e}"[:200]
         raise BudgetExceeded(ctx.stop) from None
@@ -286,11 +288,12 @@ def batch_call(ctx, stage, model, chunk, max_tokens=None, note=None):
     return msg, problem
 
 
-def call(ctx, stage, model, chunk, max_tokens=None, note=None):
+def call(ctx, stage, model, chunk, max_tokens=None, note=None, fresh=False):
     """reserve -> call -> settle. Returns (msg|None, problem|None). Raises BudgetExceeded / LedgerSettleError.
-    With ctx.batch_api set, the Message Batches path (batch_call) is used instead of the synchronous call."""
+    With ctx.batch_api set, the Message Batches path (batch_call) is used instead of the synchronous call.
+    fresh only matters on the batch path (the synchronous path's every call is already a new request)."""
     if ctx.batch_api is not None:
-        return batch_call(ctx, stage, model, chunk, max_tokens, note)
+        return batch_call(ctx, stage, model, chunk, max_tokens, note, fresh=fresh)
     mt = max_tokens or min(16000, llm_pipeline.PER_ITEM_TOKENS[stage] * len(chunk) + llm_pipeline.THINKING_BUFFER[stage])
     params = build_request(ctx, stage, model, chunk, mt, note)
     try:
@@ -376,8 +379,15 @@ def run_stage(ctx, stage, model, work, note=None):
                     ctx.quality_retries += 1
                 note2 = (((note + "\n") if note else "") + "YOUR PREVIOUS ANSWER WAS REJECTED (" + p + "). Answer again and fix exactly this; "
                          "change nothing else.")
+            # A retry whose params are UNCHANGED (not truncated: max_tokens differs; not quality: the note differs)
+            # must be a fresh submit on the batch path (#284 review round 2, S1): for a 1-item chunk (every
+            # describe_row call) the params hash is identical, so the collected answer the caller just rejected
+            # would be handed straight back and the retry would be a no-op -- the synchronous path always made a
+            # new call here. Changed params need no fresh flag: their hash differs and nothing is reused anyway.
+            # The retry itself stays exactly one per item (this loop), so the attempt bound is unchanged.
+            fresh = not (p and (p.startswith("quality:") or "truncated" in p))
             try:
-                m2, p2 = call(ctx, stage, model, [pair], mt, note2)
+                m2, p2 = call(ctx, stage, model, [pair], mt, note2, fresh=fresh)
             except BudgetExceeded as e:
                 ctx.stop = ctx.stop or str(e)
                 out[n] = (None, STOP)
