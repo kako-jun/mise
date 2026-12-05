@@ -130,6 +130,7 @@ class Sql(unittest.TestCase):
         # 種別だけの変更(町->市。名称・URL は同じ)でも検出し、旧葉・旧タグを消して新葉・新タグを付ける(#121)
         sql = psql.generate([PREF, lrow(type='市')], [PREF, lrow(type='町')])
         self.assertIn('種別変更 1 件', sql)
+        self.assertIn('名称・URL変更 0 件', sql)  # 種別のみの変更は「名称・URL変更」に数えない(種別変更と二重計上にしない。#121)
         self.assertIn("UPDATE sites SET url='https://www.city.sapporo.jp/',name='札幌市'", sql)  # 紹介文の追従も含め UPDATE は1回だけ
         self.assertEqual(sql.count('UPDATE sites SET'), 1)
         # 葉の DELETE は付けるときと同じ URL 正規化キーで対象サイトを引く(重複掲載で別 id の既存サイトにも届かせるため。#121)

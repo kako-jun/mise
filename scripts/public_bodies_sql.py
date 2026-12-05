@@ -110,10 +110,13 @@ def generate(rows, old_rows=None, include_wards=False):
     # UPDATE が要り、名称・URL変更と同時に起きても UPDATE が二重に出ないようにする。葉とタグの付け替えは下の type_changed で別に出す
     changed = [new[c] for c in sorted(new) if c in old and (new[c]['name_ja'], new[c]['url'], new[c]['type']) != (old[c]['name_ja'], old[c]['url'], old[c]['type'])]
     type_changed = [(old[c], new[c]) for c in sorted(new) if c in old and new[c]['type'] != old[c]['type']]
+    # ヘッダの「名称・URL変更」の件数は type を除いた従来の条件で数え直す: changed は UPDATE の要否用に
+    # 種別のみの変更も含むので、そのまま数えると種別変更と二重計上になる(#121)
+    renamed = [new[c] for c in sorted(new) if c in old and (new[c]['name_ja'], new[c]['url']) != (old[c]['name_ja'], old[c]['url'])]
     out = ['-- 官公庁・自治体の公式サイト(Issue #37)。data/public-bodies/ledger.csv から scripts/public_bodies_sql.py が生成した派生物。手で編集しない。',
            '-- 根拠は台帳の sources 列(独立した2出典以上の一致)。紹介文は定型で、トップページの内容は読んでいない。last_crawled_at・source_updated_at は未設定。',
            '-- registered_at は出典の確認日。bulk_import=1 は一括投入の印で、直近登録の集計・ACTIVITY・NEW タグ・既定の並びの先頭から外す(ALTER は初回のみ)。',
-           f'-- 新設/追加 {len(added)} 件' + (f' / 掲載から外す {len(removed)} 件 / 名称・URL変更 {len(changed)} 件' if old_rows is not None else '') + (f' / 種別変更 {len(type_changed)} 件' if type_changed else '') + '。']
+           f'-- 新設/追加 {len(added)} 件' + (f' / 掲載から外す {len(removed)} 件 / 名称・URL変更 {len(renamed)} 件' if old_rows is not None else '') + (f' / 種別変更 {len(type_changed)} 件' if type_changed else '') + '。']
     if old_rows is None: out.append("ALTER TABLE sites ADD COLUMN bulk_import INTEGER NOT NULL DEFAULT 0 CHECK (bulk_import IN (0, 1));")
     for r in added: out.append(insert_sql(r, pen))
     if added: out += child_sql(added, pen, leaf=old_rows is not None)
