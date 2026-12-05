@@ -17,7 +17,7 @@ Issue 本文は旧 nightly 前提の表現で書かれている。現行方式�
 |---|---|---|
 | 昨夜走ったか | 夜間バッチは無い。継続収集が直近で進んだか = `url_progress.updated_at` の最新・段ごとの処理件数・リース（lease）の残りで見る | status |
 | 追加数 | その期間に `published` へ進んだ件数と、`sites` 件数の差（正味の新規。apply の節） | status / apply |
-| 却下理由 | `url_candidates.review_reason`（`review_state='rejected'`）と `url_progress.state='rejected'` の理由別件数 | status / review |
+| 却下理由 | `url_candidates.review_reason`（`review_state='rejected'`）の理由別件数（`url_progress` に理由列は無いので、progress 側は `state='rejected'` の件数だけ） | status / review |
 | 葉の充足 | 葉ごとの不足 = `FLOOR`（100）− 掲載数 − 処理中。定義は `scripts/enrich/priority.py` の `leaf_deficits` | status / tune |
 | 費用 | D1 の `llm_ledger` の当月（UTC）合計と未精算 `reserve`。上限は tune の表 | status |
 | 異常 | `failed` / `blocked` の急増、`discovered` が減らない、lease が残り続ける、整合チェックの error | status |
@@ -63,13 +63,17 @@ SELECT COUNT(*) AS meeting FROM deliberations WHERE status='meeting';
 SELECT kind, state, COUNT(*) AS n FROM site_media_jobs GROUP BY kind, state ORDER BY kind, state;
 -- (5) 掲載の正味（前回確認時の sites 件数との差が正味の新規件数）
 SELECT COUNT(*) AS sites FROM sites;
--- (6) 費用: 当月（UTC）の LLM 費用と未精算の予約
+-- (6) 費用: 当月（UTC）の LLM 費用と未精算の予約（月の区切りは実装の MONTH_WHERE と同じ両側で絞る）
 SELECT kind, COUNT(*) AS n, ROUND(SUM(cost_usd),4) AS usd FROM llm_ledger
- WHERE ts >= strftime('%Y-%m-01T00:00:00Z','now') GROUP BY kind ORDER BY kind;
+ WHERE ts >= strftime('%Y-%m-01T00:00:00Z','now') AND ts < strftime('%Y-%m-01T00:00:00Z','now','start of month','+1 month') GROUP BY kind ORDER BY kind;
 -- (7) 異常の兆候: 期限切れのまま残る lease / claim
 SELECT COUNT(*) AS stale_media_leases FROM site_media_jobs WHERE lease_until IS NOT NULL AND lease_until < strftime('%Y-%m-%dT%H:%M:%SZ','now');
 SELECT COUNT(*) AS stale_deliberations FROM deliberations WHERE status='running' AND lease_until IS NOT NULL AND lease_until < strftime('%Y-%m-%dT%H:%M:%SZ','now');
+-- (7b) 継続収集ランナー（発見・補強）の lease 本体: 値の形は '<owner>|<期限の epoch 秒>'
+SELECT cursor_key, cursor_value FROM discovery_cursors WHERE source='lease';
 ```
+
+(7b) の読み方: `cursor_key` は `discover` / `enrich`。期限の epoch 秒が現在より前なのに行が残っていて、かつランナーが動いていないなら、落ちたランナーの lease が残っている（次回起動時に期限切れとして奪い直される。手で消す前にランナーの生存を確認する）。
 
 続けて:
 
@@ -77,8 +81,8 @@ SELECT COUNT(*) AS stale_deliberations FROM deliberations WHERE status='running'
 9. 葉の充足: `scripts/enrich/priority.py` の `leaf_deficits`（不足 = max(0, `FLOOR` 100 − 掲載数 − 処理中)）が正本の定義で、次の 3 クエリがその実装そのまま（`/api/categories` の `site_count` と (1) の全件集計からは葉別の不足は出ないので使わない）:
 
 ```sql
--- (9a) 葉の一覧（子を持たないカテゴリ）
-SELECT id FROM categories WHERE id NOT IN (SELECT parent_id FROM categories WHERE parent_id IS NOT NULL) ORDER BY id;
+-- (9a) 葉の一覧（子を持たないカテゴリ。出力形式の「葉名」は name_ja を使う）
+SELECT id, name_ja FROM categories WHERE id NOT IN (SELECT parent_id FROM categories WHERE parent_id IS NOT NULL) ORDER BY id;
 -- (9b) 葉ごとの掲載数
 SELECT category_id, COUNT(*) AS n FROM site_categories GROUP BY category_id;
 -- (9c) 葉ごとの処理中件数（LEAF_EXPR と INFLIGHT_STATES は priority.py の定義どおり）
@@ -94,7 +98,7 @@ SELECT COALESCE(CASE WHEN json_valid(c.categories) AND json_type(c.categories)='
 
 ### 初回分岐（実行履歴が無いとき）
 
-(1) が 0 行、または `llm_ledger` が空で `sites` が初期投入分だけ、という状態は「異常」ではなく**未開始**として扱い、結論を「未開始」にして次を案内する（この分岐では apply も rollback も案内しない）:
+(1) が 0 行、または `llm_ledger` が空で `sites` が初期投入分だけ、という状態は「異常」ではなく**未開始**として扱い、結論を「未開始」にして次を案内する（この分岐では apply も rollback も案内しない）。なお「初期投入分だけ」に件数の基準は無い: 前回値の記録（下の「記録」）が無く (1) が空なら未開始と判断し、判断に迷う場合はその旨を結論に書いて kako-jun に確認する:
 
 1. migration の未適用が無いか（読み取りのみ）: `node scripts/check-migrations-applied.mjs`（手順は [deploy.md](deploy.md)）。
 2. 発見の dry-run（何も書かない）: `uv run python scripts/discover_online.py --source all`（既定が dry-run。供給元ごとの「入れるはずの件数」を見る）。
@@ -107,7 +111,7 @@ SELECT COALESCE(CASE WHEN json_valid(c.categories) AND json_type(c.categories)='
 |---|---|
 | `failed` / `blocked` の急増 | (2) の理由別と `url_candidates.last_error` の分布 |
 | `discovered` が減らない | 段が回っているか（(1) の `last_updated`）と `enrich_online.py` の停止条件（予算・異常ガード） |
-| lease が残り続ける | (7) の件数と、対象 worker / ランナーの生存（[nightly.md の画像キュー](nightly.md#画像キューd1r2)） |
+| lease が残り続ける | (7) の件数・(7b) の lease 行（期限と owner）と、対象 worker / ランナーの生存（[nightly.md の画像キュー](nightly.md#画像キューd1r2)） |
 | 費用が上限に近い | (6) の `reserve` 残（未精算は障害の兆候）と tune の月の上限 |
 | 整合チェック error | `scripts/llm/integrity.py` の検査定義。放置したまま apply しない |
 
@@ -147,7 +151,7 @@ SELECT d.identity_key, d.shiro_vote, d.shiro_reason, d.kuro_vote, d.kuro_reason,
 | 公的機関 | ホスト（`.go.jp` / `.lg.jp` 等）と運営主体。公的機関であること自体は保留・却下の理由にしない（#306） | 公的機関というだけで保留されている、名簿掲載済み（`pb-`）と重複している | 重複なら却下（既掲載）、そうでなければ承認側へ。手続きは [public-bodies.md](../collection/public-bodies.md) |
 | 更新停止 | 更新の兆候（`freshness` / `freshness_signal_at` / `freshness_source`） | 個人サイトで確かな日付が 3 年以上前（`approve_policy.STALE_YEARS`）なら `stale_individual` の却下が妥当。copyright 年だけ（弱い根拠）・不明は却下理由にしない | 根拠が確かなら却下、曖昧なら承認側へ（decide） |
 | 説明・名前の品質 | `description_ja/en` の有無と文体、サイト名（[enrich.md の品質の規則](enrich.md#品質の規則scriptsenrichqualitypyissue-273)） | 説明なし（`no_description`）、常体、タグの形式崩れ | requalify / 合議の describe で直る行は人の判断に回さない |
-| 却下根拠の実在 | spam / parking の根拠引用（`evidence_quote` が本文の逐語か） | 引用が本文に無い、レッテルだけで根拠が無い | 合議の無効票の扱いに従い、人が鵜呑みにしない |
+| 却下根拠の実在 | spam / parking の根拠（保存済みの `spam_reason` 等の理由。判定段の `evidence_quote` は LLM 出力の検証用の一時値で、D1 には保存されないのでここでは引けない） | 理由がレッテルだけで具体的な根拠を欠く | 合議の無効票の扱いに従い、人が鵜呑みにしない |
 | 成人向けの扱い | `adult` / `fetch_adult` 属性 | 成人向けであること**だけ**を理由にした却下・保留 | 属性として扱い、他の観点で判断する |
 | 重複・既掲載 | `sites.progress_key` との一致、ホスト配下の既掲載（掲載段の `dup_identity` 等） | 同じサイトが別 URL で候補に残っている | 掲載段が既掲載として処理する行は人の判断に回さない |
 
@@ -170,6 +174,8 @@ UPDATE url_candidates SET review_state='approved', reviewed_at=strftime('%Y-%m-%
 UPDATE url_progress SET state='approved', updated_at=datetime('now')
  WHERE identity_key='<key>' AND state='candidate';
 ```
+
+複数キーを決めるときは、キーごとにこの 2 文を繰り返す。2 文は必ず同時に送る（1 回の `wrangler d1 execute` に 2 文を連ねる等）: 片方だけが実行されて 2 表がずれた状態を作らない。
 
 5. 読み戻し (d): 2 表とも遷移していることをキーごとに確認し、**遷移した件数が (a) の件数と一致すること**を確認する。片方だけ動いた行があれば追加の書き込みを止め、状態を報告する（承認した行は次の publish 段が拾う。decide 自体は掲載しない）。
 6. 申請（推薦・取り下げ・訂正）への承認 / 却下はこの入口ではなく [requests.md](requests.md) の手順が正本。
@@ -217,13 +223,14 @@ bookmark: <控えた bookmark>（取れなければ未実行とその理由）
 
 ### 実行
 
-5. `--apply` は小さく回す（段ごとの `--<段>-limit` で区切る。D1 は 1 クエリ束縛 100 個まで）。同時に 2 台で回さない（リースを取れたときだけ動く実装の終了コードを守る）。
+5. **実行直前の再確認 (b)**: bookmark を控えた後に時間が空いた場合は、3 の見積りの元になった集計（掲載対象（approved）件数・`sites` 件数）を再実行し、合意時の数字と 1 件でも違えば止まって再提示する（件数ガード (b)。decide の手順 3 と同じ）。
+6. `--apply` は小さく回す（段ごとの `--<段>-limit` で区切る。D1 は 1 クエリ束縛 100 個まで）。同時に 2 台で回さない（リースを取れたときだけ動く実装の終了コードを守る）。
 
 ### 後確認
 
-6. 読み戻し: status の (1) (5) を再実行し、**`sites` の増分が正味の新規件数として報告する数字**（見積りとの差と、その内訳 = 重複で掲載されなかった件数・ゲート保留の件数）を出す。増分が見積りと大きく違う場合は追加の投入を止めて切り分ける。
-7. 整合チェックを再実行する（`check-data-integrity.py --remote`。**本番再現の確認として投入前後とも既定**）。error があれば rollback の判断材料として即報告する。
-8. 公開側の確認: `/api/progress` と新規サイトの表示、画像ジョブ（`site_media_jobs` に favicon / thumbnail の `pending` が作られているか）。
+7. 読み戻し: status の (1) (5) を再実行し、**`sites` の増分が正味の新規件数として報告する数字**（見積りとの差と、その内訳 = 重複で掲載されなかった件数・ゲート保留の件数）を出す。増分が見積りと大きく違う場合は追加の投入を止めて切り分ける。
+8. 整合チェックを再実行する（`check-data-integrity.py --remote`。**本番再現の確認として投入前後とも既定**）。error があれば rollback の判断材料として即報告する。
+9. 公開側の確認: `/api/progress` と新規サイトの表示、画像ジョブ（`site_media_jobs` に favicon / thumbnail の `pending` が作られているか）。
 
 出力形式:
 
