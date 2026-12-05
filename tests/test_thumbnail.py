@@ -770,5 +770,349 @@ class Cli(unittest.TestCase):
         self.assertEqual((T.THUMB_W, T.THUMB_H), (320, 200))
 
 
+def _set(db, sid, **cols):
+    """台帳の 1 行に列を直接書く(模擬台帳の状態作り)。"""
+    db.execute(f"UPDATE thumbs SET {', '.join(k + '=?' for k in cols)} WHERE site_id=?", (*cols.values(), sid))
+    db.commit()
+
+
+def _row(db, sid):
+    return db.execute('SELECT * FROM thumbs WHERE site_id=?', (sid,)).fetchone()
+
+
+def _iso(dt):
+    return T.now_iso(dt)
+
+
+class ReshootPriority(unittest.TestCase):
+    """再撮影キュー(#130 拡張): 優先順位 new → update → view → due と、理由が 1 サイト 1 つだけ付くこと。"""
+    def setUp(self):
+        self.db = T.connect(':memory:'); self.addCleanup(self.db.close)
+        self.cap = _iso(T0 - datetime.timedelta(days=40))   # 撮影済みの基準時刻
+
+    def add(self, sid, **cols):
+        T.import_sites(self.db, [(sid, f'https://{sid}.example/')])
+        if cols:
+            _set(self.db, sid, **cols)
+        return _row(self.db, sid)
+
+    def test_mixed_order_new_update_view_due_and_single_reason(self):
+        self.add('new1')   # 未撮影(next_check_at も無い)
+        # 更新検知と閲覧トリガの両方が立つサイト: 理由は update 1 つだけ、view より前に来る
+        self.add('upd', state='ok', captured_at=self.cap, next_check_at=_iso(T0 + datetime.timedelta(days=10)),
+                 source_updated_at=_iso(T0 - datetime.timedelta(days=39)), view_count=100)
+        # 閲覧トリガ同士は増分の多い順(view2: 増分 50 > view1: 増分 30)
+        self.add('view1', state='ok', captured_at=_iso(T0 - datetime.timedelta(days=20)), next_check_at=_iso(T0 + datetime.timedelta(days=10)), view_count=30)
+        self.add('view2', state='ok', captured_at=_iso(T0 - datetime.timedelta(days=25)), next_check_at=_iso(T0 + datetime.timedelta(days=10)), view_count=50)
+        self.add('due1', state='ok', captured_at=self.cap, next_check_at=_iso(T0 - datetime.timedelta(days=1)))
+        rows = T.due_sites(self.db, T0, 10)
+        ids = [r['site_id'] for r in rows]
+        self.assertEqual(ids, ['new1', 'upd', 'view2', 'view1', 'due1'])
+        self.assertEqual(len(ids), len(set(ids)))   # 重複しない
+        self.assertEqual({r['site_id']: T.reshoot_reason(r, T0) for r in rows},
+                         {'new1': 'new', 'upd': 'update', 'view2': 'view', 'view1': 'view', 'due1': 'due'})
+        self.assertEqual([r['site_id'] for r in T.due_sites(self.db, T0, 2)], ['new1', 'upd'])   # limit は優先順に切る
+
+    def test_update_sites_sorted_by_oldest_image_first(self):
+        self.add('upd_new', state='ok', captured_at=_iso(T0 - datetime.timedelta(days=20)), next_check_at=_iso(T0 + datetime.timedelta(days=10)),
+                 source_updated_at=_iso(T0 - datetime.timedelta(days=19)))
+        self.add('upd_old', state='ok', captured_at=_iso(T0 - datetime.timedelta(days=50)), next_check_at=_iso(T0 + datetime.timedelta(days=10)),
+                 source_updated_at=_iso(T0 - datetime.timedelta(days=49)))
+        self.assertEqual([r['site_id'] for r in T.due_sites(self.db, T0, 10)], ['upd_old', 'upd_new'])
+
+    def test_uncaptured_with_future_next_check_is_not_new_yet(self):
+        self.add('later', next_check_at=_iso(T0 + datetime.timedelta(days=1)))
+        self.assertIsNone(T.reshoot_reason(_row(self.db, 'later'), T0))
+        self.assertEqual(T.due_sites(self.db, T0, 10), [])
+
+
+class ReshootUpdateBoundary(unittest.TestCase):
+    """更新検知の境界: source_updated_at > captured_at のときだけ update。同時刻・古い・未撮影では update にならない。"""
+    def setUp(self):
+        self.db = T.connect(':memory:'); self.addCleanup(self.db.close)
+        self.cap = T0 - datetime.timedelta(days=40)
+
+    def add(self, sid, **cols):
+        T.import_sites(self.db, [(sid, f'https://{sid}.example/')])
+        if cols:
+            _set(self.db, sid, **cols)
+        return _row(self.db, sid)
+
+    def test_equal_and_older_source_are_not_update(self):
+        future = _iso(T0 + datetime.timedelta(days=10))
+        for sid, src in (('eq', _iso(self.cap)), ('older', _iso(self.cap - datetime.timedelta(seconds=1)))):
+            r = self.add(sid, state='ok', captured_at=_iso(self.cap), next_check_at=future, source_updated_at=src)
+            self.assertFalse(T.update_detected(r), sid)
+            self.assertIsNone(T.reshoot_reason(r, T0), sid)   # 期限前・トリガなしでは撮らない
+
+    def test_equal_source_falls_through_to_due_when_deadline_passed(self):
+        r = self.add('eqdue', state='ok', captured_at=_iso(self.cap), next_check_at=_iso(T0 - datetime.timedelta(days=1)),
+                     source_updated_at=_iso(self.cap))
+        self.assertEqual(T.reshoot_reason(r, T0), 'due')   # update ではなく期限として拾う
+
+    def test_one_second_newer_source_is_update(self):
+        r = self.add('newer', state='ok', captured_at=_iso(self.cap), next_check_at=_iso(T0 + datetime.timedelta(days=10)),
+                     source_updated_at=_iso(self.cap + datetime.timedelta(seconds=1)))
+        self.assertTrue(T.update_detected(r))
+        self.assertEqual(T.reshoot_reason(r, T0), 'update')   # 期限(next_check_at)が未来でも前倒しする
+
+    def test_uncaptured_site_is_new_not_update(self):
+        r = self.add('fresh', source_updated_at=_iso(T0))   # captured_at が無い
+        self.assertFalse(T.update_detected(r))
+        self.assertEqual(T.reshoot_reason(r, T0), 'new')
+
+    def test_date_only_and_broken_source_values(self):
+        # 日付だけの source_updated_at はその日の 00:00 UTC として読む(2026-11-21 > 撮影 2026-11-20T03:00Z ではない点に注意: cap を前日に置く)
+        r = self.add('dateonly', state='ok', captured_at=_iso(T0 - datetime.timedelta(days=2)), next_check_at=_iso(T0 + datetime.timedelta(days=10)),
+                     source_updated_at=(T0 - datetime.timedelta(days=1)).strftime('%Y-%m-%d'))
+        self.assertTrue(T.update_detected(r))
+        r = self.add('broken', state='ok', captured_at=_iso(self.cap), next_check_at=_iso(T0 - datetime.timedelta(days=1)),
+                     source_updated_at='not-a-date')
+        self.assertFalse(T.update_detected(r))
+        self.assertEqual(T.reshoot_reason(r, T0), 'due')
+
+
+class ReshootViewBoundary(unittest.TestCase):
+    """閲覧トリガの境界: 増分 20 回・画像年齢 14 日超・冷却 7 日(ちょうどは年齢だけ不成立、冷却は 7 日ちょうどで成立)。"""
+    def setUp(self):
+        self.db = T.connect(':memory:'); self.addCleanup(self.db.close)
+
+    def add(self, sid, captured_days_ago=20, view_count=30, view_baseline=10, triggered_days_ago=None, **cols):
+        T.import_sites(self.db, [(sid, f'https://{sid}.example/')])
+        base = dict(state='ok', captured_at=_iso(T0 - datetime.timedelta(days=captured_days_ago)),
+                    next_check_at=_iso(T0 + datetime.timedelta(days=10)), view_count=view_count, view_baseline=view_baseline,
+                    view_triggered_at=_iso(T0 - datetime.timedelta(days=triggered_days_ago)) if triggered_days_ago is not None else None)
+        base.update(cols)
+        _set(self.db, sid, **base)
+        return _row(self.db, sid)
+
+    def test_view_increment_19_vs_20(self):
+        self.assertFalse(T.view_triggered(self.add('v19', view_count=29, view_baseline=10), T0))   # 増分 19
+        self.assertTrue(T.view_triggered(self.add('v20', view_count=30, view_baseline=10), T0))    # 増分 20 ちょうど
+        self.assertEqual(T.reshoot_reason(_row(self.db, 'v20'), T0), 'view')
+
+    def test_image_age_exactly_14_days_is_not_enough(self):
+        self.assertFalse(T.view_triggered(self.add('age14', captured_days_ago=14), T0))   # 14 日ちょうどは「超」ではない
+        r = self.add('age14s', captured_days_ago=14)
+        _set(self.db, 'age14s', captured_at=_iso(T0 - datetime.timedelta(days=14, seconds=1)))
+        self.assertTrue(T.view_triggered(_row(self.db, 'age14s'), T0))   # 14 日 + 1 秒で成立
+        self.assertFalse(T.view_triggered(self.add('age13', captured_days_ago=13), T0))
+
+    def test_cooldown_6_vs_7_days(self):
+        self.assertFalse(T.view_triggered(self.add('cd6', triggered_days_ago=6), T0))
+        self.assertTrue(T.view_triggered(self.add('cd7', triggered_days_ago=7), T0))   # 7 日ちょうどで冷却明け
+        self.assertTrue(T.view_triggered(self.add('cdnone'), T0))                     # 試行履歴が無ければ冷却なし
+
+    def test_view_beats_due_when_both_stand(self):
+        r = self.add('both', next_check_at=_iso(T0 - datetime.timedelta(days=1)))   # 期限も過ぎている
+        self.assertEqual(T.reshoot_reason(r, T0), 'view')
+
+
+class ReshootRetryWait(unittest.TestCase):
+    """再試行待ち(next_check_at が未来で state が ok でない)サイトは、更新検知・閲覧トリガでも前倒ししない。"""
+    def setUp(self):
+        self.db = T.connect(':memory:'); self.addCleanup(self.db.close)
+        self.cap = _iso(T0 - datetime.timedelta(days=40))
+
+    def add(self, sid, **cols):
+        T.import_sites(self.db, [(sid, f'https://{sid}.example/')])
+        if cols:
+            _set(self.db, sid, **cols)
+        return _row(self.db, sid)
+
+    def test_failed_waiting_site_is_not_advanced_by_triggers(self):
+        r = self.add('wait', state='failed', captured_at=self.cap, next_check_at=_iso(T0 + datetime.timedelta(days=3)),
+                     source_updated_at=_iso(T0 - datetime.timedelta(days=39)), view_count=100)   # update も view も立つ条件
+        self.assertIsNone(T.reshoot_reason(r, T0))
+        self.assertEqual(T.due_sites(self.db, T0, 10), [])
+
+    def test_failed_uncaptured_waiting_site_is_not_new(self):
+        self.add('waitnew', state='failed', next_check_at=_iso(T0 + datetime.timedelta(days=3)))
+        self.assertIsNone(T.reshoot_reason(_row(self.db, 'waitnew'), T0))
+        self.assertEqual(T.due_sites(self.db, T0, 10), [])
+
+    def test_failed_site_fires_trigger_once_retry_time_reached(self):
+        r = self.add('ready', state='failed', captured_at=self.cap, next_check_at=_iso(T0 - datetime.timedelta(days=1)),
+                     source_updated_at=_iso(T0 - datetime.timedelta(days=39)), view_count=100)
+        self.assertEqual(T.reshoot_reason(r, T0), 'update')   # 待ちが明ければトリガ判定に戻る
+        self.assertEqual([x['site_id'] for x in T.due_sites(self.db, T0, 10)], ['ready'])
+
+    def test_ok_site_with_future_deadline_and_no_trigger_waits(self):
+        r = self.add('okwait', state='ok', captured_at=self.cap, next_check_at=_iso(T0 + datetime.timedelta(days=10)), view_count=5)
+        self.assertIsNone(T.reshoot_reason(r, T0))
+        self.assertEqual(T.due_sites(self.db, T0, 10), [])
+
+
+class ReshootViewConsumption(unittest.TestCase):
+    """閲覧トリガの消費: 成功でのみ view_baseline が前進する。試行では view_triggered_at が更新され冷却が始まる。"""
+    def setUp(self):
+        self.db = T.connect(':memory:'); self.addCleanup(self.db.close)
+        self.dir = tempfile.TemporaryDirectory(); self.addCleanup(self.dir.cleanup)
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'view_count': 45}])
+        _set(self.db, 'a', state='ok', captured_at=_iso(T0 - datetime.timedelta(days=20)),
+             next_check_at=_iso(T0 + datetime.timedelta(days=10)), view_baseline=5)
+        webp, lqip = T.make_thumb(png())
+        self.ok_res = {'status': 'ok', 'http_status': 200, 'final_url': 'https://a.example/', 'webp': webp, 'lqip': lqip}
+
+    def test_success_consumes_baseline_and_restarts_cooldown(self):
+        out = T.record(self.db, T.LocalDirStore(self.dir.name), _row(self.db, 'a'), self.ok_res, T0, reason='view')
+        self.assertIn(out, ('changed', 'same'))
+        r = _row(self.db, 'a')
+        self.assertEqual((r['view_baseline'], r['view_triggered_at']), (45, _iso(T0)))   # baseline は現在の閲覧数まで前進
+        self.assertFalse(T.view_triggered(r, T0 + datetime.timedelta(days=15)))          # 同じ閲覧数では再成立しない(増分 0)
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'view_count': 65}])   # さらに 20 回見られた
+        r = _row(self.db, 'a')
+        self.assertTrue(T.view_triggered(r, T0 + datetime.timedelta(days=15)))           # 年齢 15 日・冷却明け・増分 20 で再成立
+
+    def test_failure_does_not_consume_baseline_but_starts_cooldown(self):
+        out = T.record(self.db, T.LocalDirStore(self.dir.name), _row(self.db, 'a'), {'status': 'error', 'error': 'timeout'}, T0, reason='view')
+        self.assertEqual(out, 'error')
+        r = _row(self.db, 'a')
+        self.assertEqual((r['view_baseline'], r['view_triggered_at']), (5, _iso(T0)))   # baseline は消費しない、試行時刻は残る
+        self.assertFalse(T.view_triggered(r, T0 + datetime.timedelta(days=6)))          # 冷却中は再成立しない
+        self.assertTrue(T.view_triggered(r, T0 + datetime.timedelta(days=7)))           # 冷却が明ければ未消費の増分で再成立する
+
+    def test_non_view_reason_leaves_baseline_and_triggered_at(self):
+        _set(self.db, 'a', view_triggered_at=_iso(T0 - datetime.timedelta(days=30)))
+        T.record(self.db, T.LocalDirStore(self.dir.name), _row(self.db, 'a'), self.ok_res, T0, reason='due')
+        r = _row(self.db, 'a')
+        self.assertEqual((r['view_baseline'], r['view_triggered_at']), (5, _iso(T0 - datetime.timedelta(days=30))))
+
+
+class ReshootImportCompat(unittest.TestCase):
+    """import の後方互換: タプル形式・dict の null/小さい値で既知の値を消したり戻したりしない。"""
+    def setUp(self):
+        self.db = T.connect(':memory:'); self.addCleanup(self.db.close)
+
+    def test_dict_import_sets_source_and_views(self):
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-19T00:00:00Z', 'view_count': 50}])
+        r = _row(self.db, 'a')
+        self.assertEqual((r['source_updated_at'], r['view_count']), ('2026-11-19T00:00:00Z', 50))
+        T.import_sites(self.db, [{'site_id': 'b', 'url': 'https://b.example/', 'view_count': 3}])   # site_id キーでもよい
+        self.assertEqual(_row(self.db, 'b')['view_count'], 3)
+
+    def test_tuple_import_preserves_source_and_views(self):
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-19T00:00:00Z', 'view_count': 50}])
+        T.import_sites(self.db, [('a', 'https://a2.example/')])   # 旧タプル形式
+        r = _row(self.db, 'a')
+        self.assertEqual((r['url'], r['source_updated_at'], r['view_count']), ('https://a2.example/', '2026-11-19T00:00:00Z', 50))
+
+    def test_dict_null_source_and_smaller_views_do_not_regress(self):
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-19T00:00:00Z', 'view_count': 50}])
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': None, 'view_count': 10}])
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/'}])   # キー自体が無い場合も同様
+        r = _row(self.db, 'a')
+        self.assertEqual((r['source_updated_at'], r['view_count']), ('2026-11-19T00:00:00Z', 50))
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-20T00:00:00Z', 'view_count': 80}])
+        r = _row(self.db, 'a')
+        self.assertEqual((r['source_updated_at'], r['view_count']), ('2026-11-20T00:00:00Z', 80))   # 新しい値・大きい値は取り込む
+
+    def test_cli_import_reads_new_and_old_json_shapes(self):
+        with tempfile.TemporaryDirectory() as d:
+            dbp = str(Path(d) / 't.sqlite')
+            f = Path(d) / 's.json'
+            f.write_text(json.dumps([{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-19T00:00:00Z', 'view_count': 42},
+                                     {'id': 'b', 'url': 'https://b.example/'}]))   # b は旧形式 {id,url} のまま
+            with contextlib.redirect_stdout(io.StringIO()):
+                T.main(['--db', dbp, 'import', '--sites', str(f)])
+            db = T.connect(dbp); self.addCleanup(db.close)
+            self.assertEqual((_row(db, 'a')['source_updated_at'], _row(db, 'a')['view_count']), ('2026-11-19T00:00:00Z', 42))
+            self.assertEqual((_row(db, 'b')['source_updated_at'], _row(db, 'b')['view_count']), (None, 0))
+
+
+OLD_SCHEMA = """
+CREATE TABLE thumbs (
+  site_id TEXT PRIMARY KEY, url TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  last_error TEXT, http_status INTEGER, final_url TEXT,
+  thumb_hash TEXT, lqip TEXT, bytes INTEGER,
+  obscured INTEGER NOT NULL DEFAULT 0, obscured_ratio REAL,
+  exclude INTEGER NOT NULL DEFAULT 0, exclude_reason TEXT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  notes TEXT,
+  captured_at TEXT, changed_at TEXT, last_checked_at TEXT, next_check_at TEXT);
+CREATE TABLE thumb_stored (name TEXT NOT NULL, store TEXT NOT NULL, content TEXT, PRIMARY KEY (name, store));
+CREATE TABLE day_counts (day TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0);
+"""
+
+
+class ReshootLegacyLedger(unittest.TestCase):
+    """旧台帳(4 列が無い)への読み取り互換と、connect() での移行。"""
+    def make_old_db(self, d):
+        p = Path(d) / 'old.sqlite'
+        raw = sqlite3.connect(str(p)); raw.executescript(OLD_SCHEMA)
+        raw.execute("INSERT INTO thumbs(site_id,url,state,captured_at,next_check_at) VALUES('oldnew','https://n.example/','pending',NULL,NULL)")
+        raw.execute("INSERT INTO thumbs(site_id,url,state,captured_at,next_check_at) VALUES('oldok','https://o.example/','ok',?,?)",
+                    (_iso(T0 - datetime.timedelta(days=40)), _iso(T0 - datetime.timedelta(days=1))))
+        raw.commit(); raw.close()
+        return str(p)
+
+    def test_readonly_old_ledger_still_selects_new_and_due(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = T.open_readonly(self.make_old_db(d)); self.addCleanup(db.close)
+            rows = T.due_sites(db, T0, 10)   # 列が無くても落ちない(_col の既定値)
+            self.assertEqual([r['site_id'] for r in rows], ['oldnew', 'oldok'])
+            self.assertEqual([T.reshoot_reason(r, T0) for r in rows], ['new', 'due'])
+            ok = _row(db, 'oldok')
+            self.assertFalse(T.update_detected(ok)); self.assertFalse(T.view_triggered(ok, T0))
+            self.assertEqual(T._col(ok, 'view_count', 0), 0)
+
+    def test_connect_migrates_old_ledger_and_preserves_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self.make_old_db(d)
+            db = T.connect(p)
+            cols = {r['name'] for r in db.execute('PRAGMA table_info(thumbs)')}
+            self.assertTrue({'source_updated_at', 'view_count', 'view_baseline', 'view_triggered_at'} <= cols)
+            r = _row(db, 'oldok')
+            self.assertEqual((r['source_updated_at'], r['view_count'], r['view_baseline'], r['view_triggered_at']), (None, 0, 0, None))
+            db.close()
+            db = T.connect(p); self.addCleanup(db.close)   # 2 回目の移行も失敗しない(冪等)
+            T.import_sites(db, [{'id': 'oldok', 'url': 'https://o.example/', 'source_updated_at': _iso(T0 - datetime.timedelta(days=39)), 'view_count': 7}])
+            self.assertEqual(T.reshoot_reason(_row(db, 'oldok'), T0), 'update')   # 移行後は新しい列が使える
+
+
+class ReshootPerDayAndReporting(unittest.TestCase):
+    """1 日上限の既存挙動が優先キューでも変わらないこと、status / dry-run の理由表示。"""
+    def setUp(self):
+        self.db = T.connect(':memory:'); self.addCleanup(self.db.close)
+        self.dir = tempfile.TemporaryDirectory(); self.addCleanup(self.dir.cleanup)
+
+    def seed_mixed(self, db, now):
+        """now 基準で new / update / view / due を 1 件ずつ(import + 直接更新)。"""
+        cap = _iso(now - datetime.timedelta(days=40))
+        T.import_sites(db, [(s, f'https://{s}.example/') for s in ('new1', 'upd', 'view1', 'due1')])
+        _set(db, 'upd', state='ok', captured_at=cap, next_check_at=_iso(now + datetime.timedelta(days=10)),
+             source_updated_at=_iso(now - datetime.timedelta(days=39)))
+        _set(db, 'view1', state='ok', captured_at=_iso(now - datetime.timedelta(days=20)),
+             next_check_at=_iso(now + datetime.timedelta(days=10)), view_count=30)
+        _set(db, 'due1', state='ok', captured_at=cap, next_check_at=_iso(now - datetime.timedelta(days=1)))
+
+    def test_per_day_budget_applies_to_priority_queue_in_order(self):
+        self.seed_mixed(self.db, T0)
+        cap = fake_capturer({f'https://{s}.example/': dict(OK) for s in ('new1', 'upd', 'view1', 'due1')})
+        st = T.LocalDirStore(self.dir.name)
+        c1 = T.run(self.db, st, cap, T0, limit=10, per_day=2, gate=FakeGate(), log=lambda *_: None)
+        self.assertEqual(sum(c1.values()), 2)   # 上限は優先分にも効く
+        self.assertEqual(T.used_today(self.db, T0), 2)
+        done = {r['site_id'] for r in self.db.execute("SELECT site_id FROM thumbs WHERE captured_at=?", (_iso(T0),))}
+        self.assertEqual(done, {'new1', 'upd'})   # 優先順の先頭 2 件だけ撮る
+        self.assertEqual(T.run(self.db, st, cap, T0, limit=10, per_day=2, gate=FakeGate(), log=lambda *_: None), {})   # 同日はもう撮らない
+
+    def test_status_counts_and_dry_run_reasons(self):
+        now = datetime.datetime.now(UTC)   # status / dry-run は実時刻で判定するので、実時刻基準で種を置く
+        with tempfile.TemporaryDirectory() as d:
+            dbp = str(Path(d) / 't.sqlite'); db = T.connect(dbp)
+            self.seed_mixed(db, now); db.close()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                T.main(['--db', dbp, 'status'])
+                T.main(['--db', dbp, 'run', '--limit', '10'])
+            s = out.getvalue()
+            self.assertIn('reshoot_update\t1', s)
+            self.assertIn('reshoot_view\t1', s)   # due1 は内訳に数えない
+            for sid, reason in (('new1', 'new'), ('upd', 'update'), ('view1', 'view'), ('due1', 'due')):
+                self.assertIn(f'{sid}\t{reason}\t', s)   # dry-run 一覧に理由が出る
+
+
 if __name__ == '__main__':
     unittest.main()
