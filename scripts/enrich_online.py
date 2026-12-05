@@ -123,7 +123,11 @@ def stale_reserves(client):
                                 f"AND ts < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{int(STALE_RESERVE_HOURS)} hours') "
                                 "AND NOT EXISTS (SELECT 1 FROM llm_batches b WHERE b.ledger_id=llm_ledger.id "
                                 "AND b.status IN ('submitted','submit_unknown'))")[0]['n'])
-    except Exception:
+    except Exception as e:
+        # フォールバックは「llm_batches が無い」エラーだけに限る(#284 レビュー N6: SQL の不具合まで「未適用」と
+        # 誤認して握ると、本物の障害が見えなくなる)。それ以外のエラーはそのまま上げる。
+        if 'no such table' not in str(e) or 'llm_batches' not in str(e):
+            raise
         return int(client.query("SELECT COUNT(*) AS n FROM llm_ledger WHERE kind='reserve' "
                                 f"AND ts < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{int(STALE_RESERVE_HOURS)} hours')")[0]['n'])
 
@@ -176,8 +180,9 @@ def fmt_summary(start, end, out):
         out(f'  {s:<12}{a:>9}{b:>9}{b - a:>+9}')
 
 
-def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=None):
+def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=None, batch_active=None):
     llm_active = judge_active if llm_active is None else llm_active   # reserve 行の検査は LLM を使う段(判定・合議)があるとき
+    batch_active = llm_active if batch_active is None else batch_active   # llm_batches の検査はバッチ経路を使う実行だけ(#284 レビュー N7: llm= 差し込みの同期経路では要らない)
     counts = progress_counts(client)
     sites = client.query('SELECT COUNT(*) AS n FROM sites')[0]['n']
     out('pre-flight: ' + ', '.join(f'{k}={v}' for k, v in counts.items() if v) + f', sites={sites}')
@@ -206,7 +211,7 @@ def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=Non
         if apply:
             raise Stop(1, msg)
         out('WARNING ' + msg)
-    if llm_active and not client.query("SELECT name FROM sqlite_master WHERE type='table' AND name='llm_batches'"):
+    if batch_active and not client.query("SELECT name FROM sqlite_master WHERE type='table' AND name='llm_batches'"):
         msg = 'pre-flight: llm_batches が無い。migration 0044 を先に本番へ適用してから実行する(#284 のバッチ管理表)'
         if apply:
             raise Stop(1, msg)
@@ -371,7 +376,8 @@ def run_pipeline(client, *, stages=STAGES, limits=None, rounds=0, max_seconds=No
     state = {'final': 0, 'daily_cap': False, 'delib_progress': False, 'llm_down': None, 'llm_retry_at': 0, 'sel': {s: prio.Selector(priority) for s in ('fetch', 'judge')}}
     hb = Heartbeat(lease, clock)
     try:
-        start = preflight(client, apply, bookmark_fn, out, judge_active='judge' in active, llm_active=bool({'judge', 'deliberate', 'requalify'} & active))
+        start = preflight(client, apply, bookmark_fn, out, judge_active='judge' in active, llm_active=bool({'judge', 'deliberate', 'requalify'} & active),
+                          batch_active=bool({'judge', 'deliberate', 'requalify'} & active) and (batch_api is not None or (llm is None and apply)))
         n, prev = 0, start
         while True:
             n += 1

@@ -233,6 +233,14 @@ class BatchSession:
         try:
             batch = self.api.submit([{"custom_id": custom_id, "params": params}])
         except (Exception, SystemExit) as e:  # noqa: BLE001 - judge.http raises a plain SystemExit on an API error and AmbiguousRequest (a SystemExit subclass) on no answer; answered_with_error separates the two
+            if isinstance(e, SystemExit) and "ANTHROPIC_API_KEY" in str(e):
+                # judge.http's _headers raises a plain SystemExit when the key is not set, which answered_with_error
+                # would read as an API refusal (#284 review S6). It is a LOCAL configuration error: the API was never
+                # called, nothing was queued or billed, so releasing is right -- but the stop reason must not say
+                # "API refused". The original message is kept on the row and in the exception.
+                self.ledger.release(rid, f"batch not sent (local configuration): {e}"[:200])
+                self._mark(row, "failed", f"not sent (local configuration): {e}")
+                raise BatchRefused(f"not an API refusal (local configuration error; the API was never called): {e}"[:300]) from None
             if judge.answered_with_error(e):               # the API itself refused: nothing queued, nothing billed
                 self.ledger.release(rid, f"batch refused: {e}"[:200])
                 self._mark(row, "failed", f"refused: {e}")
@@ -256,7 +264,7 @@ class BatchSession:
         try:
             batch = self.api.status(row["batch_id"])
         except (Exception, SystemExit) as e:  # noqa: BLE001 - a status check is a read; a failure now (API error SystemExit included) is retried next run
-            self.log(f"batch: status of {row['batch_id']} failed ({type(e).__name__}); left submitted")
+            self.log(f"batch: status of {row['batch_id']} failed ({type(e).__name__}: {str(e)[:120]}); left submitted")
             return None, BATCH_PENDING
         status = batch.get("processing_status")
         if status != "ended":
@@ -267,7 +275,7 @@ class BatchSession:
         try:
             results = self.api.results(row["batch_id"], batch)
         except (Exception, SystemExit) as e:  # noqa: BLE001 - ended but unreadable now (API error SystemExit included): collect next run
-            self.log(f"batch: results of {row['batch_id']} failed ({type(e).__name__}); left submitted")
+            self.log(f"batch: results of {row['batch_id']} failed ({type(e).__name__}: {str(e)[:120]}); left submitted")
             return None, BATCH_PENDING
         mine = next((r for r in results if r.get("custom_id") == row["custom_id"]), None)
         if mine is None:
@@ -286,10 +294,14 @@ class BatchSession:
         if rtype == "expired" or rtype == "canceled":
             self._expire(row, f"batch result {rtype}")
             return None, BATCH_EXPIRED
-        # errored: not billed
-        err = res.get("error") or {}
-        msg = f"batch errored: {err.get('type', 'error')}: {err.get('message', '')}"[:200]
-        if row.get("ledger_id"):
-            self.ledger.release(row["ledger_id"], msg)
-        self._mark(row, "failed", msg)
-        return None, msg
+        if rtype == "errored":   # errored: not billed
+            err = res.get("error") or {}
+            msg = f"batch errored: {err.get('type', 'error')}: {err.get('message', '')}"[:200]
+            if row.get("ledger_id"):
+                self.ledger.release(row["ledger_id"], msg)
+            self._mark(row, "failed", msg)
+            return None, msg
+        # An unknown or missing result type (#284 review N5): what the API billed for it is unknowable, so the
+        # safe side is to release NOTHING and leave the row open (pending) -- the 25h sweep frees it eventually.
+        self.log(f"batch: {row['batch_id']} returned an unexpected result type ({rtype!r}); left submitted, reservation kept")
+        return None, BATCH_PENDING

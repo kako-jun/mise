@@ -324,6 +324,34 @@ class PartialFailureTests(Base):
         self.assertEqual(self.d1.batch_rows()[0]['status'], 'submitted')
         self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'reserve')
 
+    def test_results_api_error_stays_pending_and_submitted(self):
+        """#284 review N3: the results read failing with judge.http's plain SystemExit (an API error) is the
+        same 'collect next run' case as a connection error (the status side already had this test)."""
+        self.call()
+        self.api.end('msgbatch_1')
+        self.api.results_error = SystemExit('API error 500 on batches/msgbatch_1/results: overloaded')
+        msg, problem = self.call(session=self.new_session())
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(self.d1.batch_rows()[0]['status'], 'submitted')
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'reserve')
+
+    def test_unknown_result_type_releases_nothing_and_stays_pending(self):
+        """#284 review N5: an unexpected (or missing) result type is not 'errored' -- what was billed is
+        unknowable, so the reservation is kept and the row stays open (the 25h sweep frees it eventually)."""
+        for res in ({'type': 'mystery'}, {}):
+            d1, api = FakeD1(), FakeBatchAPI()
+            session = bs.BatchSession(d1, js.Ledger(d1, 'run-x'), api, self.logs.append)
+            session.call(stage='triage', identity_keys=['a.example/'], params=params('a'), model=MODEL,
+                         worst_usd=WORST, note='triagex1')
+            cid = d1.batch_rows()[0]['custom_id']
+            api.end('msgbatch_1', [{'custom_id': cid, 'result': res}])
+            msg, problem = bs.BatchSession(d1, js.Ledger(d1, 'run-y'), api, self.logs.append).call(
+                stage='triage', identity_keys=['a.example/'], params=params('a'), model=MODEL,
+                worst_usd=WORST, note='triagex1')
+            self.assertEqual((msg, problem), (None, bs.BATCH_PENDING), res)
+            self.assertEqual(d1.batch_rows()[0]['status'], 'submitted')
+            self.assertEqual(d1.ledger_rows()[0]['kind'], 'reserve')       # NOT released
+
     def test_results_error_stays_pending_and_submitted_then_collects(self):
         self.call()
         self.api.end('msgbatch_1')
@@ -426,12 +454,27 @@ class SubmitUnknownAndRefusedTests(Base):
 
     def test_submit_refused_releases_the_reservation_and_raises_batch_refused(self):
         self.api.submit_errors = [SystemExit('API error 401 on batches: invalid x-api-key')]
-        with self.assertRaises(bs.BatchRefused):
+        with self.assertRaises(bs.BatchRefused) as cm:
             self.call()
+        self.assertIn('invalid x-api-key', str(cm.exception))              # the refusal carries its cause (S6)
         row = self.row('failed')
         self.assertIn('refused', row['error'])
+        self.assertIn('invalid x-api-key', row['error'])                   # and the row keeps the original message
         led = self.d1.ledger_rows()
         self.assertEqual((led[0]['kind'], led[0]['cost_usd']), ('release', 0))   # the API refused: nothing billed
+
+    def test_missing_api_key_is_not_reported_as_an_api_refusal(self):
+        """#284 review S6: judge.http's _headers raises a plain SystemExit for an unset ANTHROPIC_API_KEY, which
+        answered_with_error() would classify as an API answer. It is a local configuration error (the API was
+        never called): the stop reason must say so, with the original message kept."""
+        self.api.submit_errors = [SystemExit('ANTHROPIC_API_KEY is not set (load it from the env file; see docs)')]
+        with self.assertRaises(bs.BatchRefused) as cm:
+            self.call()
+        self.assertIn('not an API refusal', str(cm.exception))
+        self.assertIn('ANTHROPIC_API_KEY is not set', str(cm.exception))
+        row = self.row('failed')
+        self.assertIn('ANTHROPIC_API_KEY is not set', row['error'])
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'release')      # nothing was sent: releasing is right
 
 
 class LimitAndBudgetTests(Base):
@@ -544,6 +587,41 @@ class StaleReserveTests(Base):
         d1.query("INSERT INTO llm_ledger (id,ts,kind,model,mode,cost_usd) "
                  "VALUES ('x', strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 hours'), 'reserve', ?, 'batch', 0.01)", [MODEL])
         self.assertEqual(eo.stale_reserves(d1), 1)
+
+    def test_stale_reserves_reraises_errors_that_are_not_a_missing_table(self):
+        """#284 review N6: the fallback is only for 'llm_batches does not exist'. A real SQL failure must
+        surface, not be misread as 'migration not applied'."""
+        class Broken:
+            def query(self, sql, params=()):
+                raise RuntimeError('near "WHERE": syntax error')
+        with self.assertRaises(RuntimeError):
+            eo.stale_reserves(Broken())
+
+
+class PreflightBatchGateTests(unittest.TestCase):
+    """#284 review N7: the llm_batches preflight gate applies only to runs that actually use the batch path.
+    A run with an injected llm= (the synchronous path) must not exit 1 over a missing llm_batches."""
+
+    def _d1_without_batches(self):
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from test_enrich_publish_stage import FakeD1 as FullD1
+        d1 = FullD1()
+        d1.db.execute('DROP TABLE llm_batches')
+        return d1
+
+    def test_preflight_skips_the_batches_check_on_the_sync_path(self):
+        out = []
+        eo.preflight(self._d1_without_batches(), True, lambda c: 'bm', out.append,
+                     judge_active=False, llm_active=True, batch_active=False)
+        self.assertFalse(any('llm_batches' in line for line in out))
+
+    def test_preflight_refuses_a_batch_run_without_llm_batches(self):
+        out = []
+        with self.assertRaises(eo.Stop) as cm:
+            eo.preflight(self._d1_without_batches(), True, lambda c: 'bm', out.append,
+                         judge_active=False, llm_active=True, batch_active=True)
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn('llm_batches', cm.exception.message)
 
 
 class MigrationTests(unittest.TestCase):
