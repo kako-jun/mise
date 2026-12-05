@@ -95,7 +95,14 @@ def open_batch_count(client):
 # ------------------------------------------------------------------ session (one stage run's submit / collect)
 class BatchSession:
     """ledger: judge_stage.Ledger (reserve / settle / release, duck-typed so this module never imports judge_stage).
-    Its BudgetExceeded / LedgerSettleError propagate unchanged."""
+    Its BudgetExceeded / LedgerSettleError propagate unchanged.
+
+    NOT thread-safe (#284 review N4): the judge stage shares one session across --judge-concurrency (up to 4)
+    worker threads. The plain counters (self.submits, self._swept) and the check-then-act sequences (the run
+    submit count / the open batch count, read in D1 and then acted on by an INSERT) can interleave, so under
+    concurrency the caps can overshoot by a few in-flight submits and the sweep can run twice (it is idempotent:
+    the second pass finds the rows already expired). The money itself cannot overshoot: Ledger.reserve is one
+    atomic INSERT ... WHERE against the month cap in D1, independent of this object."""
 
     def __init__(self, client, ledger, api, log=print):
         self.client, self.ledger, self.api, self.log = client, ledger, api, log
