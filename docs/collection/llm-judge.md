@@ -82,6 +82,24 @@ uv run python3 scripts/llm/recheck_stale.py --db var/frontier.sqlite   # var/rec
 - 台帳は読み取り専用で開き、何も変更しない。本番 D1 には接続しない。成果物はレポート（総件数・候補でない理由の内訳・候補ごとの根拠）と候補 SQL（サイトごとの DELETE 3 文、冪等）。
 - 候補 SQL は**提案**であり、人がレポートを確認してから通常の D1 手順で適用する。再点検自体は非掲載化をしない。
 
+### 初回投入の残件整理（`leftovers_report.py`、#132）
+
+2026-11-18 の初回投入（#48）で残った pending 88 件・取得失敗（failed）195 件・公的機関らしい 6 件・deferred 329 件の整理は、まず集計と一覧化だけを行う（承認/却下の適用・再取得・裏取りの最終判断は実台帳での運用作業で、この道具はしない）。
+
+```sh
+uv run python3 scripts/llm/leftovers_report.py --db var/frontier.sqlite   # var/leftovers/report.md を書く
+uv run python3 scripts/llm/leftovers_report.py --db var/frontier.sqlite --sample 30 --now 2026-12-05T00:00:00+00:00
+```
+
+- 台帳は読み取り専用で開き、何も変更しない。ネットワーク・本番 D1 には触れない。`--now` はバックオフ判定の基準時刻（省略時は現在時刻）。ISO 8601 として解釈され、日付のみ（例 `2026-12-05`）やオフセット付きの形も受理する（タイムゾーン無しは UTC とみなす）。比較前に台帳の書式（UTC・秒精度）へ直されるので、台帳の書式どおりに書かなくてよい。
+- レポートの内容: 台帳の状態別件数、pending の verdict × confidence 別件数と suspect の種別（spam_kind）別件数、現在の承認ポリシー（`approve_policy.explain()` を共用）での decision / reason 別件数、failed の原因別件数（`last_error` / `last_http_status` から DNS・接続・robots 不達・5xx 等に分類）と再取得可能な行の一覧、deferred の理由別件数、公的機関らしい pending の振り分け表、サンプル確認の記録表。
+- 手順（実台帳で人が行う）:
+  1. レポートを出し、件数が Issue #132 の内訳（pending 88・failed 195・公的機関らしい 6・deferred 329）と合うか突き合わせる。合わなければ台帳の不整合として記録する。
+  2. pending: レポート末尾のサンプル確認表（key 順に、母集団全体へ行き渡る等間隔で先頭と末尾を含む。固定の整数ステップで末尾側が系統的に落ちる抜き方はしない。score 順は使わない）に中身を見た結果（承認 / 却下 / 裏取りへ）を記入し、表を Issue #132 に貼る。基準（#124・#129）の調整はサンプル確認の結果を受けて別途決める。承認/却下の適用は `approve_policy.py --dry-run` → `--apply` と `review_state.py` で行い、この道具では行わない。
+  3. failed: 原因別件数を確認し、`scripts/pipeline/run.py fetch` で再取得する（選択条件は run.py のもの: 試行 3 回未満で `next_fetch_at` が過ぎた行。試行上限に達した行を戻すかどうかは人が決める）。ただし `run.py fetch` には key の指定が無く、一覧の行だけを選んで取ることはできない: `state='queued'` の新規行も一緒に取得されること、既定の `--limit 100` で打ち切られるため一覧の行が limit の外に落ちる場合は `--limit` を上げてから実行すること（レポートの再取得可能件数を目安にする）。
+  4. 公的機関らしい行: 振り分け表の出典1・出典2・到達確認の列を [public-bodies.md](public-bodies.md) の流儀（2 つ以上の独立した出典でホスト一致 + 到達確認）で埋め、「扱い」列に裏取り済み（通常の承認へ進める）か却下かを記入する。揃ったものは裏取り済みとして通常の承認へ進め、揃わないものは `review_state.py reject` で却下する。**裏取り「済み」の記録はこの表が兼ねる**: 「扱い」列まで埋めた振り分け表を Issue #132 に貼ることが記録であり、台帳や docs には別途「済み」の印を付けない（貼った表が正本。承認・却下の適用結果は台帳の `review_state` 側に残る）。
+  5. deferred: #50 の方針（共有サービス配下は当面載せない）に従い再判定しない。件数の確認だけを行う。
+
 ## 入力
 
 JSONL の1行が1候補: `id`, `url`, `title`, `meta_description`, `lang`, `body_excerpt`, `features`。LLM に渡るのは**この文章だけ**で、HTML は渡さない。決定論で決まるもの（ホスト、HTTP状態、広告タグ数、かな数 など）は `features` に入れるだけで、LLM に出させない。本文は `--body-limit`（既定9000字）で切る。複数ページを入れるときは `body_excerpt` 内に `--- page: URL ---` の区切りを置く。frontier 候補は本文冒頭300字が上限。
