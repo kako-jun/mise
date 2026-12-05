@@ -1,4 +1,4 @@
-// 猫コメント（#307、0046）の保存先と公開 API の読み取り口。生成側（別の周回）とは分離し、
+// 猫コメント（#307、0047）の保存先と公開 API の読み取り口。生成側（別の周回）とは分離し、
 // ここでは「表の制約」と「API が出す形（猫の固定順・検証・コメント無しでは欄ごと出さない）」だけを固定する。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,7 +24,7 @@ addComment.run('cmt-a', 'yomogi', 'よもぎの一言', '', 'h1', 'claude-haiku-
 addComment.run('cmt-a', 'shiro', '白猫の一言', 'Shiro says', 'h1', 'claude-haiku-5-5', '2026-12-05T00:00:00Z');
 addComment.run('cmt-a', 'kuro', '   ', null, 'h1', 'claude-haiku-5-5', '2026-12-05T00:00:00Z'); // 本文が空白だけ = 材料なしとして出さない
 
-test('0046: site_comments の制約（猫は 3 匹だけ・(site_id, cat) が主キー）', () => {
+test('0047: site_comments の制約（猫は 3 匹だけ・(site_id, cat) が主キー）', () => {
   assert.throws(() => addComment.run('cmt-a', 'mike', '三毛の文', null, 'h', 'm', '2026-12-05T00:00:00Z'), /CHECK/);
   assert.throws(() => addComment.run('cmt-a', 'shiro', '二重', null, 'h', 'm', '2026-12-05T00:00:00Z'), /UNIQUE|PRIMARY KEY/);
   assert.throws(() => db.prepare("INSERT INTO site_comments (site_id, cat, text_ja) VALUES ('cmt-b', 'shiro', NULL)").run(), /NOT NULL/);
