@@ -280,8 +280,8 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /class="note"/);
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
-  assert.match(screenHtml, /progress\.css\?v=6/);
-  assert.match(screenHtml, /progress\.js\?v=7/);
+  assert.match(screenHtml, /progress\.css\?v=7/);
+  assert.match(screenHtml, /progress\.js\?v=8/);
   // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
   assert.doesNotMatch(screenHtml, /右端の公開/);
   assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
@@ -315,11 +315,15 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenJs, /addEventListener\('keydown'/);
   assert.match(screenJs, /shiro/); assert.match(screenJs, /kuro/); assert.match(screenJs, /yomogi/);
   assert.match(screenCss, /\.council-cats/);
-  // 審議の3匹には、縦フィードの吹き出し(#307)と同型・同色の猫顔アイコンが付く
-  assert.match(screenJs, /catFaceSvg/);
-  assert.match(screenJs, /CAT_FACE/);
+  // 審議の3匹には、縦フィードの吹き出し(#307)と共通の画像生成アイコン(public/cat-icon-*.png)が付く
+  assert.match(screenJs, /catIconImg/);
+  assert.match(screenJs, /cat-icon-shiro\.png/);
+  assert.match(screenJs, /cat-icon-kuro\.png/);
+  assert.match(screenJs, /cat-icon-yomogi\.png/);
+  assert.doesNotMatch(screenJs, /CAT_FACE|catFaceSvg/);
   assert.match(screenJs, /council-icon/);
   assert.match(screenCss, /\.council-icon\{/);
+  assert.match(screenCss, /\.council-icon img\{/);
   // 絞り込みのボタン(絞り込む・クリア)は右寄せ
   assert.match(screenCss, /\.filters button\[type="submit"\]\{margin-left:auto\}/);
   // スマホ幅では横スクロール前提にしない: 表は1行=1カードに積み上げ、列見出しはセルの data-label で出す
@@ -342,7 +346,18 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenCss, /\.bg-cat-top\{[^}]*rotate\(180deg\)/);
   assert.doesNotMatch(screenCss, /\.paint-|\.cat-stripes/);
   assert.match(screenCss, /\.bg-cat-bl\{[^}]*opacity:\.13/);
-  assert.match(screenCss, /html\[data-theme="dark"\] \.bg-cat-bl\{opacity:\.40\}/);
+  // ダークでは黒猫を明るく持ち上げ、三角形の構図が両テーマで読めるようにする
+  assert.match(screenCss, /html\[data-theme="dark"\] \.bg-cat-bl\{opacity:\.5;filter:brightness\(2\.1\)\}/);
+  // 上の白猫は真上から見た頭部のみの素材で、表示幅は他の2匹とそろえ(460px)、
+  // 純白でない色味の素材をライトでも輪郭が読める濃さで置く
+  assert.match(screenCss, /\.bg-cat-top\{[^}]*width:min\(460px/);
+  assert.match(screenCss, /\.bg-cat-top\{[^}]*opacity:\.55/);
+  // 縦長(ポートレート)ではビューポートの比率に応じて猫を小さくし、3匹が重ならないようにする
+  assert.match(screenCss, /@media \(max-aspect-ratio:1\/1\)\{\s*\.bg-cat-top\{width:50vw/);
+  assert.match(screenCss, /@media \(max-aspect-ratio:1\/1\)\{[\s\S]*?\.bg-cat-bl\{width:46vw/);
+  assert.match(screenCss, /@media \(max-aspect-ratio:1\/1\)\{[\s\S]*?\.bg-cat-br\{width:46vw/);
+  // 表と上下のページャーの距離は詰めて上下でそろえる(表は上に余白を持たず、ページャーの padding でそろう)
+  assert.match(screenCss, /\.table-wrap\{overflow:auto;margin-top:0/);
 });
 
 test('GET /api/progress sets the browser API cache policy and database failures are not cached', async () => {

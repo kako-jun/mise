@@ -293,8 +293,8 @@ test('縦フィードの位置表示は押せない・読み上げ控えめ・�
 test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照する(キャッシュ版の上げ忘れ防止は変更時に手で上げる)', () => {
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
-  assert.ok(html.includes('/feed.css?v=36'), 'feed.css は ?v=36(#307 で吹き出しのスタイルを追加。main 側の ?v=35 より大きい)');
-  assert.ok(html.includes('/feed.js?v=45'), 'feed.js は ?v=45(#307 の吹き出し描画と #9 レビュー対応のローマ字変換がどちらも ?v=44 を名乗ったため、合体時に両側より大きい値へ再解決)');
+  assert.ok(html.includes('/feed.css?v=37'), 'feed.css は ?v=37(#53 で吹き出しアイコンを画像生成の PNG に差し替え。?v=36 より大きい)');
+  assert.ok(html.includes('/feed.js?v=46'), 'feed.js は ?v=46(#53 で吹き出しアイコンを画像生成の PNG に差し替え。?v=45 より大きい)');
   assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js は ?v=14(#307 で bubblesOf を追加。main 側の ?v=13 より大きい)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -924,8 +924,9 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間修正+#353+#260+#160合体+#307): feed.css の参照は ?v=36 ちょうどで、?v=35・?v=34・?v=33・?v=32・?v=31・?v=30・?v=29・?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=36'), 'feed.css?v=36 を参照する(#307 で吹き出しのスタイルを追加)');
+test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間修正+#353+#260+#160合体+#307+#53): feed.css の参照は ?v=37 ちょうどで、?v=36・?v=35・?v=34・?v=33・?v=32・?v=31・?v=30・?v=29・?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=37'), 'feed.css?v=37 を参照する(#53 で吹き出しアイコンを画像生成の PNG に差し替え)');
+  assert.ok(!html.includes('feed.css?v=36'), '#307 時点の ?v=36 が残っていない');
   assert.ok(!html.includes('feed.css?v=35'), '#160 合体時点の ?v=35 が残っていない');
   assert.ok(!html.includes('feed.css?v=34'), '#260 時点の ?v=34 が残っていない');
   assert.ok(!html.includes('feed.css?v=33'), '#260 初版時点の ?v=33 が残っていない');
@@ -940,14 +941,15 @@ test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間�
   assert.ok(!html.includes('feed.css?v=24'), '#318・#323・#319 側がそれぞれ付けた ?v=24 が残っていない');
   assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '36', '版数は 36(#307 で吹き出しのスタイルを追加)');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '37', '版数は 37(#53 で吹き出しアイコンを画像生成の PNG に差し替え)');
 });
 
-test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260+#160合体+#307+#9レビュー対応): feed-lib.js は ?v=14(#307 で bubblesOf を追加)、feed.js は ?v=45(#307 と #9 がどちらも ?v=44 を名乗ったため合体再解決)', () => {
+test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260+#160合体+#307+#9レビュー対応+#53): feed-lib.js は ?v=14(#307 で bubblesOf を追加)、feed.js は ?v=46(#53 で吹き出しアイコンを画像生成の PNG に差し替え)', () => {
   assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js?v=14 は #307 の版上げ(bubblesOf を追加)');
   assert.ok(!html.includes('/feed-lib.js?v=13'), '#353 時点の feed-lib.js?v=13 が残っていない');
   assert.ok(!html.includes('/feed-lib.js?v=12'), '#318 時点の feed-lib.js?v=12 が残っていない');
-  assert.ok(html.includes('/feed.js?v=45'), 'feed.js?v=45 は #307 と #9 の合体再解決の版上げ');
+  assert.ok(html.includes('/feed.js?v=46'), 'feed.js?v=46 は #53 の版上げ(吹き出しアイコンの差し替え)');
+  assert.ok(!html.includes('/feed.js?v=45'), '#307 と #9 の合体再解決時点の ?v=45 が残っていない');
   assert.ok(!html.includes('/feed.js?v=44'), '#307 と #9 がそれぞれ名乗った ?v=44 が残っていない');
   assert.ok(!html.includes('/feed.js?v=43'), '#160 と #260 の合体再解決時点の ?v=43 が残っていない');
   assert.ok(!html.includes('/feed.js?v=42'), '#160 と #260 がそれぞれ名乗った ?v=42 が残っていない');
@@ -1342,10 +1344,10 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#307+#9レビュー対応): フックのキャッシュ版数は feed.js?v=45 / feed.css?v=36 / feed-lib.js?v=14 に上がっている(TC-29。feed.js は #307 と #9 がどちらも ?v=44 を名乗ったため両側より大きい ?v=45 へ合体再解決、feed.css は #307 の ?v=36、feed-lib.js は #307 の ?v=14)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#307+#9レビュー対応+#53): フックのキャッシュ版数は feed.js?v=46 / feed.css?v=37 / feed-lib.js?v=14 に上がっている(TC-29。feed.js と feed.css は #53 の吹き出しアイコン差し替えで版上げ、feed-lib.js は #307 の ?v=14)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=45'), 'feed.js は v=45');
-  assert.ok(hook.includes('/feed.css?v=36'), 'feed.css は v=36');
+  assert.ok(hook.includes('/feed.js?v=46'), 'feed.js は v=46');
+  assert.ok(hook.includes('/feed.css?v=37'), 'feed.css は v=37');
   assert.ok(hook.includes('/feed-lib.js?v=14'), 'feed-lib.js は v=14');
 });
 
@@ -2132,6 +2134,13 @@ test('feed.js(#307): 吹き出しは bubblesOf が空でないカードだけに
   assert.match(appJs, /row\.style\.setProperty\('--bubble-delay', L\.bubbleDelayMs\(idx\) \+ 'ms'\)/);
   assert.match(appJs, /bb\.textContent = b\.text/, 'セリフは textContent(HTML として解釈しない)');
   assert.match(appJs, /const AUTO_ADVANCE_MS = 12000;/, '自動送り 12 秒は不変');
+  // 吹き出しの顔アイコンは、進捗ページの審議詳細(#53)と共通の画像生成アイコン(public/cat-icon-*.png)
+  assert.match(appJs, /catIconImg/);
+  assert.match(appJs, /cat-icon-shiro\.png/);
+  assert.match(appJs, /cat-icon-kuro\.png/);
+  assert.match(appJs, /cat-icon-yomogi\.png/);
+  assert.doesNotMatch(appJs, /CAT_FACE|catFaceSvg/);
+  assert.match(css, /#feed \.f-bubble-icon img \{/);
 });
 
 test('feed.css(#307): 吹き出しの出現アニメーションは no-preference の内側だけ。隠す opacity: 0 も同じ', () => {
