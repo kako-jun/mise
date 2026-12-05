@@ -115,6 +115,12 @@ class RunnerStopped(unittest.TestCase):
         code, _ = self.run_with_nofetch_stats({'selected': 0, 'moved': 0, 'held': 0, 'lookup_failed': 0, 'verify_failed': 0, 'stopped': None})
         self.assertEqual(code, 0)
 
+    def test_verify_failed_wins_over_stopped(self):
+        # 中断以前の行で verify_failed が立っていたら、データ不整合(exit 1)をレート制限(exit 3)に隠さない
+        code, text = self.run_with_nofetch_stats({'selected': 2, 'moved': 0, 'held': 0, 'lookup_failed': 0, 'verify_failed': 1, 'stopped': 'WDQS 429'})
+        self.assertEqual(code, 1)
+        self.assertIn('verify', text)
+
 
 class Migration0045(unittest.TestCase):
     def test_applies_to_a_fresh_candidates_table_and_preserves_rows(self):

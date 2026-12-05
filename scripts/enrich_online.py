@@ -255,10 +255,12 @@ def run_round(client, n, active, limits, apply, out, *, budget_month, concurrenc
         guard_lease()
         res['nofetch'] = nofetch_stage.run(client, limit=limits['nofetch'], apply=apply, log=out, heartbeat=beat)
         selected += res['nofetch'].get('moved', 0)   # 保留(held)は状態が動かないので進捗に数えない
-        if res['nofetch'].get('stopped'):
-            raise Stop(3, f'nofetch: Wikidata のレート制限で止まった: {res["nofetch"]["stopped"]}(制限中と完了をスケジューラが区別できるよう、取得・判定段の 429 と同じ exit 3)')
+        # verify_failed を stopped より先に見る: 中断以前の行で読み戻し検証が不一致だった場合、データ不整合の
+        # 合図(exit 1)をレート制限(exit 3)に隠さない(取得段の verify_failed も段の停止より先に判定する流儀)
         if res['nofetch'].get('verify_failed'):
             raise Stop(1, f'nofetch: 読み戻し検証が {res["nofetch"]["verify_failed"]} 件不一致(ログの verify failed の行を確認)')
+        if res['nofetch'].get('stopped'):
+            raise Stop(3, f'nofetch: Wikidata のレート制限で止まった: {res["nofetch"]["stopped"]}(制限中と完了をスケジューラが区別できるよう、取得・判定段の 429 と同じ exit 3)')
     guard_on = True
     if ({'judge', 'deliberate'} & active) and apply and judge_unapproved_window(client):
         guard_on = False
