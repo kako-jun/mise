@@ -27,7 +27,7 @@ import discover_online as do
 from enrich import council_stage, deliberate_stage, fetch_stage, judge_stage, nofetch_stage, priority as prio, publish_stage
 
 STAGES = ('fetch', 'nofetch', 'judge', 'deliberate', 'requalify', 'publish', 'council')
-DEFAULT_LIMITS = {'fetch': 60, 'nofetch': 30, 'judge': 30, 'deliberate': 20, 'requalify': 20, 'publish': 60, 'council': 200}
+DEFAULT_LIMITS = {'fetch': 60, 'nofetch': 30, 'judge': 30, 'deliberate': 20, 'requalify': 20, 'publish': 60}   # council は全件投影(消えた行の削除まで含む)ため件数上限を持たない(--<段>-limit の生成対象にもしない)
 STATES = ('discovered', 'queued', 'fetched', 'reviewing', 'candidate', 'approved', 'rejected', 'failed', 'blocked', 'published')
 LEASE_KEY = 'enrich'
 LEASE_TTL = 1800
@@ -180,7 +180,7 @@ def fmt_summary(start, end, out):
         out(f'  {s:<12}{a:>9}{b:>9}{b - a:>+9}')
 
 
-def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=None, nofetch_active=False, batch_active=None):
+def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=None, nofetch_active=False, batch_active=None, council_active=False):
     llm_active = judge_active if llm_active is None else llm_active   # reserve 行の検査は LLM を使う段(判定・合議)があるとき
     batch_active = llm_active if batch_active is None else batch_active   # llm_batches の検査はバッチ経路を使う実行だけ(#284 レビュー N7: llm= 差し込みの同期経路では要らない)
     counts = progress_counts(client)
@@ -218,6 +218,11 @@ def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=Non
         out('WARNING ' + msg)
     if batch_active and not client.query("SELECT name FROM sqlite_master WHERE type='table' AND name='llm_batches'"):
         msg = 'pre-flight: llm_batches が無い。migration 0044 を先に本番へ適用してから実行する(#284 のバッチ管理表)'
+        if apply:
+            raise Stop(1, msg)
+        out('WARNING ' + msg)
+    if council_active and not client.query("SELECT name FROM sqlite_master WHERE type='table' AND name='council_posts'"):
+        msg = 'pre-flight: council_posts が無い。migration 0046 を先に本番へ適用してから実行する'
         if apply:
             raise Stop(1, msg)
         out('WARNING ' + msg)
@@ -395,7 +400,7 @@ def run_pipeline(client, *, stages=STAGES, limits=None, rounds=0, max_seconds=No
     hb = Heartbeat(lease, clock)
     try:
         start = preflight(client, apply, bookmark_fn, out, judge_active='judge' in active, llm_active=bool({'judge', 'deliberate', 'requalify'} & active),
-                          nofetch_active='nofetch' in active,
+                          nofetch_active='nofetch' in active, council_active='council' in active,
                           batch_active=bool({'judge', 'deliberate', 'requalify'} & active) and (batch_api is not None or (llm is None and apply)))
         n, prev = 0, start
         while True:
@@ -482,7 +487,7 @@ def main(argv=None, *, client=None, **inject):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--stages', default=','.join(STAGES), help='fetch,nofetch,judge,deliberate,requalify,publish,council のうち回す段(カンマ区切り。council は審議コーナーの公開投影で件数上限を使わない)')
     ap.add_argument('--limit', type=int, default=None, help='全段共通の 1 回あたりの件数(段別指定が優先)')
-    for s in STAGES:
+    for s in DEFAULT_LIMITS:   # 件数上限を持つ段だけ(DEFAULT_LIMITS に無い council は --council-limit を作らない)
         ap.add_argument(f'--{s}-limit', type=int, default=None, help=f'{s} 段の 1 回あたりの件数(既定 {DEFAULT_LIMITS[s]})')
     ap.add_argument('--rounds', type=int, default=0, help='回数。0 = 残りが無くなるか停止条件まで')
     ap.add_argument('--max-seconds', type=float, default=None, help='この秒数を超えたら次の回に入らず終了')
@@ -501,7 +506,7 @@ def main(argv=None, *, client=None, **inject):
     if not stages or any(s not in STAGES for s in stages):
         ap.error(f'--stages は {",".join(STAGES)} のカンマ区切り')
     limits = {}
-    for s in STAGES:
+    for s in DEFAULT_LIMITS:
         v = getattr(a, f'{s}_limit')
         v = a.limit if v is None else v
         limits[s] = DEFAULT_LIMITS[s] if v is None else v
