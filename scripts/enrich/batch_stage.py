@@ -11,11 +11,22 @@ collected. errored / expired / canceled requests are not billed by the API, so t
 fails raises the ledger's LedgerSettleError unchanged (the reservation stays; the runner stops with exit 5).
 
 No double submit: before submitting, an unfinished llm_batches row with the same input_hash (the hash of the exact params)
-is collected / polled instead. A batch that is not ended yet yields the problem BATCH_PENDING: the caller leaves its rows
-claimed ('reviewing' / the deliberation lease) and moves on to other rows; a later run re-enters the same call, finds the
-llm_batches row and collects it then. Resend condition: the API reports the request expired / canceled, or a row stays
-'submitted' / 'submit_unknown' for more than EXPIRY_HOURS (the API's own limit is 24h, +1h grace) -- then the reservation
-is released, the row is marked 'expired' and the request may be submitted again.
+is collected / polled instead. The params hash alone is NOT enough (#284 review): the judge chunk is built from the fetch
+order of the moment, so the same candidate row can land in a differently composed chunk (different params, different hash)
+on a later run. call() therefore ALSO looks up an unfinished row of the same stage whose identity_keys overlap the
+caller's: if one exists it is polled / collected instead of submitting anything new, so a row that was already sent is
+never sent twice just because the chunk boundary moved. A batch that is not ended yet yields the problem BATCH_PENDING:
+the caller leaves its rows claimed ('reviewing' / the deliberation lease) and moves on to other rows; a later run
+re-enters the same call, finds the llm_batches row and collects it then. Resend condition: the API reports the request
+expired / canceled, or a row stays 'submitted' / 'submit_unknown' for more than EXPIRY_HOURS (the API's own limit is 24h,
++1h grace) -- then the reservation is released, the row is marked 'expired' and the request may be submitted again.
+
+Orphan sweep: an unfinished row whose params are never built again (the chunk moved on, the row left the queue) would
+otherwise sit open forever -- its reservation is excluded from the runner's stale-reserve guard, so nothing would ever
+free it and open rows could pile up to MAX_OPEN_BATCHES and jam the stage for good. Every BatchSession therefore sweeps
+llm_batches ONCE, on its first call: every open row older than EXPIRY_HOURS is expired (reservation released), whether
+or not any later call would have re-entered its hash. The sweep is what guarantees the 25h release happens even when
+the same request is never asked for again.
 """
 import hashlib
 import json
@@ -89,6 +100,7 @@ class BatchSession:
     def __init__(self, client, ledger, api, log=print):
         self.client, self.ledger, self.api, self.log = client, ledger, api, log
         self.submits = 0
+        self._swept = False
 
     # -- bookkeeping rows
     def _insert(self, row):
@@ -108,6 +120,41 @@ class BatchSession:
             "ORDER BY created_at DESC LIMIT 1", [input_hash])
         return rows[0] if rows else None
 
+    def _open_row_for_keys(self, stage, identity_keys):
+        """The oldest unfinished row of this stage whose sent rows overlap identity_keys (chunk-boundary drift, #284):
+        its batch already carries (some of) these rows, so it must be collected, never duplicated by a new submit."""
+        want = set(identity_keys)
+        if not want:
+            return None
+        rows = self.client.query(
+            "SELECT * FROM llm_batches WHERE stage=? AND status IN ('submitted','submit_unknown') ORDER BY created_at, custom_id",
+            [stage])
+        for r in rows:
+            try:
+                keys = json.loads(r.get("identity_keys") or "[]")
+            except ValueError:
+                continue
+            if want & set(keys):
+                return r
+        return None
+
+    def sweep_stale(self):
+        """Expire EVERY open row older than EXPIRY_HOURS (reservation released), not only the one a call re-enters.
+        -> the number expired. A release that fails raises LedgerSettleError (exit 5), like any other expiry."""
+        rows = self.client.query(
+            "SELECT * FROM llm_batches WHERE status IN ('submitted','submit_unknown') "
+            f"AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{EXPIRY_HOURS} hours') ORDER BY created_at")
+        for r in rows:
+            self._expire(r, f"open for over {EXPIRY_HOURS}h; swept without a re-entering call")
+        if rows:
+            self.log(f"batch: swept {len(rows)} stale open batch row(s) older than {EXPIRY_HOURS}h")
+        return len(rows)
+
+    def _sweep_once(self):
+        if not self._swept:
+            self._swept = True
+            self.sweep_stale()
+
     def _stuck(self, row):
         rows = self.client.query("SELECT 1 AS x FROM llm_batches WHERE batch_id=? AND custom_id=? "
                                  f"AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{EXPIRY_HOURS} hours')",
@@ -125,6 +172,7 @@ class BatchSession:
     def call(self, *, stage, identity_keys, params, model, worst_usd, note):
         """-> (msg | None, problem | None). problem == BATCH_PENDING when the batch has not ended yet."""
         ih = params_hash(params)
+        self._sweep_once()             # orphan rows are freed even if nobody ever re-enters their hash again
         for _attempt in range(2):      # at most one resend per call (after an expiry)
             row = self._pending_row(ih)
             if row is not None:
@@ -134,6 +182,12 @@ class BatchSession:
                 if problem != BATCH_EXPIRED:
                     return msg, problem
                 continue               # expired: fall through and submit again
+            other = self._open_row_for_keys(stage, identity_keys)
+            if other is not None:      # the chunk moved, but these rows are already in an unfinished batch: collect it, do not resend
+                msg, problem = self._poll(other, note)
+                if problem != BATCH_EXPIRED:
+                    return msg, problem
+                continue
             return self._submit(stage, identity_keys, params, model, worst_usd, note, ih)
         return None, BATCH_PENDING
 

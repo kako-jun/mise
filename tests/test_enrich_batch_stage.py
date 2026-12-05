@@ -529,6 +529,85 @@ class MigrationTests(unittest.TestCase):
         db.close()
 
 
+class ChunkDriftAndSweepTests(Base):
+    """#284 review M1: the judge chunk is built from the fetch order of the moment, so its composition can drift
+    between runs. A row already sent must not be sent again under a different params hash, and an open row nobody
+    ever re-enters must still be freed (otherwise open rows pile up to MAX_OPEN_BATCHES and jam the stage)."""
+
+    def test_changed_chunk_does_not_resend_a_row_already_in_an_open_batch(self):
+        keys1 = [f'k{i}.example/' for i in range(1, 6)]
+        msg, problem = self.session.call(stage='triage', identity_keys=keys1, params=params('chunk-1'),
+                                         model=MODEL, worst_usd=WORST, note='triagex5')
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        # the next run builds a DIFFERENT chunk (different params / hash) that shares rows k3..k5 with the open batch
+        keys2 = [f'k{i}.example/' for i in range(3, 8)]
+        msg, problem = self.new_session().call(stage='triage', identity_keys=keys2, params=params('chunk-2'),
+                                               model=MODEL, worst_usd=WORST, note='triagex5')
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))         # the whole new chunk waits for the old batch
+        self.assertEqual(len(self.api.submits), 1)                         # nothing was sent twice
+        self.assertEqual(len(self.d1.ledger_rows()), 1)                    # and nothing reserved twice
+        self.assertEqual(len(self.d1.batch_rows()), 1)
+
+    def test_changed_chunk_collects_the_old_batch_when_it_ends(self):
+        keys1 = [f'k{i}.example/' for i in range(1, 6)]
+        self.session.call(stage='triage', identity_keys=keys1, params=params('chunk-1'),
+                          model=MODEL, worst_usd=WORST, note='triagex5')
+        self.api.end('msgbatch_1')
+        keys2 = [f'k{i}.example/' for i in range(3, 8)]
+        msg, problem = self.new_session().call(stage='triage', identity_keys=keys2, params=params('chunk-2'),
+                                               model=MODEL, worst_usd=WORST, note='triagex5')
+        self.assertIsNone(problem)
+        self.assertIsNotNone(msg)                                          # the old batch's answer is collected...
+        self.assertEqual(len(self.api.submits), 1)                         # ...instead of submitting the new chunk
+        self.assertEqual(self.row('collected')['batch_id'], 'msgbatch_1')
+        self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'call')
+
+    def test_open_row_of_another_stage_with_the_same_keys_does_not_block(self):
+        self.session.call(stage='triage', identity_keys=['k1.example/'], params=params('t'),
+                          model=MODEL, worst_usd=WORST, note='triagex1')
+        msg, problem = self.new_session().call(stage='describe', identity_keys=['k1.example/'], params=params('d'),
+                                               model=MODEL, worst_usd=WORST, note='describex1')
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 2)                         # a different stage is a different request
+
+    def test_orphan_open_row_is_swept_by_an_unrelated_call_after_25h(self):
+        self.session.call(stage='triage', identity_keys=['orphan.example/'], params=params('orphan'),
+                          model=MODEL, worst_usd=WORST, note='triagex1')
+        self.age_batches(26)
+        # no call ever re-enters the orphan's hash or keys again; an unrelated call's session sweep must free it
+        msg, problem = self.new_session().call(stage='triage', identity_keys=['new.example/'], params=params('new'),
+                                               model=MODEL, worst_usd=WORST, note='triagex1')
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 2)
+        rows = self.d1.batch_rows()
+        self.assertEqual([r['status'] for r in rows], ['expired', 'submitted'])
+        led = {r['id']: r for r in self.d1.ledger_rows()}
+        self.assertEqual(led[rows[0]['ledger_id']]['kind'], 'release')    # the orphan's reservation was released
+
+    def test_sweep_frees_the_open_batch_cap_so_the_stage_cannot_jam(self):
+        for i in range(bs.MAX_OPEN_BATCHES):
+            self.d1.query(
+                "INSERT INTO llm_batches (batch_id,custom_id,stage,run,identity_keys,input_hash,model,ledger_id,"
+                "reserved_usd,status,created_at,updated_at) VALUES (?,?, 'triage','old','[]',?, ?, NULL, 0,"
+                "'submit_unknown', strftime('%Y-%m-%dT%H:%M:%SZ','now','-26 hours'), strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+                [f'stale-{i}', f'sc{i}', bs.params_hash({'stale': i}), MODEL])
+        self.assertEqual(bs.open_batch_count(self.d1), bs.MAX_OPEN_BATCHES)
+        msg, problem = self.call()                                         # the sweep runs before the cap is checked
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 1)                         # submitted: the cap was freed, no jam
+        self.assertEqual(len([r for r in self.d1.batch_rows() if r['status'] == 'expired']), bs.MAX_OPEN_BATCHES)
+
+    def test_sweep_leaves_young_open_rows_alone(self):
+        self.session.call(stage='triage', identity_keys=['young.example/'], params=params('young'),
+                          model=MODEL, worst_usd=WORST, note='triagex1')
+        self.age_batches(24)
+        self.new_session().call(stage='triage', identity_keys=['other.example/'], params=params('other'),
+                                model=MODEL, worst_usd=WORST, note='triagex1')
+        rows = self.d1.batch_rows()
+        self.assertEqual([r['status'] for r in rows], ['submitted', 'submitted'])
+        self.assertTrue(all(r['kind'] == 'reserve' for r in self.d1.ledger_rows()))
+
+
 class JudgeStageWiringTests(Base):
     def test_judge_stage_call_uses_the_batch_path_when_batch_api_is_set(self):
         def sync_llm(params):
