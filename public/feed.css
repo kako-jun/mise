@@ -39,7 +39,8 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
 #feed .f-surf-cat { display: block; flex: none; overflow: visible; }
 #feed .f-surf-text { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
 #feed .f-surf-label { font-size: 10px; line-height: 1; letter-spacing: .04em; color: #ffe9c4; text-shadow: 0 0 3px rgba(0,0,0,.9), 0 1px 2px rgba(0,0,0,.9); white-space: nowrap; }
-#feed .f-surf-num { display: block; font: 12px/1 "MISE Dot Digits", ui-monospace, monospace; letter-spacing: 0; color: #ffd24a; text-shadow: 0 1px 0 #7a3c00, 0 0 8px rgba(255,170,40,.45); font-variant-numeric: tabular-nums; transform-origin: right center; }
+/* 幅はドット書体の 6 桁分を固定で予約する(#332。実測: ドット書体は 1 桁 = 1em ちょうど。12px で 6 桁 = 72px)。幅を内容任せにすると、代替書体(ui-monospace。6 桁 43.4px)から font-display: swap で差し替わる瞬間にテキスト列が広がり、隣の猫ががくっと動く。固定幅なら書体が差し替わってもレイアウトは動かない(代替表示の間は字が中央に寄るだけ)。em 指定なので 380px 以下の 10px でも比例して縮む(6 桁 = 60px)。なお padStart(6, '0') は最小 6 桁の指定なので、累計が 7 桁以上になると字形はこの 6em の予約幅から左右へ対称にはみ出す(text-align: center のため)。予約幅自体は固定のままなので、レイアウトは崩れず猫も動かない */
+#feed .f-surf-num { display: block; width: 6em; text-align: center; font: 12px/1 "MISE Dot Digits", ui-monospace, monospace; letter-spacing: 0; color: #ffd24a; text-shadow: 0 1px 0 #7a3c00, 0 0 8px rgba(255,170,40,.45); font-variant-numeric: tabular-nums; transform-origin: right center; }
 /* 波(周期60px・左へ進む崩れる波の断面)・ボードの上下と傾き・しぶき・しっぽは 3.3s で同期。設計の主眼は「坂っぽさ」: サーフィンは常に坂状になった波の斜面に乗っているものなので、(1) 波の基本形を直角三角形にし、常時およそ 20° の斜面を持つこと、(2) ボードがどの位相でも水平(0°)に戻らず常にその坂に沿って傾いていること、の 2 点を一体で設計する。
    波の基本形は直角三角形: フェイスは谷 u31(y27) からクレスト中心 u50(y20) まで上昇 7px / 水平 19列 = 勾配 0.368/列 → atan で 20.2°(直角三角形の斜辺)。クレスト直後は急落で、u52 y21、u53 y23、u54 y25、u55 y27 と、plateau 末尾 u51 (y20) を起点に 7px/4列 ≒ 60° で落ちる(直角三角形の垂直辺側)。フェイス上にはうねりとして 1px の窪みが 1 か所ある(u39 で y24 のあと u40〜41 で y25 に戻り、u42 で y24 に復帰)。谷区間(u55〜次の u30)は y25〜27 の小さなうねりで段を刻み、表面プロファイルの平坦ランはタイル全域で最大 3 列に抑え、長い棚を作らない。クレスト plateau は u49〜51(y20)。
    泡キャップ(y19, u47〜53)の中心も u=50 で、本体 plateau と同心。クレスト中心がボード中心(x=20)の下を通過するのは flow の変位が 30px のときで、flow は steps(60) で 1px 刻みに進むため変位は整数 px にしかならず、通過位相は 30/60 = 50.0% ちょうどに来る。bob のピーク(最大の持ち上げ・右上がり最大 -16°)を 50% に合わせた。
@@ -131,8 +132,10 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
 #feed .f-long { margin: 0; font-size: 14px; line-height: 1.75; opacity: .95; cursor: pointer; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 #feed .f-cap.is-open .f-long { display: block; max-height: 34dvh; overflow-y: auto; overscroll-behavior: contain; padding-right: 6px; cursor: default; scrollbar-width: thin; }
 #feed .f-more { padding: 4px 0; border: 0; background: transparent; color: #ffcfa5; font-size: 13px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-#feed .f-tags { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 18px 12px; font-size: 12px; }
-@media (orientation: landscape) and (max-height: 500px) { #feed .f-tags { row-gap: 2px; } } /* 横向きは縦が足りない。重なりより『もっと見る』を押せることを優先 */
+/* 行間(10px)は直前の要素(カテゴリ、長い紹介文がある場合はその欄)との間隔(.f-body の gap 8px + margin-top 6px = 14px)より狭くする(近接の原則。グループ内 < グループ間)。
+   row-gap の下限は 10px: 9px では次行のタップ範囲(縦 36px。#238)の上端が前行の行ボックス下端に接して余裕が 0 になり、8px 以下では食い込むため、1px の余裕を残す */
+#feed .f-tags { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 10px 12px; font-size: 12px; }
+@media (orientation: landscape) and (max-height: 500px) { #feed .f-tags { row-gap: 2px; } } /* 横向きは縦が足りない。重なりより『もっと見る』を押せることを優先。margin-top 6px は横向きでも維持し、直前の要素との間隔 14px は両向き共通とする(近接の原則は向きに依らない) */
 /* リンク色は f-more と同じ。押せる範囲は縦 36px(padding 9px + 行 18px。見た目は margin の負値で据え置き。#238) */
 #feed .f-tag, #feed .f-tag:visited { display: inline-block; padding: 9px 0; margin: -9px 0; line-height: 18px; color: #ffcfa5; text-decoration: underline; text-underline-offset: 3px; }
 #feed .f-tag::before { content: '#'; display: inline-block; text-decoration: none; opacity: .7; } /* inline-block で下線の伝播を切る */

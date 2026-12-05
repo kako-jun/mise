@@ -2,8 +2,10 @@
 // DOM の実測は実ブラウザで行う（PR に記録）。ここでは表示ホスト名の変換と、構造・CSS の取り決めを静的に守らせる。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
+import workerApp from '../src/index.js';
 
 const read = f => readFileSync(new URL('../' + f, import.meta.url), 'utf8');
 const hostJs = read('public/site-host.js'), css = read('public/style.css'), app = read('public/app.js');
@@ -128,4 +130,72 @@ test('カテゴリ見出し行: 中点とフォルダ絵（mask・currentColor�
   assert.match(css, /@media \(forced-colors: active\) \{[^}]*\.site-icon\.cat-icon[^}]*\.site-bullet::before[^}]*background: CanvasText;[^}]*forced-color-adjust: none;/);
   assert.doesNotMatch(css, /\.category::before/); // 旧い文字の中点は持たない
   assert.doesNotMatch(css, /\.category \{[^}]*padding-left/);
+});
+
+// サイト名の表示短縮（#267）: 可視テキスト（リンク文字・ピックアップのステータス行）だけを短縮し、正式名は aria-label・title にフルで残す
+test('表示名(#267): 一覧のリンク文字とピックアップのステータス行は siteDisplayName 経由（共有 JS が無い場合は短縮せず正式名を出す）', () => {
+  assert.match(app, /const siteDisplayName = site => globalThis\.MiseSiteDisplayName \? globalThis\.MiseSiteDisplayName\(site, language\) : siteName\(site\);/);
+  const i = app.indexOf('function renderSite');
+  const body = app.slice(i, app.indexOf('target.append(li)', i));
+  assert.match(body, /const displayName=siteDisplayName\(site\); a\.textContent=displayName;/); // リンクの可視テキストは短縮
+  assert.match(body, /newTabButton\(href,siteName\(site\)\)/); // 新規タブボタンの aria-label・title は正式名フル
+  assert.match(app, /pickStatus\.textContent=`\$\{t\('picks'\)\} \$\{pickIndex%n\+1\} \/ \$\{n\}: \$\{siteDisplayName\(pickedSites\[pickIndex%n\]\)\}`;/); // ピックアップのステータス行も可視テキストなので短縮
+});
+
+test('表示名(#267): SSR のリンク文字は esc(MiseSiteDisplayName(s.name_en || s.name)) の形で、共有 JS を import で読む', () => {
+  const seo = read('src/seo.js');
+  assert.match(seo, /import '\.\.\/public\/site-name\.js';/);
+  assert.match(seo, /esc\(globalThis\.MiseSiteDisplayName\(s\.name_en \|\| s\.name\)\)/);
+});
+
+// SSR の実行テスト（上の静的マッチだけでは「短縮→esc の順で実体参照が割れない」ことを固定できないため、実コード経路で確かめる）。
+// 土台は tests/feed-entry.test.mjs と同じ: Workers の HTMLRewriter の #id に対する処理だけを Node で再現し、実 DB（migrations 適用済み）で app を叩く。
+globalThis.HTMLRewriter = class {
+  handlers = [];
+  on(sel, handler) { if (/^#[\w-]+$/.test(sel) && handler.element) this.handlers.push([sel.slice(1), handler.element]); return this; }
+  transform(res) {
+    const handlers = this.handlers;
+    return new Response(new ReadableStream({ async start(ctl) {
+      let html = await res.text();
+      for (const [id, fn] of handlers) {
+        html = html.replace(new RegExp(`<([a-z0-9]+)([^>]*\\sid="${id}"[^>]*)>([\\s\\S]*?)<\\/\\1>`), (all, tag, attrs, body) => {
+          const a = new Map([...attrs.matchAll(/\s([\w-]+)(?:="([^"]*)")?/g)].map(m => [m[1], m[2] ?? '']));
+          fn({
+            setAttribute: (k, v) => a.set(k, String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;')),
+            removeAttribute: k => a.delete(k),
+            setInnerContent: (v, opts) => { if (opts?.html) body = v; },
+            append() {},
+          });
+          return `<${tag}${[...a].map(([k, v]) => v === '' && k === 'hidden' ? ` ${k}` : ` ${k}="${v}"`).join('')}>${body}</${tag}>`;
+        });
+      }
+      ctl.enqueue(new TextEncoder().encode(html)); ctl.close();
+    } }), { status: res.status, headers: res.headers });
+  }
+};
+const ssrDb = new DatabaseSync(':memory:');
+ssrDb.exec('CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT, applied_at TEXT)');
+const MIG = new URL('../migrations/', import.meta.url);
+for (const f of readdirSync(MIG).filter(f => f.endsWith('.sql')).sort()) ssrDb.exec(readFileSync(new URL(f, MIG), 'utf8'));
+const ssrD1 = { prepare: sql => { const mk = args => ({ bind: (...a) => mk(a), all: async () => ({ results: ssrDb.prepare(sql).all(...args) }), first: async () => ssrDb.prepare(sql).get(...args) }); return mk([]); }, batch: async stmts => Promise.all(stmts.map(s => s.all())) };
+const ssrAssets = { fetch: async () => new Response(read('public/index.html'), { headers: { 'content-type': 'text/html' } }) };
+const ssrHtml = async p => { const r = await workerApp.request(p, { redirect: 'manual' }, { DB: ssrD1, ASSETS: ssrAssets }); assert.equal(r.status, 200, p); return r.text(); };
+
+test('表示名(#267) SSR 実行: & を含む長い名前は、短縮された後に esc され、実体参照が途中で割れない', async () => {
+  ssrDb.exec("INSERT INTO categories VALUES ('test-ssr-name',NULL,'テスト','Test SSR Name',999)");
+  const add = ssrDb.prepare('INSERT INTO sites (id,url,name,description_ja,country_code,region_code) VALUES (?,?,?,?,?,?)');
+  const join = ssrDb.prepare('INSERT INTO site_categories (site_id,category_id) VALUES (?,?)');
+  // 節切りされず 40 文字で切る経路: 先頭 40 文字の中に & があり、esc を先にすると &amp; の途中（41 文字目付近）で切れてしまう形
+  add.run('amp-cap', 'https://amp-cap.example/', 'Tom & Jerry ' + 'x'.repeat(40), 'fixture', 'JP', 'JP-13');
+  join.run('amp-cap', 'test-ssr-name');
+  // 先頭節だけに節切りされる経路: 先頭節の中に & がある形
+  add.run('amp-clause', 'https://amp-clause.example/', 'Fish & Chips | Tasty seafood dishes and more from the harbour', 'fixture', 'JP', 'JP-13');
+  join.run('amp-clause', 'test-ssr-name');
+  const html = await ssrHtml('/all/?category=test-ssr-name');
+  const anchors = [...html.matchAll(/<span class="site-title"><a href="[^"]*">([^<]*)<\/a>/g)].map(m => m[1]);
+  // 短縮（コードポイント 40 文字＋…）→ esc の順なので、& は丸ごと &amp; になり、参照の途中で切れた欠片（&am… 等）は出ない
+  assert.ok(anchors.includes('Tom &amp; Jerry ' + 'x'.repeat(28) + '…'), anchors.join(' / '));
+  assert.ok(anchors.includes('Fish &amp; Chips'), anchors.join(' / '));
+  assert.doesNotMatch(html, /&(?:a|am|amp)?…/); // 切断で生じた実体参照の欠片
+  assert.doesNotMatch(html, /Tom & Jerry|Fish & Chips/); // 生の & のまま出ていない
 });

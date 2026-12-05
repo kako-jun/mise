@@ -29,10 +29,13 @@ Object.assign(words.en, { clearSearch: 'Clear search' });
 Object.assign(words.ja, { backToTop: '先頭へ戻って検索' });
 Object.assign(words.en, { backToTop: 'Back to top and search' });
 const t = key => words[language][key];
-// サイト名: 画面の言語の名前（name_ja / name_en）があればそれ、無ければ言語共通の name（#167。どの言語でも名前は消えない）
-const siteName = site => (language === 'ja' ? site.name_ja : site.name_en) || site.name;
+// サイト名: 画面の言語の名前（name_ja / name_en）があればそれ、無ければ言語共通の name（#167。どの言語でも名前は消えない）。正本は共有の public/site-name.js で、読み込み失敗でも名前は出すため同じ規則を保険に残す
+const siteName = site => globalThis.MiseSiteName ? globalThis.MiseSiteName(site, language) : (language === 'ja' ? site.name_ja : site.name_en) || site.name;
+// 表示名（#267）: 可視テキストだけ site-name.js で短縮する（正式名 siteName は aria-label・title 用にフルで保つ）。共有が無ければ短縮せず正式名を出す
+const siteDisplayName = site => globalThis.MiseSiteDisplayName ? globalThis.MiseSiteDisplayName(site, language) : siteName(site);
 const siteDescription = site => language === 'en' && site.description_en ? site.description_en : site.description_ja + t('fallback');
-const name = category => category[language === 'ja' ? 'name_ja' : 'name_en'];
+// カテゴリ名: 画面の言語の名前が空（空白のみ含む）なら他言語の名前で代替する（#328。サイト名 #167 と同型。カテゴリには言語共通名が無いので、両方空なら空文字になる＝呼び出し側が空リンクにしないよう扱う）
+const name = category => [category[language === 'ja' ? 'name_ja' : 'name_en'], category[language === 'ja' ? 'name_en' : 'name_ja']].find(v => v && v.trim()) || '';
 const activity = [];
 const ACTIVITY_MAX_LINES = 5;
 function activityLine(entry) { const line=document.createElement('div'); line.textContent=`> ${entry}`; return line; }
@@ -140,8 +143,11 @@ function link(label, path, callback) {
   return a;
 }
 function categoryPath(id) {
-  const path=[]; let node=categories.find(c=>c.id===id);
-  while(node) { path.unshift(node.id); node=categories.find(c=>c.id===node.parent_id); }
+  // 親参照が循環しているデータでも無限ループしないよう、訪問済みの id で打ち切る（#327。feed.js の categoryPath / rootCat と同じ方式）。
+  // 1 回の反復で未訪問のカテゴリを 1 つ消費するので、深さ上限なしでもカテゴリ総数以下の反復で必ず終わる。
+  // 循環時は辿れたところまで（重複なし・根→自身の順）を返す。
+  const path=[]; const seen=new Set(); let node=categories.find(c=>c.id===id);
+  while(node && !seen.has(node.id)) { seen.add(node.id); path.unshift(node.id); node=categories.find(c=>c.id===node.parent_id); }
   return path;
 }
 // 国旗（SVG。絵文字は Windows で国コード文字になるため使わない）。国コードが無い/表に無いサイトは出さない。
@@ -286,7 +292,7 @@ function renderSite(target, site, showCategories=false, position=null) {
   const li=document.createElement('li'), a=document.createElement('a'), p=document.createElement('p');
   if(position!==null) li.id=globalThis.MiseFeedEntry.sitePositionId(position);
   const href=safeHttpUrl(site.url); if(href) { a.href=href; configureExternalLink(a); }
-  const displayName=siteName(site); a.textContent=displayName; p.textContent=siteDescription(site);
+  const displayName=siteDisplayName(site); a.textContent=displayName; p.textContent=siteDescription(site);
   if(language==='en' && !site.description_en) p.lang='ja';
   const icon=document.createElement('span'); icon.className='site-icon'; icon.setAttribute('aria-hidden','true'); icon.hidden=true;
   // 自サイト（R2 の /icon/<hash>.webp）に置いた画像だけを出す。第三者のサイトには表示時にアクセスしない。取れていないサイトは何も出さない（名前は左端から始まる）。
@@ -297,7 +303,7 @@ function renderSite(target, site, showCategories=false, position=null) {
     const img=document.createElement('img'); img.alt=''; img.width=16; img.height=16; img.decoding='async'; img.src=iconSrc;
     img.addEventListener('error',()=>{icon.hidden=true;icon.replaceChildren();}); icon.replaceChildren(img); icon.hidden=false;
   }
-  const content=document.createElement('div'); content.className='site-content'; const head=document.createElement('div'); head.className='site-head'; const title=document.createElement('span'); title.className='site-title'; title.append(a); if(href) title.append(newTabButton(href,displayName));
+  const content=document.createElement('div'); content.className='site-content'; const head=document.createElement('div'); head.className='site-head'; const title=document.createElement('span'); title.className='site-title'; title.append(a); if(href) title.append(newTabButton(href,siteName(site))); // 新規タブボタンの aria-label・title は正式名フル（#267。短縮するのは可視テキストだけ）
   const host=siteHost(site.url);
   const bullet=document.createElement('span'); bullet.className='site-bullet'; bullet.setAttribute('aria-hidden','true'); head.append(bullet,icon,title); content.append(head);
   const registered=Date.parse(site.registered_at), age=Date.now()-registered;
@@ -322,7 +328,10 @@ function renderSite(target, site, showCategories=false, position=null) {
       path.forEach((part,i)=>{
         if(i) row.append(' › ');
         const sub=path.slice(0,i+1);
-        row.append(link(name(categories.find(c=>c.id===part)),sub,()=>{logActivity(`cd /${sub.join('/')}`);openCategory(sub);}));
+        const label=name(categories.find(c=>c.id===part));
+        // 両言語とも名前が無いカテゴリは空リンクにせず、id をテキストで出す（#328。名前が引けないときは id を出す、feed.js のカテゴリ別内訳と同じ流儀。階層の段数と区切りも保つ）
+        if(label) row.append(link(label,sub,()=>{logActivity(`cd /${sub.join('/')}`);openCategory(sub);}));
+        else row.append(part);
       });
     });
     content.append(row);
@@ -557,7 +566,7 @@ function stepPick(dir, manual) {
   if(manual) {
     startPickTimer();
     const n=pickedSites.length;
-    pickStatus.textContent=`${t('picks')} ${pickIndex%n+1} / ${n}: ${siteName(pickedSites[pickIndex%n])}`;
+    pickStatus.textContent=`${t('picks')} ${pickIndex%n+1} / ${n}: ${siteDisplayName(pickedSites[pickIndex%n])}`;
   }
   return true;
 }

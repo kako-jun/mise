@@ -31,8 +31,10 @@
   const language = savedLang === 'ja' || savedLang === 'en' ? savedLang : (((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase().indexOf('ja') === 0 ? 'ja' : 'en');
   const newTab = storage.get('mise-external-new-tab') === 'true';
   const t = k => words[language][k];
-  // サイト名: 画面の言語の名前があればそれ、無ければ言語共通の name(#167)
-  const siteName = s => (language === 'ja' ? s.name_ja : s.name_en) || s.name;
+  // サイト名: 画面の言語の名前があればそれ、無ければ言語共通の name(#167)。正本は共有の public/site-name.js で、読み込み失敗でも名前は出すため同じ規則を保険に残す
+  const siteName = s => globalThis.MiseSiteName ? globalThis.MiseSiteName(s, language) : (language === 'ja' ? s.name_ja : s.name_en) || s.name;
+  // 表示名(#267): 可視テキスト(.f-name 見出し)だけ site-name.js で短縮する(正式名 siteName は aria-label・title 用にフルで保つ)。共有が無ければ短縮せず正式名を出す
+  const siteDisplayName = s => globalThis.MiseSiteDisplayName ? globalThis.MiseSiteDisplayName(s, language) : siteName(s);
   // 件数の桁区切り(表示言語に合わせる)。「SEEN 000128」のような固定桁の意匠には使わない
   const fmt = n => L.fmtCount(n, language);
 
@@ -53,10 +55,14 @@
   let root, scroller, bar, observer, globeTimer = 0, lastPlace = '', seenTrigger;
 
   // ---- データ整形 ----
-  function rootCat(id) { let n = categories.find(c => c.id === id); while (n && n.parent_id) n = categories.find(c => c.id === n.parent_id); return n || null; }
-  // 一覧(app.js)の categoryPath と同じ: 祖先を辿って階層の id 配列(根→自身)を返す
-  function categoryPath(id) { const path = []; let n = categories.find(c => c.id === id); while (n) { path.unshift(n.id); n = categories.find(c => c.id === n.parent_id); } return path; }
-  const catName = c => c[language === 'ja' ? 'name_ja' : 'name_en'];
+  // 親参照が循環しているデータでも無限ループしないよう、訪問済みの id で打ち切る（#327。app.js の categoryPath と同じ方式）。
+  // 1 回の反復で未訪問のカテゴリを 1 つ消費するので、深さ上限なしでもカテゴリ総数以下の反復で必ず終わる。
+  // 循環時の rootCat は、再訪問されようとしているノードそのもの——すなわち循環の入口（外から入った場合）／開始ノード自身（循環内から始めた場合）を根として返す。
+  function rootCat(id) { let n = categories.find(c => c.id === id); const seen = new Set(); while (n && n.parent_id && !seen.has(n.id)) { seen.add(n.id); n = categories.find(c => c.id === n.parent_id); } return n || null; }
+  // 一覧(app.js)の categoryPath と同じ: 祖先を辿って階層の id 配列(根→自身)を返す。循環時は辿れたところまで（重複なし）を返す（#327）
+  function categoryPath(id) { const path = []; const seen = new Set(); let n = categories.find(c => c.id === id); while (n && !seen.has(n.id)) { seen.add(n.id); path.unshift(n.id); n = categories.find(c => c.id === n.parent_id); } return path; }
+  // カテゴリ名: 画面の言語の名前が空(空白のみ含む)なら他言語の名前で代替する(#328。サイト名 #167 と同型。カテゴリには言語共通名が無いので、両方空なら空文字になる=呼び出し側が空リンクにしないよう扱う)
+  const catName = c => [c[language === 'ja' ? 'name_ja' : 'name_en'], c[language === 'ja' ? 'name_en' : 'name_ja']].find(v => v && v.trim()) || '';
   // /api/sites は 1 サイト 1 行（category_ids を持つ）。同じ id が複数ページに跨っても 1 件にまとめる
   function build(rows) {
     const map = new Map();
@@ -168,7 +174,7 @@
       }
     }
     const body = document.createElement('div'); body.className = 'f-body';
-    const h = document.createElement('h2'); h.id = `f-name-${i}`; h.className = 'f-name'; h.textContent = siteName(s);
+    const h = document.createElement('h2'); h.id = `f-name-${i}`; h.className = 'f-name'; h.textContent = siteDisplayName(s);
     const useEn = language === 'en' && s.description_en, p = document.createElement('p'); p.className = 'f-desc'; p.textContent = useEn ? s.description_en : s.description_ja + t('fallback'); if (language === 'en' && !useEn) p.lang = 'ja';
     body.append(h);
     const host = globalThis.MiseSiteHost && globalThis.MiseSiteHost(s.url); if (host) { const hs = document.createElement('p'); hs.className = 'f-host'; hs.textContent = host; body.append(hs); }
@@ -184,7 +190,10 @@
       const pth = categoryPath(id);
       pth.forEach((part, i) => {
         if (i) cats.append(' › ');
-        const a = document.createElement('a'); a.className = 'f-cat'; a.textContent = catName(categories.find(c => c.id === part)); a.href = globalThis.MiseFeedEntry.feedEntryHref(scope, pth.slice(0, i + 1)); cats.append(a);
+        const label = catName(categories.find(c => c.id === part));
+        // 両言語とも名前が無いカテゴリは空リンクにせず、id をテキストで出す(#328。下のカテゴリ別内訳で「引けないときは id」の流儀に合わせる。階層の段数と区切りも保つ)
+        if (!label) { cats.append(part); return; }
+        const a = document.createElement('a'); a.className = 'f-cat'; a.textContent = label; a.href = globalThis.MiseFeedEntry.feedEntryHref(scope, pth.slice(0, i + 1)); cats.append(a);
       });
     });
     body.append(cats);
@@ -276,20 +285,12 @@
   function markSeen(site) {
     if (!site || seen.sites[site.id]) return;
     seen.sites[site.id] = new Date().toISOString(); storage.set(SEEN_KEY, JSON.stringify(seen));
-    const n = seenCount(); updateSeenBadge(); surfNumPop();
-    // 節目の子猫: 残置の理由は kittensHtml 定義部のコメント参照
-    if (MILESTONES.includes(n)) { const kit = $('.f-kittens'); if (kit) { kit.innerHTML = kittensHtml(); const last = kit.lastElementChild;
-      if (last && !reduced.matches) { const a = last.animate([{ opacity: 0, transform: 'translateY(-14px) rotate(-20deg)' }, { opacity: 1, transform: 'translateY(2px)' }, { transform: 'translateY(0)' }], { duration: 700, easing: 'ease-out' }); addEventListener('pointerdown', () => a.finish(), { once: true }); } } }
+    updateSeenBadge(); surfNumPop();
     if ($('.f-panel') && !$('.f-panel').hidden) renderPanel();
   }
-  const kittenSvg = i => `<svg class="f-kitten" viewBox="0 0 16 16" width="14" height="14"><path fill="${i % 2 ? '#252c30' : '#df7f3e'}" d="M2 1.5 6 4 3 6.5z"/><path fill="${i % 2 ? '#df7f3e' : '#252c30'}" d="M14 1.5 10 4l3 2.5z"/><path d="M3 5.5h10v6.5c0 1.5-1.6 2.5-5 2.5s-5-1-5-2.5z" fill="#fff3df"/><path d="M3 5.5h4.5l-1 4H3z" fill="${i % 2 ? '#252c30' : '#df7f3e'}"/><circle cx="6" cy="9.5" r=".9" fill="#17252b"/><circle cx="10" cy="9.5" r=".9" fill="#17252b"/></svg>`;
-  // 節目に届いた数だけ子猫が並ぶ(10件で1匹、50件で2匹…)。保存データからの導出なので別管理しない。
-  // 表示先(.f-kittens)は #318 で終了カードの「見たサイト」ボタンごと削除済み。節目の子猫表示の移設は kako の判断待ちのため、
-  // 生成側(kittenSvg / kittensHtml)と markSeen の節目分岐は残置する(表示先が無い間は kit が null で無害)。
-  // 将来移設する場合は、#318 で削除した .f-kittens / .f-kitten の CSS も戻すこと
-  const kittensHtml = () => MILESTONES.filter(m => m <= seenCount()).map((m, i) => kittenSvg(i)).join('');
   function updateSeenBadge() {
-    const surf = $('.f-surf'); if (surf) { const sn = seenCount(); $('.f-surf-num', surf).textContent = String(sn).padStart(6, '0'); surf.title = surf.ariaLabel = t('seenTitle')(fmt(sn)); }
+    // バーは document へ挿す前に renderBar() で組み立てるので、document から引くと未挿入の間は見つからず、数字が空のまま初回描画されてしまう(#332)。バー自身を起点に引く
+    const surf = bar && $('.f-surf', bar); if (surf) { const sn = seenCount(); $('.f-surf-num', surf).textContent = String(sn).padStart(6, '0'); surf.title = surf.ariaLabel = t('seenTitle')(fmt(sn)); }
   }
   function monthKey(iso) { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; }
   function breakdown(list, label) {
@@ -314,7 +315,7 @@
     const sec = (title, node) => { const h3 = mk('h3'); h3.textContent = title; panel.append(h3, node); };
     sec(t('byMonth'), breakdown([...months].sort((a, b) => (a[0] < b[0] ? 1 : -1)).slice(0, 6), k => k));
     if (countries.size) sec(t('byCountry'), breakdown(sortDesc(countries).slice(0, 6), k => (window.MISE_COUNTRIES && window.MISE_COUNTRIES[k] ? window.MISE_COUNTRIES[k][language] : t('noCountry'))));
-    if (cats.size) sec(t('byCat'), breakdown(sortDesc(cats).slice(0, 6), k => { const c = categories.find(x => x.id === k); return c ? c[language === 'ja' ? 'name_ja' : 'name_en'] : k; }));
+    if (cats.size) sec(t('byCat'), breakdown(sortDesc(cats).slice(0, 6), k => { const c = categories.find(x => x.id === k); return c ? catName(c) || k : k; }));
     const acts = mk('div', 'f-panel-acts');
     const ex = mk('button', '', { type: 'button' }); ex.textContent = t('exportJson');
     ex.addEventListener('click', () => { const a = mk('a', '', { download: 'mise-seen.json', href: URL.createObjectURL(new Blob([JSON.stringify(seen, null, 1)], { type: 'application/json' })) }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); });
@@ -573,6 +574,7 @@
     const hint = mk('p', 'f-hint'); hint.setAttribute('aria-hidden', 'true'); hint.textContent = t('hint');
     const panel = mk('div', 'f-panel', { id: 'f-panel', role: 'region', 'aria-label': t('seen'), hidden: '' });
     path = requestedPath;
+    loadSeen(); // バーを組み立てる前に累計を読んでおき、renderBar() の updateSeenBadge() が初回描画から実値を出す。loadSeen 自体は端末内保存の同期読みで API は待たない。前倒しが要るのは、以前は loadSeen の後にバッジを再描画する経路が fetch 完了後の renderList() まで無く、数字がそれまで空のまま遅れて出て、隣の猫がずれていたため(#332)
     root.append(bar, scroller, nav, hint, panel, progress); renderBar(); new ResizeObserver(() => root.style.setProperty('--bar-h', bar.offsetHeight + 'px')).observe(bar); new ResizeObserver(() => { clearIdlePan(); panFit(activeHeroes()); }).observe(scroller); document.body.append(root);
     scroller.addEventListener('scroll', () => { lastScrollAt = performance.now(); kick(); window.dispatchEvent(new Event('mise-globe-busy')); scheduleWindow(); }, { passive: true }); bindSettle();
     scroller.addEventListener('scrollend', () => { lastScrollAt = -1e9; seenIfSettled(); }); // スクロール中は背面の地球の描画を休ませる(#196)
@@ -591,7 +593,6 @@
         if (e.isIntersecting && Number(idx) === current) { if (settled) countSeen(); else scheduleSeen(); } // キー・ボタンは着いた瞬間、指・ホイール等は止まって揃った瞬間(#277)
       }
     }, { root: scroller, threshold: IN_VIEW_THRESHOLD });
-    loadSeen();
     showLoading();
     startAuto();
     addEventListener('keydown', e => {
