@@ -79,6 +79,7 @@ export const searchText = s => normalizeSearch(`${s.name}${s.name_ja ? ` ${s.nam
 //   先頭の `-` は 1 つだけ剥がす（`--猫` の除外語は `-猫`。連続を 1 つの記号に畳むより、剥がすのは常に 1 つという規則の方が単純で驚きが少ない。
 //   実質は `-猫` を含む行を除くことになるので無害）。語の途中の `-` は記号にしない（固有名詞のハイフンを壊さない）。`-` だけの語（剥がして空）は捨てる。
 //   除外語にも肯定語と同じ正規化がかかる（分割は cleanQuery で正規化済みの文字列に対して行う）。
+//   入力は cleanQuery で正規化済みであることが前提で、splitQuery 自体は正規化しない（未正規化の文字列を渡すと肯定語・除外語とも一致しなくなる）。
 export const splitQuery = q => {
   const include = [], exclude = [];
   for (const t of String(q ?? '').trim().split(/\s+/u).filter(Boolean)) {
