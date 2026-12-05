@@ -57,6 +57,10 @@ MAX_URL_CHECKS = 4            # 同一サイト内の未検査 URL への遷移(
 MAX_CRAWL_DELAY = 30          # Crawl-delay を尊重する上限(秒)。fetcher 側の上限(10 秒)がこれより小さければそちら
 DEFAULT_PER_DAY = 3000        # 1 日の上限(撮影の試行数。成功・失敗とも数える)
 DEFAULT_CONCURRENCY = 2
+# 再撮影キューの優先トリガ(#130 残件)。期限(月次)より先に撮る条件。閲覧数は手元で集計した累計を import で取り込む(自動収集はしない)
+VIEW_TRIGGER_MIN_VIEWS = 20           # 閲覧トリガ: 前回の閲覧トリガ成立(成功)時点からこの回数以上見られたら(実装で定めた初期値。14 日・7 日は #130 本文由来)
+VIEW_TRIGGER_MIN_IMAGE_AGE_DAYS = 14  # 閲覧トリガ: 現在の画像が撮影からこの日数を超えていたら
+VIEW_TRIGGER_COOLDOWN_DAYS = 7        # 閲覧トリガ: サイトごとの冷却(前回の閲覧トリガ成立からこの日数は再成立しない)
 STORE_LABELS = ('local', 'r2-local', 'r2-remote')
 # 再試行しても同じ結果になる失敗(月次に戻す)。それ以外は一時的として RETRY_DAYS 後(連続 RETRY_LIMIT 回で月次)
 PERMANENT_ERRORS = {'ssrf_blocked', 'robots_disallowed', 'bad_url', 'bad_port', 'cross-site-redirect', 'blank', 'bad_image', 'dns', 'resource-limit', 'upstream_dns_unpinned'}
@@ -73,6 +77,10 @@ CREATE TABLE IF NOT EXISTS thumbs (
   exclude INTEGER NOT NULL DEFAULT 0, exclude_reason TEXT,     -- 手動の除外(成人向けの属性が sites に無い間の代わり)。撮らず、sql にも出さない
   consecutive_failures INTEGER NOT NULL DEFAULT 0,
   notes TEXT,                                                  -- 診断の注記(例: 明示フラグで許した、名前解決が上流になった接続: upstream_dns_unpinned: <host>)
+  source_updated_at TEXT,                                      -- 元サイトの更新日時(import で取り込む。D1 sites.source_updated_at 由来。日付だけでもよい)
+  view_count INTEGER NOT NULL DEFAULT 0,                       -- 閲覧数の累計(import で手元集計を取り込む。自動収集はしない)
+  view_baseline INTEGER NOT NULL DEFAULT 0,                    -- 前回の閲覧トリガ再撮影(成功)時点の view_count。増分が閾値以上で再び成立する(同じ閲覧数で繰り返さない=重複排除)
+  view_triggered_at TEXT,                                      -- 前回、閲覧トリガで撮影を試みた時刻(サイト冷却 VIEW_TRIGGER_COOLDOWN_DAYS の判定)
   captured_at TEXT, changed_at TEXT, last_checked_at TEXT, next_check_at TEXT);
 -- どの保存先に、どのキー(<sha256(site_id)先頭32桁>.webp)で、どの内容(thumbs.thumb_hash)を置いたかの印。保存先ごとに別(local / r2-local / r2-remote)。
 -- キーはサイト固定で撮り直しは上書きなので、印は「そのキーに置いた最後の内容」を 1 つだけ持つ。
@@ -375,10 +383,12 @@ def connect(path):
         path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(str(path)); db.row_factory = sqlite3.Row
     db.executescript(SCHEMA)
-    try:
-        db.execute('ALTER TABLE thumbs ADD COLUMN notes TEXT')   # 旧い台帳に足す
-    except sqlite3.OperationalError:
-        pass
+    for col, decl in (('notes', 'TEXT'), ('source_updated_at', 'TEXT'),   # 旧い台帳に足す(CREATE TABLE IF NOT EXISTS では既存表に列が増えないため)
+                      ('view_count', 'INTEGER NOT NULL DEFAULT 0'), ('view_baseline', 'INTEGER NOT NULL DEFAULT 0'), ('view_triggered_at', 'TEXT')):
+        try:
+            db.execute(f'ALTER TABLE thumbs ADD COLUMN {col} {decl}')
+        except sqlite3.OperationalError:
+            pass
     return db
 
 
@@ -390,10 +400,43 @@ def open_readonly(path):
     return db
 
 
+def _import_updated(value):
+    """import で取り込む source_updated_at: ISO として解釈できる値だけを採り、解釈できない値は取り込まない(None)。
+    前進規則は文字列比較なので、'not-a-date' のような不正値を取り込むと全ての正規の日時に辞書順で勝ってしまい、
+    そのサイトの更新検知が恒久的に無効化される。値の出所は D1 sites.source_updated_at(ISO・UTC)なので形式は揃っている前提。
+    前後の空白は落として返す(_parse_ts は空白を落として解釈するが、空白付きのままだと文字列比較で常に負けて取り込まれないため)。"""
+    return value.strip() if isinstance(value, str) and _parse_ts(value) else None
+
+
+def _import_views(value):
+    """import で取り込む view_count: 非負の整数として読める値だけを採る。読めない値(文字列の数値崩れ等)は 0
+    (=取り込まない側。既知の値は MAX で保たれる)として、1 行の壊れた集計値で import 全体を落とさない。
+    無限大(JSON の Infinity 由来の float)は int() が OverflowError を投げるのでそれも拾う。SQLite の INTEGER
+    (符号付き 64 ビット)に収まらない巨大な整数も、バインド時に落ちるので取り込まない。"""
+    try:
+        n = int(value) if value is not None else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(0, n) if n <= 2**63 - 1 else 0
+
+
 def import_sites(db, rows):
-    """rows: [(site_id, url)]。URL だけ更新し、状態・除外は保つ。"""
-    for sid, url in rows:
-        db.execute('INSERT INTO thumbs(site_id,url) VALUES(?,?) ON CONFLICT(site_id) DO UPDATE SET url=excluded.url', (sid, url))
+    """rows: [(site_id, url)] または dict({id|site_id, url, source_updated_at?, view_count?})。
+    URL は更新し、状態・除外は保つ。source_updated_at と view_count はどちらも前進のみ(古い入力ファイルで既知の値が後退しない):
+    source_updated_at は ISO 形式の文字列比較で大きい方を採る(日付のみ '2026-06-20' と日時の混在でも、辞書順がほぼ時系列順になる前提。
+    同日内の順序は日付のみでは付けられない粒度の限界がある)、view_count は手元で集計した累計として大きい方を採る。
+    どちらの値も、解釈できない入力は取り込まない(_import_updated / _import_views)。"""
+    for row in rows:
+        if isinstance(row, dict):
+            sid = row.get('id') or row.get('site_id'); url = row.get('url')
+            updated = _import_updated(row.get('source_updated_at'))
+            views = _import_views(row.get('view_count'))
+        else:
+            sid, url = row; updated = None; views = 0
+        db.execute('INSERT INTO thumbs(site_id,url,source_updated_at,view_count) VALUES(?,?,?,?) '
+                   'ON CONFLICT(site_id) DO UPDATE SET url=excluded.url, '
+                   "source_updated_at=CASE WHEN COALESCE(excluded.source_updated_at, '') > COALESCE(thumbs.source_updated_at, '') THEN excluded.source_updated_at ELSE thumbs.source_updated_at END, "
+                   'view_count=MAX(thumbs.view_count, excluded.view_count)', (sid, url, updated, views))
     db.commit()
     return len(rows)
 
@@ -448,13 +491,83 @@ def _unmark(db, name, label):
     db.execute('DELETE FROM thumb_stored WHERE name=? AND store=?', (name, label))
 
 
+def _col(row, key, default=None):
+    """台帳の列を読む。読み取り専用で開いた旧い台帳(列が無い)でも落ちないようにする。"""
+    try:
+        v = row[key]
+    except (IndexError, KeyError):
+        return default
+    return default if v is None else v
+
+
+def _parse_ts(s):
+    """ISO 日時・日付('2026-06-20' も可)を aware datetime に。読めなければ None。日付だけはその日の 00:00 UTC。"""
+    if not s:
+        return None
+    try:
+        d = datetime.datetime.fromisoformat(str(s).strip().replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+
+
+def update_detected(row):
+    """更新検知: 元サイトの更新(source_updated_at)が現在の画像の撮影(captured_at)より新しい。"""
+    su, cap = _parse_ts(_col(row, 'source_updated_at')), _parse_ts(_col(row, 'captured_at'))
+    return bool(su and cap and su > cap)
+
+
+def view_triggered(row, now):
+    """閲覧トリガ: 前回の成立(成功)時点からの閲覧増分が VIEW_TRIGGER_MIN_VIEWS 以上、画像が VIEW_TRIGGER_MIN_IMAGE_AGE_DAYS 日超、
+    前回のトリガ試行から VIEW_TRIGGER_COOLDOWN_DAYS 日の冷却を過ぎている。"""
+    cap = _parse_ts(_col(row, 'captured_at'))
+    if not cap or now - cap <= datetime.timedelta(days=VIEW_TRIGGER_MIN_IMAGE_AGE_DAYS):
+        return False
+    if (_col(row, 'view_count', 0) or 0) - (_col(row, 'view_baseline', 0) or 0) < VIEW_TRIGGER_MIN_VIEWS:
+        return False
+    last = _parse_ts(_col(row, 'view_triggered_at'))
+    return not last or now - last >= datetime.timedelta(days=VIEW_TRIGGER_COOLDOWN_DAYS)
+
+
+REASON_ORDER = {'new': 0, 'update': 1, 'view': 2, 'due': 3}   # 再撮影の優先順位: 未撮影 → 更新検知 → 閲覧トリガ → 期限
+
+
+def reshoot_reason(row, now):
+    """このサイトを今撮る理由: 'new'(未撮影) / 'update'(更新検知) / 'view'(閲覧トリガ) / 'due'(期限) / None(まだ撮らない)。
+    失敗の再試行待ち(next_check_at が未来で state が ok でない)間は、トリガでも前倒ししない(同じサイトを叩き続けない)。"""
+    cap = _col(row, 'captured_at')
+    nxt = _col(row, 'next_check_at')
+    deadline = nxt is None or nxt <= now_iso(now)
+    if cap is None:
+        return 'new' if deadline else None
+    if deadline or _col(row, 'state') == 'ok':
+        if update_detected(row):
+            return 'update'
+        if view_triggered(row, now):
+            return 'view'
+    return 'due' if deadline else None
+
+
+def _due_key(item):
+    row, reason = item
+    surplus = -((_col(row, 'view_count', 0) or 0) - (_col(row, 'view_baseline', 0) or 0)) if reason == 'view' else 0   # 閲覧トリガは増分の多い順
+    stamp = (_col(row, 'next_check_at') or '') if reason in ('new', 'due') else (_col(row, 'captured_at') or '')   # 未撮影・期限は期限の古い順、優先分は画像の古い順
+    return (REASON_ORDER[reason], surplus, stamp, row['site_id'])
+
+
 def due_sites(db, now, limit, site_ids=None):
-    """期限が来た(または未撮影の)サイト。除外は含めない。未撮影を先、次に期限の古い順。"""
+    """今撮るサイト。除外は含めない。優先順位は reshoot_reason(未撮影 → 更新検知 → 閲覧トリガ → 期限の古い順)。
+    1 サイト 1 行なので、理由が複数立っても重複はしない(最も優先の理由を 1 つだけ付ける)。
+    注: 候補の絞り込みだけ SQL で行い、理由判定と並べ替えは全行を Python 側で走査する(status の内訳集計も同じ)。
+    現在の台帳規模(数千行)では問題にならないが、桁で増えたら判定を SQL 側へ寄せる再考が要る。"""
     scope, ids = favicon.site_filter(site_ids)
-    return db.execute(
-        'SELECT * FROM thumbs WHERE exclude=0 AND (next_check_at IS NULL OR next_check_at <= ?)'
-        f'{scope} ORDER BY next_check_at IS NOT NULL, next_check_at, site_id LIMIT ?',
-        (now_iso(now), *ids, max(0, limit))).fetchall()
+    rows = db.execute(
+        'SELECT * FROM thumbs WHERE exclude=0 AND (captured_at IS NULL OR state=\'ok\' OR next_check_at IS NULL OR next_check_at <= ?)'
+        f'{scope}', (now_iso(now), *ids)).fetchall()
+    picked = [(r, reshoot_reason(r, now)) for r in rows]
+    picked = [p for p in picked if p[1]]
+    picked.sort(key=_due_key)
+    return [r for r, _ in picked[:max(0, limit)]]
 
 
 def used_today(db, now):
@@ -489,9 +602,16 @@ def retry_days(error, failures):
     return OK_INTERVAL_DAYS if failures >= RETRY_LIMIT else RETRY_DAYS
 
 
-def record(db, store, row, res, now):
-    """結果を台帳と保存先に反映する。内容ハッシュが同じなら保存先に書かない。戻り: 'changed'|'same'|'error'"""
+def record(db, store, row, res, now, reason=None):
+    """結果を台帳と保存先に反映する。内容ハッシュが同じなら保存先に書かない。戻り: 'changed'|'same'|'error'
+    閲覧トリガの消費は理由に依らず統一する: 理由が 'view' のとき、および理由が 'update' でも閲覧トリガが同時に
+    立っていたときは、view_triggered_at を今にして冷却を始め、成功したときだけ view_baseline を現在の view_count へ
+    前進させる(失敗で閲覧数を消費しない。成功後は増分が再び閾値に達するまでトリガは成立しない)。
+    消費しないと、更新検知で撮った後に同じ閲覧数で 'view' が再発火して不要な再撮影が 1 回起きる。"""
     sid = row['site_id']; t = now_iso(now)
+    consume_view = reason == 'view' or (reason == 'update' and view_triggered(row, now))
+    vt = t if consume_view else _col(row, 'view_triggered_at')
+    vb = (_col(row, 'view_count', 0) or 0) if consume_view and res['status'] == 'ok' else (_col(row, 'view_baseline', 0) or 0)
     if res['status'] == 'ok':
         name = thumb_name(sid); content = content_hash(res['webp'])
         out = 'same' if row['thumb_hash'] == content else 'changed'
@@ -499,16 +619,16 @@ def record(db, store, row, res, now):
             store.put(name, res['webp'])   # 同じキーへの上書き(古い画像は残らない)
         _mark(db, name, store.label, content)   # put が例外なら印は付かない
         db.execute("UPDATE thumbs SET state='ok', last_error=NULL, http_status=?, final_url=?, thumb_hash=?, lqip=?, bytes=?, obscured=?, obscured_ratio=?, "
-                   "consecutive_failures=0, notes=?, captured_at=?, changed_at=COALESCE(?, changed_at), last_checked_at=?, next_check_at=? WHERE site_id=?",
+                   "consecutive_failures=0, notes=?, view_triggered_at=?, view_baseline=?, captured_at=?, changed_at=COALESCE(?, changed_at), last_checked_at=?, next_check_at=? WHERE site_id=?",
                    (res.get('http_status'), res.get('final_url'), content, res['lqip'], len(res['webp']), 1 if res.get('obscured') else 0, res.get('obscured_ratio'),
-                    res.get('notes'), t, t if out == 'changed' else None, t, _plus(now, OK_INTERVAL_DAYS), sid))
+                    res.get('notes'), vt, vb, t, t if out == 'changed' else None, t, _plus(now, OK_INTERVAL_DAYS), sid))
     else:
         err = res.get('error') or 'error'
         fails = row['consecutive_failures'] + 1
         # 失敗しても前回の画像(thumb_hash)は消さない。一時的な不具合で絵が消えないことを優先する(消すのは取り下げ申請 #29)
         shown = err + (f" [{res['notes']}]" if res.get('notes') else '')   # 上流が名前解決した事実を last_error にも残す
-        db.execute("UPDATE thumbs SET state='failed', last_error=?, http_status=?, final_url=?, consecutive_failures=?, notes=?, last_checked_at=?, next_check_at=? WHERE site_id=?",
-                   (shown, res.get('http_status'), res.get('final_url'), fails, res.get('notes'), t, _plus(now, retry_days(err, fails)), sid))
+        db.execute("UPDATE thumbs SET state='failed', last_error=?, http_status=?, final_url=?, consecutive_failures=?, notes=?, view_triggered_at=?, view_baseline=?, last_checked_at=?, next_check_at=? WHERE site_id=?",
+                   (shown, res.get('http_status'), res.get('final_url'), fails, res.get('notes'), vt, vb, t, _plus(now, retry_days(err, fails)), sid))
         out = 'error'
     db.commit()
     return out
@@ -665,11 +785,12 @@ def run(db, store, capturer, now=None, limit=50, per_day=DEFAULT_PER_DAY, concur
         futures = [ex.submit(work, r) for r in rows]
         for f in as_completed(futures):
             row, res = f.result()
+            reason = reshoot_reason(row, now)   # 撮影前の行で判定した理由(閲覧トリガの消費は record が行う)
             try:
-                out = record(db, store, row, res, now)
+                out = record(db, store, row, res, now, reason=reason)
             except OSError as e:   # 保存先に書けない(ディスク満杯・wrangler 失敗等): このサイトだけ失敗として続行
                 res = {'status': 'error', 'error': f'store_failed: {type(e).__name__}'}
-                out = record(db, store, row, res, now)
+                out = record(db, store, row, res, now, reason=reason)
             counts[out] = counts.get(out, 0) + 1
             log(f"{row['site_id']}\t{out}\t{res.get('error') or ''}\t{len(res['webp']) if res.get('webp') else ''}" + (f"\t{res['notes']}" if res.get('notes') else ''))
     return counts
@@ -750,8 +871,15 @@ def make_store(a):
 
 
 def load_sites(path):
+    """[{id, url, source_updated_at?, view_count?}] の JSON。id・url 以外は任意(旧形式 {id,url} のままでもよい)。
+    id は site_id キーでも受け、ここで id へ正規化する(呼び出し側・import_sites は id 前提でよい)。
+    source_updated_at は data/source-updated.json(D1 の sites.source_updated_at 由来)と同じ形、view_count は手元で集計した閲覧数の累計。"""
     data = json.loads(Path(path).read_text(encoding='utf-8'))
-    return [(r['id'], r['url']) for r in data if r.get('id') and r.get('url')]
+    out = []
+    for r in data:
+        if (r.get('id') or r.get('site_id')) and r.get('url'):
+            out.append(dict(r, id=r.get('id') or r.get('site_id')))
+    return out
 
 
 def main(argv=None):
@@ -759,7 +887,7 @@ def main(argv=None):
     ap.add_argument('--db', default=str(DEFAULT_DB))
     sub = ap.add_subparsers(dest='cmd', required=True)
     p = sub.add_parser('import', help='対象サイトを台帳へ(と、手動の除外)')
-    p.add_argument('--sites', nargs='*', default=[], help='[{id,url}] の JSON')
+    p.add_argument('--sites', nargs='*', default=[], help='[{id,url}] の JSON(任意で source_updated_at・view_count も取り込む。再撮影キューの優先判定用)')
     p.add_argument('--exclude', help='撮らないサイト。id のカンマ区切り、または id の JSON ファイル。成人向けの属性が sites に無い間の手動の除外')
     p.add_argument('--unexclude', help='除外を解く(同じ形式)')
     p.add_argument('--delete-uploaded', action='store_true', help='アップロード済みのサイトを除外したとき、R2 から消す delete のコマンド(dry-run)を案内する')
@@ -822,13 +950,13 @@ def main(argv=None):
                             if ids_:
                                 print('  uv run --with pillow python3 scripts/thumbnail/thumbnail.py delete ' + ' '.join(f'--site {i}' for i in ids_) + flag_, file=sys.stderr)
     elif a.cmd == 'run':
-        site_ids = [sid for sid, _ in load_sites(a.only_sites)] if a.only_sites else None
+        site_ids = [r['id'] for r in load_sites(a.only_sites)] if a.only_sites else None
         if not a.apply:
             rows = due_sites(db, now, min(a.limit, remaining_today(db, now, a.per_day)), site_ids) if db else []
             left = remaining_today(db, now, a.per_day) if db else a.per_day
             print(f'[dry-run] 撮影対象 {len(rows)} 件(--apply で実行。実サイトにアクセスする。保存先 {make_store(a).label}。今日の残り枠 {left}/{a.per_day}、同時 {a.concurrency})')
             for r in rows[:20]:
-                print(f"  {r['site_id']}\t{r['url']}")
+                print(f"  {r['site_id']}\t{reshoot_reason(r, now) or '-'}\t{r['url']}")
             return 0
         try:
             ph, _, pp = a.upstream_probe.rpartition(':')
@@ -864,6 +992,13 @@ def main(argv=None):
             for r in db.execute("SELECT CASE WHEN exclude=1 THEN 'excluded' ELSE state END AS s, COUNT(*) n FROM thumbs GROUP BY s ORDER BY n DESC"):
                 print(f"{r['s']}\t{r['n']}")
             print(f"obscured\t{db.execute('SELECT COUNT(*) FROM thumbs WHERE obscured=1').fetchone()[0]}")
+            reasons = {}
+            for r in db.execute('SELECT * FROM thumbs WHERE exclude=0'):
+                rs = reshoot_reason(r, now)
+                if rs in ('update', 'view'):
+                    reasons[rs] = reasons.get(rs, 0) + 1
+            print(f"reshoot_update\t{reasons.get('update', 0)}")   # 今の選定理由が更新検知の件数(期限到来済みで理由が update のものも含む)
+            print(f"reshoot_view\t{reasons.get('view', 0)}")       # 今の選定理由が閲覧トリガ成立の件数(同上)
             print(f'today\t{used_today(db, now)}')
     return 0
 

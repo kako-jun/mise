@@ -68,3 +68,13 @@ test('Python 側の ISO 一覧（整合チェック）は MISE_ISO と同じ', (
   const body = py.slice(py.indexOf('ISO_3166_1 = ('), py.indexOf('ISO_LIST'));
   assert.deepEqual([...body.matchAll(/"([A-Z]{2})"/g)].map(m => m[1]).sort(), [...ISO].sort());
 });
+
+test('範囲ドロップダウンの読み上げ文言は件数を桁区切りで言う（#160）', () => {
+  const W = globalThis.MISE_SCOPE_DD_WORDS;
+  assert.equal(W.ja.row('日本', 101868), '日本 101,868件');
+  assert.equal(W.ja.btn('日本', 101868), '日本 101,868件、国を選ぶ');
+  assert.equal(W.en.row('Japan', 101868), 'Japan, 101,868 sites');
+  assert.equal(W.en.btn('Japan', 101868), 'Japan, 101,868 sites. Choose a country');
+  assert.equal(W.en.row('Japan', 1), 'Japan, 1 site', '1 件は単数形のまま');
+  assert.equal(W.ja.row('日本', 7), '日本 7件', '3 桁以下は区切りなし');
+});

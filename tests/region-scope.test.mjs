@@ -186,3 +186,12 @@ test('sitemap: URL 数が上限を超えたら例外（黙って切り捨てな�
   assert.ok((await sitemapXml(dd, n)).includes('<urlset'), '上限ちょうどは通る');
   await assert.rejects(() => sitemapXml(dd, n - 1), /sitemap index/);
 });
+
+test('SSR(#160): 範囲ナビの件数は桁区切りで出す（101868 → 101,868。素の数字を出さない）', () => {
+  const html = scopeNavHtml({ total: 101868, regions: [{ code: 'JP-13', count: 12345 }], countries: [{ code: 'JP', count: 101868 }, { code: 'US', count: 7 }] }, 'jp');
+  assert.ok(html.includes('101,868'), '桁区切りの件数が出る');
+  assert.ok(!html.includes('101868'), '区切りなしの素の数字は出ない');
+  for (const m of html.matchAll(/<span class="scope-count">([^<]*)<\/span>/g)) assert.match(m[1], /^\d{1,3}(,\d{3})*$/, '見える件数はすべて桁区切り');
+  assert.match(html, /aria-label="[^"]*101,868 sites/, '読み上げ文言（en の W.row）も桁区切り');
+  assert.match(html, /<a href="\/jp\/13\/">Tokyo \(12,345\)<\/a>/, '区画リンクの件数も桁区切り');
+});

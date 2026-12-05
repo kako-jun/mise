@@ -16,10 +16,17 @@
   // -------------------------------------------------------------------------------------
 
   const L = window.MiseFeedLib;
+  // feed-lib.js の読み込みに失敗した（404・構文エラー等）ときは、feed-mode が本文を隠したまま空画面にしないよう、その場で通常表示に戻す（#160 nit 1。
+  // index.html のフックの onerror はネットワーク失敗しか拾えず、10 秒タイマーまでは真っ白になるため、ここでも落とす）
+  if (!L) { document.documentElement.classList.remove('feed-mode'); return; }
   const $ = (s, r = document) => r.querySelector(s);
   const storage = { get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
     sget(k) { try { return sessionStorage.getItem(k); } catch (_) { return null; } }, sset(k, v) { try { sessionStorage.setItem(k, v); } catch (_) {} } };
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const landLow = matchMedia('(orientation: landscape) and (max-height: 500px)'); // 横向き・低丈(#260。feed.css の同条件と揃える)
+  // 長文欄(.f-long)のフォーカス可否: 展開時はいつも可。折りたたみ時は、横向き・低丈で枠内スクロールになる間だけ可にする
+  // (縦向きの折りたたみ時は行クランプでスクロールできないため、従来どおり -1)
+  const longTabIndex = on => (on || landLow.matches) ? 0 : -1;
   const words = {
     ja: { searchLabel: 'サイトを検索', clearSearch: '検索語を消去', moreInList: '続きは箇条書きで見る', seen: '見たサイト', seenTitle: n => `見たサイト: ${n}件(タップで詳細)`, seenClose: '閉じる', untilNext: n => `次の節目まであと ${n}件`, topMilestone: 'すべての節目に到達', byMonth: '月ごと', byCountry: '国別', byCat: 'カテゴリ別', exportJson: 'JSONを書き出す', importJson: 'JSONを読み込む', importOk: n => `${n}件を取り込みました`, importBad: '読み込めませんでした', seenNote: 'この端末だけに保存されています。', noCountry: '国不明',
       directoryTitle: '箇条書きに戻る', autoPause: '自動送りを一時停止', autoPauseTitle: p => p ? '自動送りは一時停止中(押すと再開)' : '押すと自動送りを一時停止', noteFail: '一部の読み込みに失敗しました。', open: 'サイトを開く', openNew: '新しいタブで開く', more: 'もっと見る', less: '閉じる', next: '次へ', prev: '前へ', position: (c, n) => `${n}件中 ${c}件目`, checked: '最終チェック', belongs: 'カテゴリ', uncategorized: '未分類', end: n => `ここまでです（${n}件）。`, top: '最初に戻る', reshuffle: '並びを変えてもう一度', empty: '条件に合うサイトはありません。', error: 'データを取得できませんでした。再読み込みしてください。', loading: '読み込み中', feedLabel: 'サイトのフィード', hint: 'j / k または ↑ ↓ で移動', fallback: '' },
@@ -50,6 +57,8 @@
   const filtered = !!filterQuery.trim() || filterTags.length > 0;
   const sort = params.get('sort') === 'new' ? 'new' : 'mix'; // 旧 ?cat= リンクの並び
   let scope, startPage, path = [], categories = [], all = [], list = [], current = 0, cards = [], loadFailed = false, hasMore = false, loadedCount = 0;
+  let serverMixed = false; // おまかせ(mix) をサーバー側抽選(/api/feed-mix)で読んだとき true。このとき並びはサーバーが決めた順のまま（クライアントで混ぜ直さない。#160 nit 2）
+  let reloadMix = null; // start() が入れる「seed を変えてサーバーから読み直す」処理（終了カードの「並びを変えてもう一度」用）
 
   // 「見た」の滞在タイマー。一覧を作り直すとき clearAll() で古いタイマーを止める(止めないと見ていないサイトを数える)
   let root, scroller, bar, observer, globeTimer = 0, lastPlace = '', seenTrigger;
@@ -87,6 +96,7 @@
     return resolved;
   }
   function visible() {
+    if (serverMixed) return all.filter(s => !path.length || s.roots.has(path[0])); // サーバー側抽選の順を保つ（カテゴリの根での絞りだけクライアントで行う。サーバーは末端フォルダで絞っているので結果は同じ）
     if (requestedPath.length || filtered) return all; // 絞り込み時は箇条書きと同じ順序
     return L.order(all, { sort, seed, now: Date.now(), boost: FRESH_BOOST, halfLifeDays: FRESH_HALF_LIFE_DAYS }).filter(s => !path.length || s.roots.has(path[0]));
   }
@@ -201,10 +211,10 @@
     const lt = longText(s);
     if (lt) {
       const cap = document.createElement('div'); cap.className = 'f-cap'; cap.dataset.mock = lt.mock ? 'true' : 'false';
-      const lp = document.createElement('p'); lp.className = 'f-long'; lp.id = `f-long-${i}`; lp.textContent = lt.text;
+      const lp = document.createElement('p'); lp.className = 'f-long'; lp.id = `f-long-${i}`; lp.textContent = lt.text; lp.tabIndex = longTabIndex(false);
       if (language === 'en' && !s.long_description_en && !lt.mock) lp.lang = 'ja';
       const more = document.createElement('button'); more.type = 'button'; more.className = 'f-more'; more.setAttribute('aria-expanded', 'false'); more.setAttribute('aria-controls', lp.id); more.textContent = t('more');
-      const toggle = () => { const on = cap.classList.toggle('is-open'); more.setAttribute('aria-expanded', String(on)); more.textContent = t(on ? 'less' : 'more'); lp.tabIndex = on ? 0 : -1; if (!on) lp.scrollTop = 0; };
+      const toggle = () => { const on = cap.classList.toggle('is-open'); more.setAttribute('aria-expanded', String(on)); more.textContent = t(on ? 'less' : 'more'); lp.tabIndex = longTabIndex(on); if (!on) lp.scrollTop = 0; };
       more.addEventListener('click', toggle);
       lp.addEventListener('click', () => { if (String(getSelection()).length) return; toggle(); });
       cap.append(lp, more); body.append(cap);
@@ -245,7 +255,7 @@
     const row = document.createElement('div'); row.className = 'f-end-actions';
     const top = document.createElement('button'); top.type = 'button'; top.textContent = t('top'); top.addEventListener('click', () => { navTarget = 0; clearTimeout(navTimer); navTimer = setTimeout(() => { navTarget = null; }, 900); const c = go(0); if (c) c.focus({ preventScroll: true }); });
     row.append(top);
-    if (!requestedPath.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise-feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
+    if (!requestedPath.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', async () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise-feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); if (reloadMix) { try { await reloadMix(); } catch (_) { loadFailed = true; } } renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
     body.append(h);
     if (loadFailed) { const note = mk('p'); note.textContent = t('noteFail'); body.append(note); }
     if (hasMore || loadFailed) {
@@ -571,7 +581,8 @@
   }
 
   function start() {
-    if (!document.documentElement.classList.contains('feed-mode') || !globalThis.MiseFeedEntry) return; // フックが通常表示へ戻した後（読み込み失敗・遅延到着）は何も起動しない
+    if (!document.documentElement.classList.contains('feed-mode')) return; // フックが通常表示へ戻した後（読み込み失敗・遅延到着）は何も起動しない
+    if (!globalThis.MiseFeedEntry) { document.documentElement.classList.remove('feed-mode'); return; } // 共有(vertical-link.js)が無いと入口リンクを作れない。空画面のままにせず通常表示に戻す（#160 nit 1）
     const { PAGE_SIZE, parsePage, scopeFromPath, validScope } = globalThis.MiseFeedEntry;
     const legacyScope = params.get('scope')?.toLowerCase();
     scope = !requestedPath.length && validScope(legacyScope) ? legacyScope : scopeFromPath(location.pathname);
@@ -592,6 +603,7 @@
     const panel = mk('div', 'f-panel', { id: 'f-panel', role: 'region', 'aria-label': t('seen'), hidden: '' });
     path = requestedPath;
     loadSeen(); // バーを組み立てる前に累計を読んでおき、renderBar() の updateSeenBadge() が初回描画から実値を出す。loadSeen 自体は端末内保存の同期読みで API は待たない。前倒しが要るのは、以前は loadSeen の後にバッジを再描画する経路が fetch 完了後の renderList() まで無く、数字がそれまで空のまま遅れて出て、隣の猫がずれていたため(#332)
+    landLow.addEventListener('change', () => { for (const el of root.querySelectorAll('.f-long')) { const cap = el.closest('.f-cap'); el.tabIndex = longTabIndex(!!cap && cap.classList.contains('is-open')); } }); // 向きが変わったら長文欄のフォーカス可否を追随させる(#260)
     root.append(bar, scroller, nav, hint, panel, progress); renderBar(); new ResizeObserver(() => root.style.setProperty('--bar-h', bar.offsetHeight + 'px')).observe(bar); new ResizeObserver(() => { clearIdlePan(); panFit(activeHeroes()); }).observe(scroller); document.body.append(root);
     scroller.addEventListener('scroll', () => { lastScrollAt = performance.now(); kick(); window.dispatchEvent(new Event('mise-globe-busy')); scheduleWindow(); }, { passive: true }); bindSettle();
     scroller.addEventListener('scrollend', () => { lastScrollAt = -1e9; seenIfSettled(); }); // スクロール中は背面の地球の描画を休ませる(#196)
@@ -648,12 +660,27 @@
       loadedCount = rows.length;
       return rows;
     }
+    // おまかせ(mix) はサーバー側抽選（/api/feed-mix。#160 nit 2）: 母集団全体（範囲・末端フォルダ）から seed で決まる並びで最大 MAX_SITES 件。
+    // 同じ seed・近い時刻では再読み込みでも同じ並び（seed はセッション保存・?seed= で再現。重みは時刻で変わるため、時間が経てば並びは変わりうる）。「並びを変えてもう一度」は seed を変えて読み直す（reloadMix）。
+    async function loadMix() {
+      const query = new URLSearchParams({ scope, seed, limit: String(MAX_SITES) });
+      if (requestedPath.length && path.length) query.set('category', path.at(-1));
+      const response = await fetch('/api/feed-mix?' + query);
+      if (!response.ok) throw Error('API');
+      const data = await response.json();
+      hasMore = !!data.more;
+      loadedCount = data.items.length;
+      return data.items;
+    }
+    reloadMix = async () => { all = build(await loadMix()); serverMixed = true; }; // 読み直しが成功したらサーバー抽選の並びとして扱う（初回がフォールバックでも、ここで成功した並びをクライアントで混ぜ直さない）
     fetch('/api/categories').then(async response => {
       if (!response.ok) throw Error('API');
       categories = [globalThis.MiseFeedEntry.recentFolder, ...await response.json()];
       path = resolveCategoryPath();
       $('.f-directory', bar).href = directoryHref();
-      all = build(await loadSites());
+      // 絞り込み（検索語・タグ）時は従来どおり箇条書きと同じ順序で読む。おまかせ(mix) はサーバー側抽選、新着(new) は従来の読み方
+      if (sort === 'mix' && !filtered) { try { all = build(await loadMix()); serverMixed = true; } catch (e) { serverMixed = false; all = build(await loadSites()); } } // 抽選 API が無い・失敗したときは従来の読み方に落とす（表示は変えない）
+      else all = build(await loadSites());
       renderList();
       if (document.activeElement === document.body) scroller.focus({ preventScroll: true });
       // globe.js は load 後に遅延読込されるため、最初のカードの向き移動を一度だけ遅れて再送する
