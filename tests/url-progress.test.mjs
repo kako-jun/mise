@@ -262,6 +262,37 @@ test('GET /progress redirects bare path and the screen is linked from the footer
   assert.match(readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8'), /overflow:auto/);
 });
 
+test('progress screen follows the top page design and opens the council deliberation in a detail row (#53)', async () => {
+  const db = fixture();
+  const screenHtml = readFileSync(new URL('../public/progress.html', import.meta.url), 'utf8');
+  const screenJs = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
+  const screenCss = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
+  // トップページと共通の style.css・テーマ/言語の初期化・ロゴ・フッタを引き継ぎ、地球の背景は持たない
+  assert.match(screenHtml, /\/style\.css\?v=70/);
+  assert.match(screenHtml, /mise-theme/);
+  assert.match(screenHtml, /class="progress-logo"/);
+  assert.match(screenHtml, /class="author-links"/);
+  assert.match(screenHtml, /class="footer-meta"/);
+  assert.match(screenHtml, /progress\.css\?v=3/);
+  assert.match(screenHtml, /progress\.js\?v=4/);
+  assert.doesNotMatch(screenHtml, /globe-background/);
+  assert.doesNotMatch(screenCss, /#101619/);
+  assert.match(screenCss, /html\[data-theme="dark"\]/);
+  // テーマ・言語の切替は本体と保存キーが共通
+  assert.match(screenJs, /localStorage\.setItem\('mise-theme'/);
+  assert.match(screenJs, /localStorage\.setItem\('mise-language'/);
+  // インラインスクリプトは CSP のハッシュでだけ許可される
+  const screen = await api(db, '/progress/');
+  assert.match(screen.headers.get('content-security-policy'), /script-src 'self' 'sha256-/);
+  // 審議は公開 API(GET /api/council)だけから読み、ホストで引いて URL の完全一致で選ぶ
+  assert.match(screenJs, /fetch\(`\/api\/council\?q=\$\{encodeURIComponent\(host\)\}&limit=100`\)/);
+  assert.match(screenJs, /data\.results\.find\(p => p\.url === url\)/);
+  assert.match(screenJs, /detail-toggle/);
+  assert.match(screenJs, /aria-expanded/);
+  assert.match(screenJs, /shiro/); assert.match(screenJs, /kuro/); assert.match(screenJs, /yomogi/);
+  assert.match(screenCss, /\.council-cats/);
+});
+
 test('GET /api/progress sets the browser API cache policy and database failures are not cached', async () => {
   const db = fixture();
   const ok = await api(db, '/api/progress');
