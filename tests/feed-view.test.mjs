@@ -292,8 +292,8 @@ test('縦フィードの位置表示は押せない・読み上げ控えめ・�
 test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照する(キャッシュ版の上げ忘れ防止は変更時に手で上げる)', () => {
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
-  assert.ok(html.includes('/feed.css?v=33'), 'feed.css は ?v=33(#260 横向き低丈の本文ブロック対応で版上げ。#353 の ?v=32 より大きい値)');
-  assert.ok(html.includes('/feed.js?v=41'), 'feed.js は ?v=41(#353 サーフィン作り直し。本変更では内容不変のため main 側の版上げをそのまま採る)');
+  assert.ok(html.includes('/feed.css?v=34'), 'feed.css は ?v=34(#260 横向き低丈の本文ブロック対応で版上げ。レビュー対応でさらに版上げ。#353 の ?v=32 より大きい値)');
+  assert.ok(html.includes('/feed.js?v=42'), 'feed.js は ?v=42(#260 のレビュー対応で長文欄のフォーカス可否を向きで切り替えたため版上げ。#353 の ?v=41 より大きい値)');
   assert.ok(html.includes('/feed-lib.js?v=13'), 'feed-lib.js は ?v=13(#353 で surf 生成関数を追加。本変更では内容不変のため据え置き)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -923,8 +923,9 @@ test('feed.css(#319): .f-scrim は rgba(0,0,0,…) のみで構成され、灰�
   assert.ok(!/backdrop-filter/.test(scrimRule), 'ぼかしで誤魔化さない');
 });
 
-test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間修正+#353+#260): feed.css の参照は ?v=33 ちょうどで、?v=32・?v=31・?v=30・?v=29・?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
-  assert.ok(html.includes('/feed.css?v=33'), 'feed.css?v=33 を参照する(#260 横向き低丈の本文ブロック対応で版上げ)');
+test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間修正+#353+#260): feed.css の参照は ?v=34 ちょうどで、?v=33・?v=32・?v=31・?v=30・?v=29・?v=28・?v=27・?v=26・?v=25・?v=24・?v=23・?v=22 は残っていない', () => {
+  assert.ok(html.includes('/feed.css?v=34'), 'feed.css?v=34 を参照する(#260 横向き低丈の本文ブロック対応で版上げ。レビュー対応でさらに版上げ)');
+  assert.ok(!html.includes('feed.css?v=33'), '#260 初版時点の ?v=33 が残っていない');
   assert.ok(!html.includes('feed.css?v=32'), '#353 時点の ?v=32 が残っていない');
   assert.ok(!html.includes('feed.css?v=31'), '合体再解決時点の ?v=31 が残っていない');
   assert.ok(!html.includes('feed.css?v=30'), 'main 側のタグ行間修正時点の ?v=30 が残っていない');
@@ -936,13 +937,14 @@ test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間�
   assert.ok(!html.includes('feed.css?v=24'), '#318・#323・#319 側がそれぞれ付けた ?v=24 が残っていない');
   assert.ok(!html.includes('feed.css?v=23'), '#319 時点の ?v=23 が残っていない');
   assert.equal((html.match(/feed\.css\?v=\d+/g) || []).length, 1, 'feed.css の版付き参照は1か所');
-  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '33', '版数は 33(#260 の版上げ)');
+  assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '34', '版数は 34(#260 の版上げ)');
 });
 
-test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353): feed-lib.js は ?v=13(#353 で surf 生成関数を追加)、feed.js は ?v=41(#353 サーフィン作り直し)', () => {
+test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260): feed-lib.js は ?v=13(#353 で surf 生成関数を追加)、feed.js は ?v=42(#260 のレビュー対応で版上げ)', () => {
   assert.ok(html.includes('/feed-lib.js?v=13'), 'feed-lib.js?v=13 は #353 の版上げ');
   assert.ok(!html.includes('/feed-lib.js?v=12'), '#318 時点の feed-lib.js?v=12 が残っていない');
-  assert.ok(html.includes('/feed.js?v=41'), 'feed.js?v=41 は #353 サーフィン作り直し');
+  assert.ok(html.includes('/feed.js?v=42'), 'feed.js?v=42 は #260 のレビュー対応(長文欄のフォーカス可否)');
+  assert.ok(!html.includes('/feed.js?v=41'), '#353 時点の ?v=41 が残っていない');
   assert.ok(!html.includes('/feed.js?v=40'), '合体再解決時点の ?v=40 が残っていない');
   assert.ok(!html.includes('/feed.js?v=39'), 'main 側の #267+#327+#328 合体時点の ?v=39 が残っていない');
   assert.ok(!html.includes('/feed.js?v=38'), '#327+#328 合体時点の ?v=38 が残っていない');
@@ -1333,10 +1335,10 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260): フックのキャッシュ版数は feed.js?v=41 / feed.css?v=33 に上がっている(TC-29。feed.css は #353 の ?v=32 の後 #260 で ?v=33 へ版上げ。feed.js・feed-lib.js は本変更では内容不変のため #353 の版上げをそのまま採る)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260): フックのキャッシュ版数は feed.js?v=42 / feed.css?v=34 に上がっている(TC-29。feed.css は #353 の ?v=32 の後 #260 で版上げ、feed.js は #353 の ?v=41 の後 #260 のレビュー対応で版上げ。feed-lib.js は本変更では内容不変のため #353 の版上げをそのまま採る)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=41'), 'feed.js は v=41');
-  assert.ok(hook.includes('/feed.css?v=33'), 'feed.css は v=33');
+  assert.ok(hook.includes('/feed.js?v=42'), 'feed.js は v=42');
+  assert.ok(hook.includes('/feed.css?v=34'), 'feed.css は v=34');
   assert.ok(hook.includes('/feed-lib.js?v=13'), 'feed-lib.js は v=13');
 });
 
@@ -1873,15 +1875,17 @@ test('表示名(#267): .f-name 見出しは siteDisplayName 経由で短縮し�
 // 前提の検証はモジュールスコープに置かない(scrim テストと同じ理由: 失敗を名前付きテストの失敗として出すため、
 // 切り出しは緩く行い、各テストの冒頭で assertLand260Preconditions() を呼ぶ)
 const mediaBlocks260 = (() => {
+  // コメント内の波括弧で数えが狂わないよう、切り出しはコメントを除いた写しに対して行う
+  const src = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const blocks = [];
-  let at = css.indexOf('@media');
+  let at = src.indexOf('@media');
   while (at >= 0) {
-    const open = css.indexOf('{', at);
+    const open = src.indexOf('{', at);
     let d = 0, close = -1;
-    for (let i = open; i < css.length; i++) { if (css[i] === '{') d++; else if (css[i] === '}' && --d === 0) { close = i; break; } }
+    for (let i = open; i < src.length; i++) { if (src[i] === '{') d++; else if (src[i] === '}' && --d === 0) { close = i; break; } }
     if (close < 0) break;
-    blocks.push({ header: css.slice(at, open).trim(), body: css.slice(open + 1, close) });
-    at = css.indexOf('@media', close);
+    blocks.push({ header: src.slice(at, open).trim(), body: src.slice(open + 1, close) });
+    at = src.indexOf('@media', close);
   }
   return blocks;
 })();
@@ -1931,7 +1935,7 @@ test('feed.css(#260): 500px 段では長文欄以外の要素は flex: none で�
   assert.ok(cap, '.f-cap の例外ルールがある');
   assert.ok(cap.includes('flex: 1 1 auto;'), '.f-cap だけが flex: 1 1 auto で伸縮する');
   assert.ok(cap.includes('min-height: 0;'), '.f-cap は min-height: 0 で上限内に縮める');
-  // 宣言順が逆だと > * の flex: none が勝ってしまう(同詳細度のため後勝ち)
+  // #feed .f-body > .f-cap(ID1+クラス2)は > *(ID1+クラス1。* は詳細度0)より詳細度が高いため宣言順によらず勝つが、順序も例外を後に置く形で固定する
   assert.ok(body.indexOf('#feed .f-body > .f-cap') > body.indexOf('#feed .f-body > *'), '.f-cap の例外は > * の後にある');
 });
 
@@ -1949,6 +1953,21 @@ test('feed.css(#260): 500px 段で .f-long は折りたたみ状態でも枠内�
   assert.ok(rule.includes('scrollbar-width: thin;'), 'スクロールバーは細くする');
 });
 
+test('feed.css(#260): 500px 段では展開時の .f-long の上限を外し、「開くと長文欄が縮む」逆転を防ぐ', () => {
+  assertLand260Preconditions();
+  const rule = ruleIn260(land500Block260().body, '#feed .f-cap.is-open .f-long');
+  assert.ok(rule, '500px 段に展開時(.is-open)の .f-long ルールがある');
+  assert.ok(rule.includes('max-height: none;'), '展開時の基本ルール(max-height: 34dvh)を横向きでは外す(同セレクタ後置で勝つ)');
+});
+
+test('feed.js(#260): 横向き・低丈では折りたたみ状態の長文欄もキーボードでフォーカスできる(longTabIndex)', () => {
+  assert.match(appJs, /const landLow = matchMedia\('\(orientation: landscape\) and \(max-height: 500px\)'\)/, 'feed.css と同じ条件で向きを見る');
+  assert.match(appJs, /const longTabIndex = on => \(on \|\| landLow\.matches\) \? 0 : -1;/, 'フォーカス可否は展開時か横向き・低丈のときだけ 0');
+  assert.match(appJs, /lp\.tabIndex = longTabIndex\(false\);/, '生成時の折りたたみ状態にも longTabIndex を適用する');
+  assert.match(appJs, /lp\.tabIndex = longTabIndex\(on\);/, 'トグルは longTabIndex で切り替える');
+  assert.match(appJs, /landLow\.addEventListener\('change'/, '向きの変化でも既存カードのフォーカス可否を追随させる');
+});
+
 test('feed.css(#260): 500px 段でタグは1行の横スクロール、カテゴリは1行に切り詰める', () => {
   assertLand260Preconditions();
   const body = land500Block260().body;
@@ -1957,6 +1976,8 @@ test('feed.css(#260): 500px 段でタグは1行の横スクロール、カテゴ
   assert.ok(tags.includes('flex-wrap: nowrap;'), 'タグは折り返さない');
   assert.ok(tags.includes('overflow-x: auto;'), 'タグは横スクロールで全件に届く');
   assert.ok(tags.includes('scrollbar-width: none;'), 'タグのスクロールバーは出さない');
+  assert.ok(tags.includes('padding: 9px 0;'), '容器の上下 padding 9px で .f-tag の縦36pxタップ範囲(#238)を容器の padding box の内側に実体化する(消すと実効約18pxに落ちる)');
+  assert.ok(tags.includes('margin-top: 9px;'), 'タグ直前の間隔は gap 5px + margin-top 9px = 14px(近接の原則。両向き共通)を維持する');
   const tagsBar = ruleIn260(body, '#feed .f-tags::-webkit-scrollbar');
   assert.ok(tagsBar && tagsBar.includes('display: none;'), 'webkit 系でもタグのスクロールバーを出さない');
   const li = ruleIn260(body, '#feed .f-tags li');

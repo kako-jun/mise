@@ -132,7 +132,7 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
 /* 行間(10px)は直前の要素(カテゴリ、長い紹介文がある場合はその欄)との間隔(.f-body の gap 8px + margin-top 6px = 14px)より狭くする(近接の原則。グループ内 < グループ間)。
    row-gap の下限は 10px: 9px では次行のタップ範囲(縦 36px。#238)の上端が前行の行ボックス下端に接して余裕が 0 になり、8px 以下では食い込むため、1px の余裕を残す */
 #feed .f-tags { margin: 6px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 10px 12px; font-size: 12px; }
-@media (orientation: landscape) and (max-height: 500px) { #feed .f-tags { row-gap: 2px; } } /* 横向きは縦が足りない。重なりより『もっと見る』を押せることを優先。margin-top 6px は横向きでも維持し、直前の要素との間隔 14px は両向き共通とする(近接の原則は向きに依らない) */
+@media (orientation: landscape) and (max-height: 500px) { #feed .f-tags { row-gap: 2px; } } /* 横向きは縦が足りない。重なりより『もっと見る』を押せることを優先。直前の要素との間隔 14px は両向き共通とする(近接の原則は向きに依らない)ため、margin-top は下の本文ブロック段(#260)で 9px に上げ、詰めた gap 5px と合わせて 14px を保つ */
 /* 横向き・低丈の本文ブロック(#260): 縦 390px では名前・host・説明・場所・カテゴリ・タグ・足元を全部載せると、flex の縮みが長文欄(.f-cap は min-height: 0)に集中し、.f-long が 0〜数 px まで潰れて「もっと見る」の上にタグのタップ範囲が被る(実測: 844×390 で .f-long 高さ 0px・568×320 では足元の一部が画面外)。
    対策は「本文ブロック全体をスクロール化」ではなく「長文欄だけを伸縮させる」: 他の要素は flex: none で潰さず、余り(不足)は全て .f-cap が受け、.f-long は折りたたみ状態でも枠内スクロールで全文読めるようにする。「もっと見る」と足元(サイトを開く)は常時見える位置に残る。本文ブロックの上限は 78% でなくヘッダー(約 60px)を除いた高さまで広げる。タグは折り返さず 1 行の横スクロールにし(全タグに横スワイプで届く)、カテゴリは 1 行に切り詰める */
 @media (orientation: landscape) and (max-height: 500px) {
@@ -143,7 +143,8 @@ html[data-theme="dark"] #feed .f-search input[type="search"] { background: rgba(
   /* 展開時の基本ルール(max-height: 34dvh)は横向きの確保量より詳細度が高く、要素の少ないカードでは確保量が 34dvh を超えて「開くと縮む」逆転が起きる(実測: 844×490・タグ無しで 176px → 167px)。横向きでは上限を外し、配分どおりの高さを保つ */
   #feed .f-cap.is-open .f-long { max-height: none; }
   /* タグ容器の上下 padding 9px は、.f-tag の縦 36px のタップ範囲(#238。padding 9px / margin -9px のはみ出し)を容器の padding box の内側に収めるため: overflow-x: auto にすると overflow-y の計算値も auto になり、はみ出しが容器(高さ 18px)で切り取られて実効タップ高が約 18px に落ちる(実測: 中心 ±9px 以遠は .f-body が返る)。容器側に 9px ずつ持たせると .f-tag の 36px がちょうど内側に収まり、増えた 18px は .f-cap が吸収する */
-  #feed .f-tags { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 9px 0; }
+  /* margin-top 9px は、.f-body の gap を 5px に詰めても直前の要素との間隔 14px(近接の原則。両向き共通)を保つため(基本は gap 8px + margin-top 6px = 14px) */
+  #feed .f-tags { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 9px 0; margin-top: 9px; }
   #feed .f-tags::-webkit-scrollbar { display: none; }
   #feed .f-tags li { flex: none; }
   #feed .f-cats { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
