@@ -571,8 +571,15 @@ test('feed.js(#353): 波は ticker が 55ms 刻み(3.3s/60)で位相を進めて
   assert.match(counter, /const p = Math\.floor\(\(\(performance\.now\(\) - t0\) % 3300\) \/ 55\);/, '位相は時計から 55ms 刻みで決める');
   assert.match(counter, /\}, 55\);/, 'setInterval は 55ms');
   assert.match(counter, /const w = L\.surfWave\(p\); bodyEl\.setAttribute\('d', w\.body\); foamEl\.setAttribute\('d', w\.foam\);/, '位相が変わったら surfWave で path を差し替える');
-  assert.match(counter, /if \(!reduced\.matches\) \{/, 'ticker は reduced-motion でないときだけ張る');
-  assert.match(counter, /if \(reduced\.matches\) \{ clearInterval\(timer\); const w = L\.surfWave\(0\);/, '途中で reduced-motion になったら止めて位相 0 に戻す');
+  // nit 3: 開始条件のガードは廃止され、ticker は常時張る(reduced-motion でも起動する)
+  assert.ok(!counter.includes('if (!reduced.matches)'), 'ticker に開始条件のガード(if (!reduced.matches))は無い');
+  assert.match(counter, /const timer = setInterval\(\(\) => \{/, 'setInterval は無条件に張る');
+  // nit 2: タイマーを止めるのは、要素が外れた(!b.isConnected)ときだけ
+  assert.match(counter, /if \(!b\.isConnected\) \{ clearInterval\(timer\); return; \}/, '要素が外れたら clearInterval で止める');
+  assert.equal((counter.match(/clearInterval/g) || []).length, 1, 'clearInterval は isConnected の分岐だけ(他では止めない)');
+  // nit 3: reduced-motion の間は位相 0 の静止画に留まり、タイマーは止めない。解除されれば時計位相に復帰する
+  assert.match(counter, /if \(reduced\.matches\) \{ if \(phase !== 0\) \{ phase = 0; const w = L\.surfWave\(0\); bodyEl\.setAttribute\('d', w\.body\); foamEl\.setAttribute\('d', w\.foam\); \} return; \}/, 'reduced の間は位相 0 に戻して留まる(止めない)');
+  assert.ok(counter.indexOf('if (reduced.matches)') < counter.indexOf('const p = Math.floor'), 'reduced 判定は時計位相の計算より前(解除後はそのまま時計位相で再開する)');
   assert.ok(!/f-surf-flow/.test(css), 'feed.css に f-surf-flow は残らない');
   assert.ok(!/f-surf-flow/.test(appJs), 'feed.js に f-surf-flow は残らない');
   assert.ok(!/#feed \.f-surf-wave \{[^}]*animation/.test(css), '.f-surf-wave に CSS アニメーションは無い(生成差し替えが駆動)');
