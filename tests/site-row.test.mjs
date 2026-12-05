@@ -152,7 +152,9 @@ test('表示名(#267)・名前の規則(#347): SSR のリンク文字は esc(Mis
 test('名前の規則(#347): SSR のカテゴリ名・国名・区画名・範囲ナビ文言も SSR_LANG 経由で選ぶ（英語の列・表を直書きしない）', () => {
   const seo = read('src/seo.js');
   assert.match(seo, /const SSR_LANG = 'en';/);
-  assert.match(seo, /const categoryName = c => c\[SSR_LANG === 'ja' \? 'name_ja' : 'name_en'\];/);
+  assert.match(seo, /const categoryName = c => \[c\[SSR_LANG === 'ja' \? 'name_ja' : 'name_en'\], c\[SSR_LANG === 'ja' \? 'name_en' : 'name_ja'\]\]\.find\(v => v && v\.trim\(\)\) \|\| '';/); // app.js の name と同形（第一言語 → 第二言語、空白のみは欠け扱い）
+  assert.match(seo, /const fmtCount = n => Number\(n\)\.toLocaleString\(SSR_LANG\);/); // 件数のロケールも SSR_LANG から導く
+  assert.doesNotMatch(seo, /toLocaleString\('en-US'\)/); // 数値ロケールの直書きに戻さない
   assert.match(seo, /MISE_COUNTRIES\?\.\[code\]\?\.\[SSR_LANG\]/);
   assert.match(seo, /Intl\.DisplayNames\(\[SSR_LANG\]/);
   assert.match(seo, /MISE_REGIONS\?\.\[code\]\?\.\[SSR_LANG\]/);
@@ -228,4 +230,19 @@ test('名前の規則(#347) SSR 実行: 共有の #167 規則に SSR の言語�
   assert.doesNotMatch(html, /日本語の名前A|日本語の名前B/); // 日本語名は SSR に出ない（ページ言語が英語のため。規則は画面側と同一）
   assert.match(html, /› Test SSR Lang/); // カテゴリ名（パンくず）も SSR の言語の名前
   assert.doesNotMatch(html, /テスト言語/);
+});
+
+test('名前の規則(#347) SSR 実行: カテゴリ名は app.js と同じ規則 — name_en が空・空白のみなら name_ja へフォールバックする', async () => {
+  ssrDb.exec("INSERT INTO categories VALUES ('test-cat-empty-en',NULL,'空カテゴリ','',995)");
+  ssrDb.exec("INSERT INTO categories VALUES ('test-cat-blank-en',NULL,'空白カテゴリ','   ',994)");
+  const add = ssrDb.prepare('INSERT INTO sites (id,url,name,description_ja,country_code,region_code) VALUES (?,?,?,?,?,?)');
+  const join = ssrDb.prepare('INSERT INTO site_categories (site_id,category_id) VALUES (?,?)');
+  add.run('cat-empty-site', 'https://cat-empty.example/', 'Cat Empty Site', 'fixture', 'JP', 'JP-13');
+  join.run('cat-empty-site', 'test-cat-empty-en');
+  add.run('cat-blank-site', 'https://cat-blank.example/', 'Cat Blank Site', 'fixture', 'JP', 'JP-13');
+  join.run('cat-blank-site', 'test-cat-blank-en');
+  const htmlEmpty = await ssrHtml('/all/?category=test-cat-empty-en');
+  assert.match(htmlEmpty, /› 空カテゴリ/); // name_en が空文字なら name_ja を出す（app.js の name と同じ）
+  const htmlBlank = await ssrHtml('/all/?category=test-cat-blank-en');
+  assert.match(htmlBlank, /› 空白カテゴリ/); // 空白のみも欠け扱いで name_ja を出す
 });
