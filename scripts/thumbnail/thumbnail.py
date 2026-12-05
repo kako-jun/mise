@@ -400,17 +400,33 @@ def open_readonly(path):
     return db
 
 
+def _import_updated(value):
+    """import で取り込む source_updated_at: ISO として解釈できる値だけを採り、解釈できない値は取り込まない(None)。
+    前進規則は文字列比較なので、'not-a-date' のような不正値を取り込むと全ての正規の日時に辞書順で勝ってしまい、
+    そのサイトの更新検知が恒久的に無効化される。値の出所は D1 sites.source_updated_at(ISO・UTC)なので形式は揃っている前提。"""
+    return value if value and _parse_ts(value) else None
+
+
+def _import_views(value):
+    """import で取り込む view_count: 非負の整数として読める値だけを採る。読めない値(文字列の数値崩れ等)は 0
+    (=取り込まない側。既知の値は MAX で保たれる)として、1 行の壊れた集計値で import 全体を落とさない。"""
+    try:
+        return max(0, int(value)) if value is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 def import_sites(db, rows):
     """rows: [(site_id, url)] または dict({id|site_id, url, source_updated_at?, view_count?})。
     URL は更新し、状態・除外は保つ。source_updated_at と view_count はどちらも前進のみ(古い入力ファイルで既知の値が後退しない):
     source_updated_at は ISO 形式の文字列比較で大きい方を採る(日付のみ '2026-06-20' と日時の混在でも、辞書順がほぼ時系列順になる前提。
-    同日内の順序は日付のみでは付けられない粒度の限界がある)、view_count は手元で集計した累計として大きい方を採る。"""
+    同日内の順序は日付のみでは付けられない粒度の限界がある)、view_count は手元で集計した累計として大きい方を採る。
+    どちらの値も、解釈できない入力は取り込まない(_import_updated / _import_views)。"""
     for row in rows:
         if isinstance(row, dict):
             sid = row.get('id') or row.get('site_id'); url = row.get('url')
-            updated = row.get('source_updated_at') or None
-            views = row.get('view_count')
-            views = int(views) if views is not None else 0
+            updated = _import_updated(row.get('source_updated_at'))
+            views = _import_views(row.get('view_count'))
         else:
             sid, url = row; updated = None; views = 0
         db.execute('INSERT INTO thumbs(site_id,url,source_updated_at,view_count) VALUES(?,?,?,?) '
@@ -584,11 +600,14 @@ def retry_days(error, failures):
 
 def record(db, store, row, res, now, reason=None):
     """結果を台帳と保存先に反映する。内容ハッシュが同じなら保存先に書かない。戻り: 'changed'|'same'|'error'
-    reason='view'(閲覧トリガで撮った)ときは view_triggered_at を今にして冷却を始め、成功したときだけ view_baseline を現在の view_count へ前進させる
-    (失敗で閲覧数を消費しない。成功後は増分が再び閾値に達するまでトリガは成立しない)。"""
+    閲覧トリガの消費は理由に依らず統一する: 理由が 'view' のとき、および理由が 'update' でも閲覧トリガが同時に
+    立っていたときは、view_triggered_at を今にして冷却を始め、成功したときだけ view_baseline を現在の view_count へ
+    前進させる(失敗で閲覧数を消費しない。成功後は増分が再び閾値に達するまでトリガは成立しない)。
+    消費しないと、更新検知で撮った後に同じ閲覧数で 'view' が再発火して不要な再撮影が 1 回起きる。"""
     sid = row['site_id']; t = now_iso(now)
-    vt = t if reason == 'view' else _col(row, 'view_triggered_at')
-    vb = (_col(row, 'view_count', 0) or 0) if reason == 'view' and res['status'] == 'ok' else (_col(row, 'view_baseline', 0) or 0)
+    consume_view = reason == 'view' or (reason == 'update' and view_triggered(row, now))
+    vt = t if consume_view else _col(row, 'view_triggered_at')
+    vb = (_col(row, 'view_count', 0) or 0) if consume_view and res['status'] == 'ok' else (_col(row, 'view_baseline', 0) or 0)
     if res['status'] == 'ok':
         name = thumb_name(sid); content = content_hash(res['webp'])
         out = 'same' if row['thumb_hash'] == content else 'changed'

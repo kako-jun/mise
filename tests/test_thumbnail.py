@@ -871,6 +871,13 @@ class ReshootUpdateBoundary(unittest.TestCase):
         self.assertFalse(T.update_detected(r))
         self.assertEqual(T.reshoot_reason(r, T0), 'due')
 
+    def test_date_only_source_on_the_capture_day_is_not_update(self):
+        # 粒度の限界の固定: 撮影当日(T0 = 03:00 UTC)の日付のみの値は 00:00 UTC と読むため撮影時刻より古く、更新検知にならない
+        r = self.add('sameday', state='ok', captured_at=_iso(T0), next_check_at=_iso(T0 + datetime.timedelta(days=10)),
+                     source_updated_at=T0.strftime('%Y-%m-%d'))
+        self.assertFalse(T.update_detected(r))
+        self.assertIsNone(T.reshoot_reason(r, T0))
+
 
 class ReshootViewBoundary(unittest.TestCase):
     """閲覧トリガの境界: 増分 20 回・画像年齢 14 日超・冷却 7 日(ちょうどは年齢だけ不成立、冷却は 7 日ちょうどで成立)。"""
@@ -977,6 +984,24 @@ class ReshootViewConsumption(unittest.TestCase):
         T.record(self.db, T.LocalDirStore(self.dir.name), _row(self.db, 'a'), self.ok_res, T0, reason='due')
         r = _row(self.db, 'a')
         self.assertEqual((r['view_baseline'], r['view_triggered_at']), (5, _iso(T0 - datetime.timedelta(days=30))))
+
+    def test_update_shot_also_consumes_a_simultaneous_view_trigger(self):
+        # 更新検知と閲覧トリガが同時に立っているサイトを理由 update で撮っても、閲覧分は消費される
+        _set(self.db, 'a', source_updated_at=_iso(T0 - datetime.timedelta(days=19)))   # captured_at(T0-20d)より新しい
+        self.assertTrue(T.view_triggered(_row(self.db, 'a'), T0))                      # 閲覧トリガも同時に成立している
+        self.assertEqual(T.reshoot_reason(_row(self.db, 'a'), T0), 'update')           # 理由は update が優先される
+        out = T.record(self.db, T.LocalDirStore(self.dir.name), _row(self.db, 'a'), self.ok_res, T0, reason='update')
+        self.assertIn(out, ('changed', 'same'))
+        r = _row(self.db, 'a')
+        self.assertEqual((r['view_baseline'], r['view_triggered_at']), (45, _iso(T0)))  # baseline 前進+冷却開始(view と同じ消費)
+        self.assertFalse(T.view_triggered(r, T0 + datetime.timedelta(days=15)))        # 同じ閲覧数では再成立しない
+
+    def test_failed_update_shot_starts_view_cooldown_without_consuming(self):
+        _set(self.db, 'a', source_updated_at=_iso(T0 - datetime.timedelta(days=19)))
+        out = T.record(self.db, T.LocalDirStore(self.dir.name), _row(self.db, 'a'), {'status': 'error', 'error': 'timeout'}, T0, reason='update')
+        self.assertEqual(out, 'error')
+        r = _row(self.db, 'a')
+        self.assertEqual((r['view_baseline'], r['view_triggered_at']), (5, _iso(T0)))   # baseline は消費しない、試行時刻は残る
 
 
 class ReshootImportCompat(unittest.TestCase):
@@ -1131,6 +1156,27 @@ class ReshootImportSourceForwardOnly(unittest.TestCase):
         self.assertEqual(_row(self.db, 'a')['source_updated_at'], '2026-11-21T00:00:00Z')
         T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-11-20T12:00:00Z'}])   # 前進した後は、間の値でも戻らない
         self.assertEqual(_row(self.db, 'a')['source_updated_at'], '2026-11-21T00:00:00Z')
+
+    def test_broken_source_value_via_import_is_ignored_and_does_not_block_advance(self):
+        # 不正な source_updated_at は取り込まない(取り込むと文字列比較で全ての正規の日時に勝ち、更新検知が恒久的に止まる)
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': 'not-a-date'}])
+        self.assertEqual(_row(self.db, 'a')['source_updated_at'], '2026-11-20T00:00:00Z')
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'source_updated_at': '2026-12-01T00:00:00Z'}])
+        self.assertEqual(_row(self.db, 'a')['source_updated_at'], '2026-12-01T00:00:00Z')   # その後の正しい新しい値では前進できる
+
+    def test_broken_source_value_on_a_new_row_stays_empty(self):
+        T.import_sites(self.db, [{'id': 'b', 'url': 'https://b.example/', 'source_updated_at': 'not-a-date'}])
+        self.assertIsNone(_row(self.db, 'b')['source_updated_at'])
+
+    def test_broken_view_count_does_not_break_the_import(self):
+        # 1 行の壊れた view_count で import 全体が落ちない(その行の閲覧数は取り込まない。他の行は取り込む)
+        n = T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'view_count': 'abc'},
+                                     {'id': 'c', 'url': 'https://c.example/', 'view_count': 7}])
+        self.assertEqual(n, 2)
+        self.assertEqual(_row(self.db, 'a')['view_count'], 0)
+        self.assertEqual(_row(self.db, 'c')['view_count'], 7)
+        T.import_sites(self.db, [{'id': 'a', 'url': 'https://a.example/', 'view_count': '50.0'}])   # 小数文字列も取り込まない
+        self.assertEqual(_row(self.db, 'a')['view_count'], 0)
 
     def test_older_json_file_via_cli_does_not_roll_back(self):
         with tempfile.TemporaryDirectory() as d:
