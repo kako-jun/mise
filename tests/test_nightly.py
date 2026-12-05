@@ -227,23 +227,35 @@ class Run(Env):
         self.run_night()
         fav = next(s for s in self.status()['stages'] if s['name'] == 'favicon')
         self.assertEqual(fav['status'], 'skipped')
-        self.assertFalse(any('favicon.py' in ' '.join(c) for c in self.calls))
+        self.assertFalse(any('nightly_media.py' in ' '.join(c) for c in self.calls))
 
-    def test_favicon_stage_enabled_runs_script_and_never_touches_prod(self):
+    def test_favicon_stage_enabled_delegates_to_nightly_media(self):
+        """favicon 段が有効なとき、nightly 本体は wrangler を直接呼ばず nightly_media.py へ委譲することの検証。
+
+        保証するのは委譲の形だけ（起動は 1 回・コマンドは完全一致・nightly 本体からの
+        wrangler 呼び出しは無い）。子プロセス（nightly_media.py）の内部は検証範囲外で、
+        設計上そちらは本番 D1 からジョブを取得し R2 へ書く（docs/collection/favicons.md）。
+        run_cmd はモックで子プロセス自体が実行されないため、このテストは
+        「本番に触れない」ことの保証にはならない。
+        """
         self.seed()
         self.assertEqual(self.run_night('--favicon-limit', '5'), 0)
-        calls = [c for c in self.calls if 'favicon.py' in ' '.join(c)]
-        joined = [' '.join(c) for c in calls]
-        self.assertTrue(all(j.startswith('uv run --with pillow python ') for j in joined))   # 夜間本体は Pillow を持たない
-        self.assertTrue(any(' run --apply --limit 5 ' in j for j in joined))
-        self.assertFalse(any(' sql ' in j for j in joined))   # 夜間は SQL を作らない（ローカルにしか置かない画像を D1 に指す SQL の誤適用を避ける）
-        self.assertEqual(self.wrangler_calls(), [])
+        calls = [c for c in self.calls if 'nightly_media.py' in ' '.join(c)]
+        self.assertEqual(len(calls), 1)   # favicon 段の 1 回だけ（media 段は本番反映モードでないので動かない）
+        def norm(cmd):   # python/python3 と ROOT パスの差だけを吸収し、それ以外は完全一致で見る（余分な引数が入れば落ちる）
+            return [('python' if x in ('python', 'python3')
+                     else str(ROOT / 'scripts' / 'nightly_media.py') if x.endswith(os.path.join('scripts', 'nightly_media.py'))
+                     else x) for x in cmd]
+        expected = ['uv', 'run', '--with', 'pillow', 'python', str(ROOT / 'scripts' / 'nightly_media.py'),
+                    '--favicon-limit', '5', '--thumbnail-limit', '0']   # --thumbnail-limit 0 = favicon 段はサムネイルを取らない
+        self.assertEqual(norm(calls[0]), expected)
+        self.assertEqual(self.wrangler_calls(), [])   # nightly 本体が直接 wrangler を呼ばないことだけの確認（子プロセス内は範囲外）
 
     def test_favicon_failure_does_not_fail_the_night(self):
         self.seed()
         orig = self.fake
         def failing(cmd, env=None, timeout=None):
-            if 'favicon.py' in ' '.join(cmd):
+            if 'nightly_media.py' in ' '.join(cmd):
                 self.calls.append(cmd); return 1, 'boom'
             return orig(cmd, env, timeout)
         with mock.patch.object(nightly, 'run_cmd', side_effect=failing):
@@ -903,7 +915,7 @@ class Prod(Env):
         st = self.status('2026-11-18-2')
         self.assertEqual(st['date'], '2026-11-18-2')
         self.assertEqual([s['name'] for s in st['stages']], nightly.STAGE_NAMES)
-        skipped_ok = {'prod', 'favicon', 'media'}
+        skipped_ok = {'prod', 'favicon', 'media', 'progress'}   # progress は --apply-prod のときだけ動く（prod と同じ）
         for s in st['stages']:
             self.assertEqual(s['status'], 'skipped' if s['name'] in skipped_ok else 'ok', s['name'])
         self.assertTrue((self.var / 'nightly' / '2026-11-18-2' / 'approved-sites.sql').exists())
@@ -943,7 +955,8 @@ class WikidataStage(Env):
     def test_leaf_order_prefers_short_leaves_and_falls_back(self):
         def boom():
             raise OSError('offline')
-        order, how = REAL_LEAF_ORDER(50, fetch=lambda: [{'id': 'shrines', 'site_count': 150}, {'id': 'temples', 'site_count': 5}, {'id': 'libraries', 'site_count': 0}, {'id': 'museums', 'site_count': 200}])
+        all_leaves = list(dict.fromkeys(r['leaf_id'] for r in nightly_dw().load_map()))
+        order, how = REAL_LEAF_ORDER(len(all_leaves), fetch=lambda: [{'id': 'shrines', 'site_count': 150}, {'id': 'temples', 'site_count': 5}, {'id': 'libraries', 'site_count': 0}, {'id': 'museums', 'site_count': 200}])   # 上限は全葉数分取る（len(all_leaves)＝対応表の全葉数と同数）
         self.assertEqual(order[-1], 'temples')                  # 少ない順(API に無い葉は 0 扱いで先)。5 件の temples が最後
         self.assertNotIn('shrines', order); self.assertNotIn('museums', order)   # 100 以上は除外
         order, how = REAL_LEAF_ORDER(2, fetch=boom)

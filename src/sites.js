@@ -75,8 +75,22 @@ const toHiragana = s => s.replace(/[\u30A1-\u30F6]/g, ch => String.fromCharCode(
 // 名前・日英の紹介文・URL の後ろにタグ（日本語名 英語名）を空白区切りで続ける（migration 0020 の暫定値と同じ並び。タグは label_ja 昇順の BINARY 順で渡す呼び出し側の責任で、ここでは並べ替えない）。s.tags は [{label_ja,label_en}]（省略可）。
 export const searchText = s => normalizeSearch(`${s.name}${s.name_ja ? ` ${s.name_ja}` : ''}${s.name_en ? ` ${s.name_en}` : ''} ${s.description_ja} ${s.description_en ?? ''} ${s.url}${(s.tags ?? []).map(t => ` ${t.label_ja} ${t.label_en ?? ''}`).join('')}`);
 // instr で比較するので、LIKE のメタ文字のエスケープも長さの制限（D1 は LIKE のパターンが約50バイトを超えると too complex）も要らない。
-export const cleanQuery = raw => { const q = [...normalizeSearch(raw).trim()].slice(0, 100).join(''); return q || null; }; // コードポイント単位で切る
-const queryTerms = q => q.trim().split(/\s+/u).filter(Boolean);
+// 除外検索（#349）: 語の先頭の `-` は除外の記号（正規化後の文字列で解釈するので、全角マイナス `－` も NFKC で `-` になって効く）。
+//   先頭の `-` は 1 つだけ剥がす（`--猫` の除外語は `-猫`。連続を 1 つの記号に畳むより、剥がすのは常に 1 つという規則の方が単純で驚きが少ない。
+//   実質は `-猫` を含む行を除くことになるので無害）。語の途中の `-` は記号にしない（固有名詞のハイフンを壊さない）。`-` だけの語（剥がして空）は捨てる。
+//   除外語にも肯定語と同じ正規化がかかる（分割は cleanQuery で正規化済みの文字列に対して行う）。
+//   入力は cleanQuery で正規化済みであることが前提で、splitQuery 自体は正規化しない（未正規化の文字列を渡すと肯定語・除外語とも一致しなくなる）。
+export const splitQuery = q => {
+  const include = [], exclude = [];
+  for (const t of String(q ?? '').trim().split(/\s+/u).filter(Boolean)) {
+    if (t.startsWith('-')) { const rest = t.slice(1); if (rest) exclude.push(rest); }
+    else include.push(t);
+  }
+  return { include, exclude };
+};
+// 有効な語（肯定・除外のどちらか）が 1 つも無い入力（空白のみ・`-` のみ）は検索語なし（null）。`-猫` のような除外だけの検索は null にしない。
+export const cleanQuery = raw => { const q = [...normalizeSearch(raw).trim()].slice(0, 100).join(''); if (!q) return null; const { include, exclude } = splitQuery(q); return include.length || exclude.length ? q : null; }; // コードポイント単位で切る
+const queryTerms = q => splitQuery(q).include; // 肯定語だけ（関連度・FTS・instr の肯定条件はこちら。除外語は filters の NOT 条件だけに使う）
 
 // タグ絞り込み（?tag=、複数は AND）。値はタグの日本語名か英語名（sites の site_tags.label_ja / label_en。画面は日本語名を URL に載せる）。
 // 空文字は無視、重複は 1 つにまとめる。MAX_TAGS 個を超える・1 つが 100 文字を超える場合は null（呼び出し側が 400）。
@@ -129,7 +143,7 @@ export const FTS_MIN_CHARS = 3;
 export const FTS_EXTRA_PROBE = 3000;
 // MATCH の引数は FTS5 の文字列リテラル（" で囲み、中の " は二重にする）。trigram では空白も含めて部分文字列の一致になる。
 export const ftsQuery = q => '"' + q.replace(/"/g, '""') + '"';
-const ftsTerms = q => queryTerms(q).filter(t => [...t].length >= FTS_MIN_CHARS).map(ftsQuery).join(' AND ');
+const ftsTerms = q => queryTerms(q).filter(t => [...t].length >= FTS_MIN_CHARS).map(ftsQuery).join(' AND '); // 肯定語だけ（除外語は MATCH に入れず、filters の instr NOT 条件で重ねる。#349）
 
 // ---- 検索の関連度（#301。migration 0041 の site_search_keys）----
 // 検索語があるときだけ、検索語と「完全に一致する」サイトを段として先に出す（完全一致の段 > その他。同じ段の中は今の並び = 段は bulk_import より前）。
@@ -233,12 +247,14 @@ export async function planQuery(db, { cc = null, region = null, category = null,
   const jobs = [];
   // 関連度の段（#301）: 候補の鍵に一致するサイトを RELEVANCE_MAX + 1 件まで数える（鍵の索引で 候補数 × (RELEVANCE_MAX + 1) 行まで。1 サイトは候補ごとに高々 1 行なので、
   // この行数で打ち切っても「異なるサイトが RELEVANCE_MAX 以下」は正しく判定できる）。1〜RELEVANCE_MAX 件なら段を使う。
-  if (q) jobs.push((async () => {
-    const ks = relevanceKeys(q);
+  // 関連度の段は肯定語だけで決める（除外語は段・鍵に絶対に入れない。#349）。除外だけの検索（肯定語なし）は段なし・通常の並び。
+  const posQ = q ? queryTerms(q).join(' ') : '';
+  if (posQ) jobs.push((async () => {
+    const ks = relevanceKeys(posQ);
     // 完全一致が RELEVANCE_MAX 件を超える語は、前方一致の段も作らない（ありふれた語。完全一致のサイトより前方一致のサイトが上に来てしまうため）。
     try {
       const n = (await db.prepare(`SELECT COUNT(DISTINCT site_id) AS n FROM (SELECT site_id FROM site_search_keys WHERE key IN (${ks.map(() => '?').join(', ')}) LIMIT ?)`).bind(...ks, ks.length * (RELEVANCE_MAX + 1)).first())?.n ?? 0;
-      if (n <= RELEVANCE_MAX) { plan.prefixT = await prefixT(db, prefixWord(q)); plan.relevance = n >= 1 || plan.prefixT > 0; }
+      if (n <= RELEVANCE_MAX) { plan.prefixT = await prefixT(db, prefixWord(posQ)); plan.relevance = n >= 1 || plan.prefixT > 0; }
     }
     catch (e) { if (!REL_ERR.test(String(e?.message))) throw e; /* 表なし → 段なし */ }
   })());
@@ -269,7 +285,8 @@ export async function planQuery(db, { cc = null, region = null, category = null,
       const r = await db.prepare(`SELECT (SELECT ready FROM fts_state WHERE name = 'sites_fts') AS ready, (SELECT COUNT(*) FROM (SELECT rowid FROM sites_fts WHERE sites_fts MATCH ?1 LIMIT ?2)) AS n`).bind(ftsTerms(q), cap + 1).first();
       if (r?.ready === 1) {
         if (r.n <= TOTAL_CAP) plan.qMode = 'fts';
-        else if (queryTerms(q).length === 1) { plan.qOver = true; plan.qCountViaFts = extras && r.n <= cap; }
+        // 除外語があるとき qOver（数えずに上限付きで返す）は使わない: 除外で上限以下になりうるので、数える経路（qCountViaFts は filters 経由で除外 NOT 条件も含むので正しい。それ以外は通常の数え方）に落とす（#349）。
+        else if (queryTerms(q).length === 1) { plan.qOver = !splitQuery(q).exclude.length; plan.qCountViaFts = extras && r.n <= cap; }
       }
     } catch (e) { if (!FTS_ERR.test(String(e?.message))) throw e; /* 表なし・未構築 → instr */ }
   }
@@ -288,7 +305,10 @@ export function filters({ cc, region, category, q, tags, recent }, plan = {}) {
     args.push(category);
   }
   if (q && plan.qMode === 'fts') { where.push('s.rowid IN (SELECT rowid FROM sites_fts WHERE sites_fts MATCH ?)'); args.push(ftsTerms(q)); }
-  if (q) for (const term of queryTerms(q)) { where.push('instr(s.search_text, ?) > 0'); args.push(term); }
+  if (q) { // 肯定語は含むこと、除外語（#349）は含まないこと。FTS 経路でもこの instr の重ねで除外が効く（MATCH は肯定語だけ）。
+    for (const term of queryTerms(q)) { where.push('instr(s.search_text, ?) > 0'); args.push(term); }
+    for (const term of splitQuery(q).exclude) { where.push('instr(s.search_text, ?) = 0'); args.push(term); }
+  }
   for (const t of tags ?? []) { // 複数タグは AND（タグごとに 1 条件）
     if (t === plan.driveTag) { where.push('s.id IN (SELECT site_id FROM site_tags WHERE label_ja = ? UNION SELECT site_id FROM site_tags WHERE label_en = ?)'); args.push(t, t); }
     else { where.push('EXISTS (SELECT 1 FROM site_tags t WHERE t.site_id = s.id AND (t.label_ja = ? OR t.label_en = ?))'); args.push(t, t); }
@@ -368,8 +388,10 @@ async function runQuery(db, o, basePlan) {
   // loose のときは段を部分一致で絞らない（relevanceKeys の説明）。前方一致の段からは完全一致の段のサイトを除く（主キーの点引き）。
   // 「その他」からは、完全一致のサイトを主キーの点引きで、前方一致の段のサイトを「長さ T 以下の前方一致の鍵がある」の相関（site_id の索引。ほかの条件を通った行だけ、1 行あたり鍵数行）で除く。
   function tierParts(useIdx = true) {
-    const ks = relevanceKeys(q), pw = prefixWord(q), loose = ks.length > 1 || pw !== q, ph = ks.map(() => '?').join(', '), hi = pw + '\u{10FFFF}';
-    const ex = filters({ cc, region, category, q: loose ? null : q, tags, recent }, { ...plan, categoryMode: 'exists', driveTag: null, qMode: 'instr' });
+    // 段の鍵・前方一致の語は肯定語だけから作る（除外語を入れない。#349）。絞り込み（ex）も肯定語は posQ で組み、除外の NOT 条件は loose（段を部分一致で絞らない）ときも落ちないよう別に足す。
+    const posQ = queryTerms(q).join(' '), ks = relevanceKeys(posQ), pw = prefixWord(posQ), loose = ks.length > 1 || pw !== posQ, ph = ks.map(() => '?').join(', '), hi = pw + '\u{10FFFF}';
+    const ex = filters({ cc, region, category, q: loose ? null : posQ, tags, recent }, { ...plan, categoryMode: 'exists', driveTag: null, qMode: 'instr' });
+    for (const term of splitQuery(q).exclude) { ex.where.push('instr(s.search_text, ?) = 0'); ex.args.push(term); }
     const notExact = `NOT EXISTS (SELECT 1 FROM site_search_keys x WHERE x.key IN (${ph}) AND x.site_id = s.id)`;
     // 鍵の表を引く前に、行の値だけで「その語で始まる鍵を持ちうるか」（ホスト名の先頭・www. の後・名前の先頭。鍵の作り方 0041 と同じ lower / trim）を確かめ、持ちうる行だけ site_id の索引を引く
     // （必要条件なので結果は同じ。1 文字の語でも鍵の表を引く行はその文字で始まるホスト・名前の行だけになる）。
