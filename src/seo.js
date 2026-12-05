@@ -6,7 +6,7 @@ import '../public/countries.js';
 import '../public/regions.js';
 // リンク先のホスト名の表示（ブラウザの app.js・feed.js と共有。読み込むと globalThis.MiseSiteHost が定義される）。
 import '../public/site-host.js';
-// サイト名の表示名の短縮（ブラウザの app.js・feed.js と共有。読み込むと globalThis.MiseSiteDisplayName が定義される）。
+// サイト名の選択（#167）と表示名の短縮（ブラウザの app.js・feed.js と共有。読み込むと globalThis.MiseSiteName / MiseSiteDisplayName が定義される）。
 import '../public/site-name.js';
 // 通常画面 → 縦フィードの入口リンクの href（ブラウザの app.js と共有。読み込むと globalThis.MiseFeedEntry が定義される）。
 import '../public/vertical-link.js';
@@ -16,6 +16,10 @@ export const ORIGIN = 'https://mise.llll-ll.com';
 // 既定言語は英語（app.js の初期言語と一致）。サイトの紹介文は日本語のみのため「(Japanese)」を添える。
 const DEFAULT_TITLE = 'MISE — A directory search engine for today.';
 const DEFAULT_DESC = 'For those tired of search results dominated by ads and major sites. Discover independent websites you have yet to find. MISE is a directory search engine.';
+// SSR の言語。画面側の初期言語と同じ英語で、SSR は Accept-Language で出し分けず常にこの言語で描く（docs/design/seo.md「言語」）。
+// 名前（サイト名・カテゴリ名・国名・区画名）の選択は英語の列を直書きせず、この言語を画面側と共有の規則に渡して行う（#347）。
+// ページの言語自体を変えるときは、この 1 か所と英語で書かれた title・description 等の文言が対象になる。
+const SSR_LANG = 'en';
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
@@ -54,13 +58,15 @@ export async function loadScopes(db) {
   return { total, countries: results.filter(r => /^[A-Z]{2}$/.test(r.scope)).map(r => ({ code: r.scope, count: r.n })), regions };
 }
 const countryName = code => {
-  const e = globalThis.MISE_COUNTRIES?.[code]?.en;
+  const e = globalThis.MISE_COUNTRIES?.[code]?.[SSR_LANG];
   if (e) return e;
-  try { return new Intl.DisplayNames(['en'], { type: 'region' }).of(code) || code; } catch { return code; }
+  try { return new Intl.DisplayNames([SSR_LANG], { type: 'region' }).of(code) || code; } catch { return code; }
 };
-// 区画の英語名。表（regions.js）に無ければコード。
-const regionName = code => globalThis.MISE_REGIONS?.[code]?.en ?? code;
-// 範囲の表示名（英語）。区画は「区画名, 国名」。
+// 区画名。表（regions.js）に無ければコード。
+const regionName = code => globalThis.MISE_REGIONS?.[code]?.[SSR_LANG] ?? code;
+// カテゴリ名。画面側（app.js の name）と同じく SSR の言語の名前を出す（カテゴリは日英両方を必ず持つので、共通名へのフォールバックは無い）。
+const categoryName = c => c[SSR_LANG === 'ja' ? 'name_ja' : 'name_en'];
+// 範囲の表示名。区画は「区画名, 国名」。
 const placeName = ({ cc, region }) => region ? `${regionName(region)}, ${countryName(cc)}` : cc ? countryName(cc) : null;
 
 // `q` か `tag` が付いた URL は検索結果扱い（noindex）。tag は不正（6 個以上・101 文字以上で cleanTags が null）でも、付いた時点で対象にする。
@@ -121,7 +127,7 @@ export async function sitemapXml(db, maxUrls = SITEMAP_MAX_URLS) {
 // 国が MISE_SCOPE_DD_MIN 個以上のとき: 地球アイコン+全世界の件数の右に「いま選んでいる範囲」1 つだけのボタン（国旗+国名+件数+▾）と、国コード順の一覧（全世界が先頭）を持つパネル（#291）。
 // パネルは hidden で閉じておく（JS なしでは style.css の scripting: none が開いたままの一覧にし、全部の国へ辿れる）。国が 1 つ以下なら従来どおり、地球と国旗の並びだけでドロップダウンは出さない。
 export function scopeNavHtml(scopes, scope) {
-  const W = globalThis.MISE_SCOPE_DD_WORDS.en, cc = parseScope(scope)?.cc;
+  const W = globalThis.MISE_SCOPE_DD_WORDS[SSR_LANG], cc = parseScope(scope)?.cc;
   const globe = '<svg class="scope-globe" aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2"/><ellipse cx="8" cy="8" rx="2.8" ry="6.2"/><path d="M1.8 8h12.4"/></svg>';
   const flagIcon = code => globalThis.MiseCountry.html(code); // 旗が無いコードは国コードのバッジ（countries.js に集約）
   // 国名は見える文字にせず aria-label と title にだけ置く（アイコンで識別する。#76）。ドロップダウンの行は国名も見せる。
@@ -167,14 +173,14 @@ export async function renderIndex(c, assetResponse, scope, scopes) {
   const page = path.length && !isSearch ? parsePage(url.searchParams.get('page')) : 1;
   if (page === null) return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store' } });
 
-  // 範囲ごとに title / description を変える（all は従来どおり）。国は英語名。
+  // 範囲ごとに title / description を変える（all は従来どおり）。名前は SSR_LANG で選ぶ。
   const place = placeName({ cc, region }), inPlace = place && (/^United /.test(place) ? 'the ' : '') + place;
   let title = place ? `MISE — ${place}: A directory search engine for today.` : DEFAULT_TITLE;
   let desc = place
     ? `Independent websites from ${inPlace} on MISE, a directory search engine. For those tired of search results dominated by ads and major sites.`
     : DEFAULT_DESC;
   if (current) {
-    const names = path.map(id => categories.find(x => x.id === id).name_en);
+    const names = path.map(id => categoryName(categories.find(x => x.id === id)));
     title = `${names.join(' › ')}${place ? ` (${place})` : ''} — MISE`;
     const scopeLabel = place ? ` in ${inPlace}` : '';
     desc = current === recentFolder
@@ -186,14 +192,14 @@ export async function renderIndex(c, assetResponse, scope, scopes) {
   const children = categories.filter(x => x.parent_id === (path.at(-1) ?? null));
   const crumbs = path.length
     ? `<a href="${esc(categoryHref([], scope))}">Home</a>` + path.map((id, i) => {
-        const name = esc(categories.find(x => x.id === id).name_en);
+        const name = esc(categoryName(categories.find(x => x.id === id)));
         return ' › ' + (i === path.length - 1 ? name : `<a href="${esc(categoryHref(path.slice(0, i + 1), scope))}">${name}</a>`);
       }).join('')
     : '';
   const cats = children.map(ch => {
-    if (ch === recentFolder) return `<div class="category category-recent"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a class="recent-feed" href="${esc(feedEntryHref(scope, [ch.id]))}" rel="nofollow">${esc(ch.name_en)}</a></h2></div></div>`;
-    const sub = path.length ? '' : `<p class="sub">${categories.filter(x => x.parent_id === ch.id).map(x => `<span>${esc(x.name_en)}</span>`).join(' / ')}</p>`;
-    return `<div class="category${ch.site_count ? '' : ' is-empty'}"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a href="${esc(categoryHref([...path, ch.id], scope))}">${esc(ch.name_en)} (${Number(ch.site_count).toLocaleString('en-US')})</a></h2></div>${sub}</div>`;
+    if (ch === recentFolder) return `<div class="category category-recent"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a class="recent-feed" href="${esc(feedEntryHref(scope, [ch.id]))}" rel="nofollow">${esc(categoryName(ch))}</a></h2></div></div>`;
+    const sub = path.length ? '' : `<p class="sub">${categories.filter(x => x.parent_id === ch.id).map(x => `<span>${esc(categoryName(x))}</span>`).join(' / ')}</p>`;
+    return `<div class="category${ch.site_count ? '' : ' is-empty'}"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a href="${esc(categoryHref([...path, ch.id], scope))}">${esc(categoryName(ch))} (${Number(ch.site_count).toLocaleString('en-US')})</a></h2></div>${sub}</div>`;
   }).join('');
   let siteItems = '', pagerBody = '', pages = 1, totalCapped = false, siteTotal = null;
   if (path.length || tags.length) {
@@ -208,7 +214,7 @@ export async function renderIndex(c, assetResponse, scope, scopes) {
     siteItems = items.map((s, i) => {
       const host = globalThis.MiseSiteHost(s.url), place = /^[A-Z]{2}$/.test(s.country_code ?? '') ? ` [${/^[A-Z]{2}-[A-Z0-9]{1,3}$/.test(s.region_code ?? '') && s.region_code.startsWith(s.country_code) ? s.region_code : s.country_code}]` : '';
       const anchor = path.length && !isSearch ? ` id="${sitePositionId(offset + i + 1)}"` : '';
-      return `<li${anchor}><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-title"><a href="${esc(/^https?:\/\//i.test(s.url) ? s.url : '#')}">${esc(globalThis.MiseSiteDisplayName(s.name_en || s.name))}</a>${place}${host ? ` <span class="site-host">${esc(host)}</span>` : ''}</span></div><p>${s.description_en ? esc(s.description_en) : esc(s.description_ja) + ' (Japanese)'}</p></li>`;
+      return `<li${anchor}><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-title"><a href="${esc(/^https?:\/\//i.test(s.url) ? s.url : '#')}">${esc(globalThis.MiseSiteDisplayName(s, SSR_LANG))}</a>${place}${host ? ` <span class="site-host">${esc(host)}</span>` : ''}</span></div><p>${s.description_en ? esc(s.description_en) : esc(s.description_ja) + ' (Japanese)'}</p></li>`;
     }).join('');
     if (isSearch) pages = 1; // 検索結果はページ番号なし（noindex。エンドレススクロールのみ）
     if (pages > 1) pagerBody = pagerHtml(path, scope, page, pages);
