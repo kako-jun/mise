@@ -142,10 +142,23 @@ test('表示名(#267): 一覧のリンク文字とピックアップのステー
   assert.match(app, /pickStatus\.textContent=`\$\{t\('picks'\)\} \$\{pickIndex%n\+1\} \/ \$\{n\}: \$\{siteDisplayName\(pickedSites\[pickIndex%n\]\)\}`;/); // ピックアップのステータス行も可視テキストなので短縮
 });
 
-test('表示名(#267): SSR のリンク文字は esc(MiseSiteDisplayName(s.name_en || s.name)) の形で、共有 JS を import で読む', () => {
+test('表示名(#267)・名前の規則(#347): SSR のリンク文字は esc(MiseSiteDisplayName(s, SSR_LANG)) の形で、共有 JS を import で読む', () => {
   const seo = read('src/seo.js');
   assert.match(seo, /import '\.\.\/public\/site-name\.js';/);
-  assert.match(seo, /esc\(globalThis\.MiseSiteDisplayName\(s\.name_en \|\| s\.name\)\)/);
+  assert.match(seo, /esc\(globalThis\.MiseSiteDisplayName\(s, SSR_LANG\)\)/);
+  assert.doesNotMatch(seo, /s\.name_en \|\| s\.name/); // 英語固定の直書きに戻さない（#347）
+});
+
+test('名前の規則(#347): SSR のカテゴリ名・国名・区画名・範囲ナビ文言も SSR_LANG 経由で選ぶ（英語の列・表を直書きしない）', () => {
+  const seo = read('src/seo.js');
+  assert.match(seo, /const SSR_LANG = 'en';/);
+  assert.match(seo, /const categoryName = c => c\[SSR_LANG === 'ja' \? 'name_ja' : 'name_en'\];/);
+  assert.match(seo, /MISE_COUNTRIES\?\.\[code\]\?\.\[SSR_LANG\]/);
+  assert.match(seo, /Intl\.DisplayNames\(\[SSR_LANG\]/);
+  assert.match(seo, /MISE_REGIONS\?\.\[code\]\?\.\[SSR_LANG\]/);
+  assert.match(seo, /MISE_SCOPE_DD_WORDS\[SSR_LANG\]/);
+  assert.doesNotMatch(seo, /\)\.name_en/); // カテゴリ名の .name_en 直読みに戻さない（SQL の列名 c.name_en は対象外）
+  assert.doesNotMatch(seo, /ch\.name_en|x\.name_en/);
 });
 
 // SSR の実行テスト（上の静的マッチだけでは「短縮→esc の順で実体参照が割れない」ことを固定できないため、実コード経路で確かめる）。
@@ -198,4 +211,21 @@ test('表示名(#267) SSR 実行: & を含む長い名前は、短縮された�
   assert.ok(anchors.includes('Fish &amp; Chips'), anchors.join(' / '));
   assert.doesNotMatch(html, /&(?:a|am|amp)?…/); // 切断で生じた実体参照の欠片
   assert.doesNotMatch(html, /Tom & Jerry|Fish & Chips/); // 生の & のまま出ていない
+});
+
+test('名前の規則(#347) SSR 実行: 共有の #167 規則に SSR の言語（英語）を渡す — name_en があればそれ、無ければ共通名 name、日本語名は出ない', async () => {
+  ssrDb.exec("INSERT INTO categories VALUES ('test-ssr-lang',NULL,'テスト言語','Test SSR Lang',998)");
+  const add = ssrDb.prepare('INSERT INTO sites (id,url,name,name_ja,name_en,description_ja,country_code,region_code) VALUES (?,?,?,?,?,?,?,?)');
+  const join = ssrDb.prepare('INSERT INTO site_categories (site_id,category_id) VALUES (?,?)');
+  add.run('lang-en', 'https://lang-en.example/', 'Common Name A', '日本語の名前A', 'English Name A', 'fixture', 'JP', 'JP-13');
+  join.run('lang-en', 'test-ssr-lang');
+  add.run('lang-fallback', 'https://lang-fallback.example/', 'Common Name B', '日本語の名前B', null, 'fixture', 'JP', 'JP-13');
+  join.run('lang-fallback', 'test-ssr-lang');
+  const html = await ssrHtml('/all/?category=test-ssr-lang');
+  const anchors = [...html.matchAll(/<span class="site-title"><a href="[^"]*">([^<]*)<\/a>/g)].map(m => m[1]);
+  assert.ok(anchors.includes('English Name A'), anchors.join(' / ')); // name_en（SSR の言語の名前）が優先
+  assert.ok(anchors.includes('Common Name B'), anchors.join(' / ')); // name_en が無ければ共通名へフォールバック（#167）
+  assert.doesNotMatch(html, /日本語の名前A|日本語の名前B/); // 日本語名は SSR に出ない（ページ言語が英語のため。規則は画面側と同一）
+  assert.match(html, /› Test SSR Lang/); // カテゴリ名（パンくず）も SSR の言語の名前
+  assert.doesNotMatch(html, /テスト言語/);
 });
