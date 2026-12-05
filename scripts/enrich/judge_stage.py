@@ -832,7 +832,7 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
     attempt; 3 requests in a row without a usable result stop the run. Same ledger / cap / defanging as the judge."""
     import publish_stage
     stats = {"selected": 0, "requalified": 0, "still_held": 0, "describe_failed": 0, "no_answer": 0, "cost_usd": 0.0, "stopped": None,
-             "batch_pending": 0, "budget_stopped": False, "dry_run": not apply}
+             "batch_pending": 0, "batch_submits": 0, "budget_stopped": False, "dry_run": not apply}
     rows = requalify_candidates(client, limit)
     stats["selected"] = len(rows)
     if not apply or not llm_enabled or not rows:
@@ -919,6 +919,8 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
         if stats["stopped"]:
             break
     stats["cost_usd"] = round(ledger.spent, 6)
+    if ctx.batch_session is not None:
+        stats["batch_submits"] = ctx.batch_session.submits   # #284 review S5: every batch stage reports it, not only the judge
     stats.update(tag_stat_fields(ctx))
     log(f"requalify: {stats}")
     return stats

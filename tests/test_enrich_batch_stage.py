@@ -409,6 +409,25 @@ class ExpiryTests(Base):
         self.assertEqual(self.d1.batch_rows()[0]['status'], 'submitted')
         self.assertEqual(self.d1.ledger_rows()[0]['kind'], 'reserve')
 
+    def test_expiry_boundary_is_strictly_older_than_25h(self):
+        """#284 review N2: _stuck is created_at < now-25h (strict). Just inside the boundary the row still
+        waits; just outside it, it is expired and resent. Absolute timestamps keep the boundary exact."""
+        import datetime
+        fmt = '%Y-%m-%dT%H:%M:%SZ'
+        for delta_seconds, expect_resubmit in ((-120, False), (120, True)):
+            d1, api = FakeD1(), FakeBatchAPI()
+            session = bs.BatchSession(d1, js.Ledger(d1, 'run-b'), api, self.logs.append)
+            session.call(stage='triage', identity_keys=['a.example/'], params=params('a'), model=MODEL,
+                         worst_usd=WORST, note='triagex1')
+            edge = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=bs.EXPIRY_HOURS, seconds=delta_seconds)
+            d1.query('UPDATE llm_batches SET created_at=?', [edge.strftime(fmt)])
+            msg, problem = bs.BatchSession(d1, js.Ledger(d1, 'run-b2'), api, self.logs.append).call(
+                stage='triage', identity_keys=['a.example/'], params=params('a'), model=MODEL,
+                worst_usd=WORST, note='triagex1')
+            self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+            self.assertEqual(len(api.submits), 2 if expect_resubmit else 1, delta_seconds)
+            self.assertEqual(d1.batch_rows()[0]['status'], 'expired' if expect_resubmit else 'submitted')
+
 
 class SubmitUnknownAndRefusedTests(Base):
     def test_submit_unknown_keeps_row_and_reservation_and_never_resubmits(self):
@@ -806,6 +825,111 @@ class JudgeStageWiringTests(Base):
         self.assertGreater(led[0]['cost_usd'], 0)
         row = self.row('submitted')
         self.assertEqual(json.loads(row['identity_keys']), ['a.example/'])
+
+
+class StageAPI:
+    """A batch transport for the full-stage wiring tests (#284 review S4): cats vote approve, triage passes with
+    the leaf category, describe answers a valid description. Which kinds of batch have 'ended' is configurable,
+    so a test can hold exactly one kind (the cats / the describe) in progress."""
+
+    def __init__(self, ended=('cat', 'triage', 'describe')):
+        self.submits, self.batches, self.n = [], {}, 0
+        self.ended = set(ended)
+
+    @staticmethod
+    def _kind(params):
+        sysm = params['system'][0]['text']
+        if '白猫' in sysm or '黒猫' in sysm or 'よもぎ猫' in sysm:
+            return 'cat'
+        return 'triage' if 'STAGE 1' in sysm else 'describe'
+
+    def submit(self, requests):
+        self.submits.append(requests)
+        self.n += 1
+        bid = f'msgbatch_{self.n}'
+        self.batches[bid] = (self._kind(requests[0]['params']), requests[0]['custom_id'])
+        return {'id': bid}
+
+    def status(self, batch_id):
+        kind, _cid = self.batches[batch_id]
+        return {'id': batch_id, 'processing_status': 'ended' if kind in self.ended else 'in_progress',
+                'results_url': 'fake://results'}
+
+    def results(self, batch_id, batch):
+        kind, cid = self.batches[batch_id]
+        if kind == 'cat':
+            text = json.dumps({'vote': 'approve', 'reason': '事実に基づく短い理由です。', 'evidence_quote': None}, ensure_ascii=False)
+        elif kind == 'triage':
+            text = json.dumps({'r': [{'i': 1, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 's',
+                                      'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': ['libraries'], 'r': ''}]})
+        else:
+            text = json.dumps({'r': [{'i': 1, 'dj': '小さな工房のサイト。', 'de': 'A small workshop site.', 'lj': None,
+                                      'le': None, 'ev': [], 'tg': ['工芸|craft'], 'cc': None, 'rc': None, 'q': None}]},
+                              ensure_ascii=False)
+        return [{'custom_id': cid, 'result': {'type': 'succeeded',
+                                              'message': {'content': [{'type': 'text', 'text': text}],
+                                                          'usage': {'input_tokens': 1000, 'output_tokens': 100}}}}]
+
+    def kinds(self):
+        return [self._kind(r[0]['params']) for r in self.submits]
+
+
+class StageWiringTests(unittest.TestCase):
+    """#284 review S4: the batch_pending wiring of the paths beyond judge_stage.call -- the deliberation cats
+    (one_call / ask), describe-after-approve, and requalify -- on the full production-shaped FakeD1."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from test_enrich_publish_stage import FakeD1 as FullD1, add_candidate
+        self.FullD1, self.add_candidate = FullD1, add_candidate
+        self.d1, self.logs = FullD1(), []
+
+        def sync_llm(params):
+            raise AssertionError('the synchronous LLM must not be called on the batch path')
+        self.llm = sync_llm
+
+    def add(self, key, **kw):
+        kw.setdefault('review_state', 'pending')
+        kw.setdefault('input_hash', 'h-' + key)
+        kw.setdefault('text_head', '小さな工房の紹介ページです。作品を公開しています。')
+        kw.setdefault('flags', '{}')
+        self.add_candidate(self.d1, key, **kw)
+
+    def batch_stages(self):
+        return [r[0] for r in self.d1.db.execute('SELECT stage FROM llm_batches ORDER BY rowid')]
+
+    def test_deliberate_cats_batch_pending_gives_the_claim_back(self):
+        self.add('a.example.jp', state='candidate', review_reason='not_pass')
+        api = StageAPI(ended=())                                           # no batch ever ends
+        s = ds.run(self.d1, limit=10, apply=True, log=self.logs.append, llm=self.llm, batch_api=api)
+        self.assertEqual((s['batch_pending'], s['deliberated'], s['batch_submits']), (1, 0, 1))
+        self.assertEqual(api.kinds(), ['cat'])                             # only the first cat was submitted, then the row waited
+        self.assertEqual(self.batch_stages(), ['deliberate:shiro'])
+        self.assertEqual(self.d1.db.execute('SELECT COUNT(*) FROM deliberations').fetchone()[0], 0)   # claim given back
+        self.assertEqual(self.d1.one('SELECT state FROM url_progress WHERE identity_key=?', ('a.example.jp/',))[0], 'candidate')
+
+    def test_deliberate_describe_after_approve_batch_pending(self):
+        self.add('nodesc.example.jp', state='candidate', review_reason='no_description',
+                 description_ja=None, description_en=None)
+        api = StageAPI(ended=('cat', 'triage'))                            # the cats finish; the describe does not
+        s = ds.run(self.d1, limit=10, apply=True, log=self.logs.append, llm=self.llm, batch_api=api)
+        self.assertEqual(api.kinds(), ['cat', 'cat', 'cat', 'describe'])
+        self.assertEqual(self.batch_stages(), ['deliberate:shiro', 'deliberate:kuro', 'deliberate:yomogi', 'describe'])
+        self.assertEqual((s['deliberated'], s['described'], s['batch_submits']), (0, 0, 4))   # S5: both sessions counted
+        self.assertEqual(self.d1.db.execute('SELECT COUNT(*) FROM deliberations').fetchone()[0], 0)   # claim given back, voted again later
+        r = self.d1.one('SELECT state FROM url_progress WHERE identity_key=?', ('nodesc.example.jp/',))
+        self.assertEqual(r[0], 'candidate')
+
+    def test_requalify_batch_pending_counts_no_attempt(self):
+        self.add('a.example.jp', state='candidate', review_reason='gate:quality_tags', tags=json.dumps(['craft']))
+        api = StageAPI(ended=())
+        s = js.requalify(self.d1, limit=5, apply=True, log=self.logs.append, llm=self.llm, batch_api=api)
+        self.assertEqual((s['selected'], s['batch_pending'], s['batch_submits']), (1, 1, 1))   # S5: requalify reports it too
+        self.assertEqual(api.kinds(), ['describe'])
+        self.assertEqual(self.batch_stages(), ['describe'])
+        notes = self.d1.one('SELECT notes FROM url_candidates WHERE identity_key=?', ('a.example.jp/',))[0]
+        self.assertNotIn('requalify_attempts', notes or '')                # a pending batch is not an attempt
+        self.assertEqual(self.d1.one('SELECT state FROM url_progress WHERE identity_key=?', ('a.example.jp/',))[0], 'candidate')
 
 
 if __name__ == '__main__':

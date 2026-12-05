@@ -431,7 +431,7 @@ class Ctx:
 
 def run(client, *, limit, apply, log=print, llm=None, budget_month=js.MONTHLY_CAP_USD, concurrency=1, heartbeat=None, llm_enabled=True, batch_api=None):
     stats = {"selected": 0, "deliberated": 0, "approved": 0, "rejected": 0, "meeting": 0, "cat_failed": 0, "write_failed": 0,
-             "lost_claim": 0, "described": 0, "describe_failed": 0, "describe_cost_usd": 0.0, "cost_usd": 0.0, "batch_pending": 0, "budget_stopped": False, "stopped": None, "dry_run": not apply}
+             "lost_claim": 0, "described": 0, "describe_failed": 0, "describe_cost_usd": 0.0, "cost_usd": 0.0, "batch_pending": 0, "batch_submits": 0, "budget_stopped": False, "stopped": None, "dry_run": not apply}
     rows = select_rows(client, limit)   # public bodies are voted like any other site (#306)
     stats["selected"] = len(rows)
     ledger = js.Ledger(client, judge.new_run_id(), budget_month)
@@ -627,6 +627,9 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=js.MONTHLY_CA
                 break
             do_batch(p)
     stats["cost_usd"] = round(ledger.spent + dledger.spent, 6)
+    # #284 review S5: like the judge stage, this stage reports batch_submits -- the SUM of both sessions
+    # (the cats' ctx and the describe ctx), which is also the count the run-wide submit cap is charged against.
+    stats["batch_submits"] = sum(s.submits for s in (ctx.batch_session, jctx.batch_session) if s is not None)
     stats.update(js.tag_stat_fields(jctx))
     if not ctx.stop and ctx.consecutive_failures >= 3:
         ctx.stop = "3 consecutive rows without a usable vote"
