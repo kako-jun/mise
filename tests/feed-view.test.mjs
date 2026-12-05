@@ -1965,3 +1965,37 @@ test('表示名(#267): .f-name 見出しは siteDisplayName 経由で短縮し�
   assert.match(appJs, /a\.setAttribute\('aria-label', `\$\{t\('open'\)\}: \$\{siteName\(s\)\}`\)/); // 開くリンクの aria-label は正式名フル
   assert.match(appJs, /const label = `\$\{t\('openNew'\)\}: \$\{siteName\(s\)\}`; external\.setAttribute\('aria-label', label\); external\.title = label;/); // 別タブリンクの aria-label・title は正式名フル
 });
+
+// ---- #160: おまかせのサーバー側抽選・読み込み失敗時の復帰・件数の桁区切り・版数ピン ----
+test('feed(#160): feed-lib.js が読めていないとき feed.js は冒頭で feed-mode を外して通常表示に戻す', () => {
+  const guard = appJs.indexOf("if (!L) { document.documentElement.classList.remove('feed-mode'); return; }");
+  assert.ok(guard > appJs.indexOf('const L = window.MiseFeedLib;'), 'MiseFeedLib の取得直後にガードがある');
+  assert.ok(guard < appJs.indexOf('function start()'), 'ガードは起動処理より前にある（空画面のままにしない）');
+  assert.match(appJs, /if \(!globalThis\.MiseFeedEntry\) \{ document\.documentElement\.classList\.remove\('feed-mode'\); return; \}/, 'start() でも共有(vertical-link.js)が無ければ通常表示に戻す');
+});
+
+test('index.html(#160): フックは feed.css の読み込み失敗（onerror）でも feed-mode を外す', () => {
+  const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
+  assert.match(hook, /l\.onerror = off;/, 'スタイルシートの onerror でも通常表示に戻す');
+});
+
+test('feed(#160): おまかせは /api/feed-mix で読み、使えないときは従来の読み方に落とす。「並びを変えてもう一度」は seed を変えて読み直す', () => {
+  assert.match(appJs, /const response = await fetch\('\/api\/feed-mix\?' \+ query\);/, 'サーバー側抽選の API を使う');
+  assert.match(appJs, /catch \(e\) \{ serverMixed = false; all = build\(await loadSites\(\)\); \}/, '抽選 API が失敗したら従来の「新しい方 + クライアント抽選」にフォールバック');
+  assert.match(appJs, /reloadMix = async \(\) => \{ all = build\(await loadMix\(\)\); \};/, '再抽選は seed を変えてサーバーから読み直す');
+  assert.match(appJs, /if \(serverMixed\) return all\.filter/, 'サーバー側抽選のときは並びをクライアントで混ぜ直さない');
+});
+
+test('app.js(#160): 件数の桁区切り fmtNum があり、HUD 総件数・履歴・カテゴリ件数・範囲件数がそれを通る', () => {
+  const src = read('app.js');
+  assert.match(src, /const fmtNum = n => Number\(n\)\.toLocaleString\(language === 'ja' \? 'ja-JP' : 'en-US'\);/, '表示言語のロケールで桁区切りする');
+  assert.match(src, /fmtNum\(activityStats\.total\)/, 'HUD の総件数');
+  assert.match(src, /fmtNum\(c\.site_count\)/, 'カテゴリの件数');
+  assert.match(src, /fmtNum\(count\)/, '範囲・履歴の件数');
+  assert.match(src, /fmtNum\(cur\.count\)/, '範囲ドロップダウンの現在値の件数');
+});
+
+test('index.html(#160): 版数ピンは countries.js?v=9（桁区切りの版上げ）', () => {
+  assert.ok(html.includes('/countries.js?v=9'), 'countries.js は ?v=9');
+  assert.ok(!html.includes('/countries.js?v=8'), '旧版 ?v=8 が残っていない');
+});
