@@ -13,8 +13,9 @@ all three cats at once, so overlaps between the cats -- and with the listed desc
 inside the single generation. A cat with nothing factual to say from its viewpoint returns null, and
 that cat simply gets no comment; a site whose material is too thin is not sent at all.
 
-Money: the shared file ledger (~/.config/mise/llm-ledger.jsonl) and its budgets, exactly like judge.py;
-Message Batches by default (half price), the system prompt on a 1h prompt cache, thinking off.
+Money: the shared file ledger (~/.config/mise/llm-ledger.jsonl) and its budgets, exactly like judge.py,
+plus the monthly cap (CommentLedger below); Message Batches by default (half price), the system prompt
+on a 1h prompt cache, thinking off.
 The API key is read ONLY from the environment (ANTHROPIC_API_KEY) and never printed. See
 docs/collection/cat-comments.md.
 """
@@ -30,7 +31,6 @@ import judge  # noqa: E402
 import pipeline as llm_pipeline  # noqa: E402  (thinking_param only; pipeline.py imports judge, not this module)
 
 ROOT = judge.ROOT
-VERSION = "v1"                    # bump when the prompt / schema changes: input_hash changes with them anyway
 MODEL = judge.MODELS["haiku"]     # the estimate in docs/collection/cat-comments.md is Haiku-based
 MAX_TOKENS = 800                  # 3 short lines + JSON; thinking is off, so this is nearly all answer
 TEXT_MAX = 60                     # characters per cat (docs/collection/cat-comments.md: 1 件 60 字程度まで)
@@ -124,12 +124,54 @@ def build_params(model, user_text, max_tokens, cache_ttl):
     return params
 
 
+def current_month():
+    """The UTC month ("YYYY-MM") the monthly cap is counted in (judge.Ledger.month_total's unit)."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
+
+
+class CommentLedger(judge.Ledger):
+    """judge.Ledger plus the monthly cap (docs/collection/cat-comments.md: spending is managed by the
+    shared ledger AND a monthly cap -- the same 100 USD/month as the judging stages' MONTHLY_CAP_USD).
+    The check rides on _check_nolock, so it runs inside the ledger lock at exactly the points judge.py
+    already guards (reserve / hold), counting this month via judge.Ledger.month_total. judge.py itself
+    is not modified: its own runs keep their existing run / total behaviour."""
+
+    def __init__(self, path, budget_run, budget_total, budget_month):
+        super().__init__(path, budget_run, budget_total)
+        self.budget_month = budget_month
+
+    def _check_nolock(self, worst_case_usd):
+        super()._check_nolock(worst_case_usd)
+        month = current_month()
+        spent = self.month_total(month)
+        if spent + worst_case_usd > self.budget_month + 1e-9:
+            raise judge.BudgetExceeded(
+                f"month budget {self.budget_month:.2f} USD would be exceeded "
+                f"({month} so far {spent:.4f}, next worst case {worst_case_usd:.4f})")
+
+
+def ensure_ledger_ready(gen, a):
+    """Start-up guard for this stage's own state. judge.Ledger.ensure_ready watches judge's state dirs
+    (the given cache dir and var/llm-batches), but this stage keeps its batch state in
+    var/cat-comment-batches: if the ledger vanished while that state remains, recreating the ledger as
+    empty would read the spend so far as 0 USD (the unsettled-state guard in run_batch would still
+    refuse a double submit, but the budgets would be blind). Refuse, like ensure_ready does."""
+    state_dir = os.path.join(a.var_dir, "cat-comment-batches")
+    if (not os.path.exists(gen.ledger.path) and not a.init_ledger
+            and os.path.isdir(state_dir) and os.listdir(state_dir)):
+        raise judge.LedgerError(
+            f"ledger {gen.ledger.path} does not exist, but {state_dir} already holds batch state. "
+            "Spending so far would count as 0 USD. Merge the old ledgers first "
+            "(scripts/llm/merge_ledgers.py), or pass --init-ledger to start an empty one on purpose.")
+    gen.ledger.ensure_ready(a.cache_dir, a.init_ledger)
+
+
 class CommentGen:
     def __init__(self, args):
         self.args = args
         self.model = args.model
         self.cache = judge.Cache(args.cache_dir)
-        self.ledger = judge.Ledger(args.ledger, args.budget_run, args.budget_total)
+        self.ledger = CommentLedger(args.ledger, args.budget_run, args.budget_total, args.budget_month)
         self.run_id = judge.new_run_id()
 
     def user_text(self, rec):
@@ -315,6 +357,8 @@ def dry_run(gen, records, batch):
     print(f"system prompt: ~{judge.estimate_tokens(SYSTEM)} tokens (cache_control ephemeral, ttl {a.cache_ttl})")
     print(f"ledger total so far: ${gen.ledger.total():.4f} / total budget ${a.budget_total:.2f}; "
           f"run budget ${a.budget_run:.2f}")
+    month = current_month()
+    print(f"this month ({month}): ${gen.ledger.month_total(month):.4f} / month budget ${a.budget_month:.2f}")
     n_in = wc_sum = exp_sum = 0.0
     for rec in todo:
         user = gen.user_text(rec)
@@ -341,6 +385,9 @@ def make_parser():
     p.add_argument("--dry-run", action="store_true", help="estimate only; never calls the API")
     p.add_argument("--budget-run", type=float, default=2.0, help="USD cap for this run")
     p.add_argument("--budget-total", type=float, default=90.0, help="USD cap on the cumulative ledger")
+    p.add_argument("--budget-month", type=float, default=100.0,
+                   help="USD cap on the ledger's current UTC month (the shared monthly cap, the same "
+                        "value as the judging stages' MONTHLY_CAP_USD)")
     p.add_argument("--cache-ttl", choices=["5m", "1h"], default="1h")
     p.add_argument("--body-limit", type=int, default=judge.BODY_LIMIT)
     p.add_argument("--limit", type=int, help="only the first N inputs (pilot runs)")
@@ -365,7 +412,7 @@ def main(argv=None, http_fn=None):
     if a.dry_run:
         dry_run(gen, records, a.mode == "batch")
         return 0
-    gen.ledger.ensure_ready(a.cache_dir, a.init_ledger)
+    ensure_ledger_ready(gen, a)
     todo = [r for r in records if has_material(r)]
     skipped = [{"id": r["id"], "model": a.model, "input_hash": None, "comments": {}, "error": None,
                 "skipped": "no material", "usage": {}, "cost_usd": 0.0, "cached": False, "generated_at": None}
