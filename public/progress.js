@@ -22,6 +22,10 @@
   let filters = { q:'', source:'all', state:'all', missing:'all' };
   // 審議(#53): 行を開いたときにだけ GET /api/council(公開投影)を読む。結果は URL ごとに覚える。
   const councilCache = new Map();
+  // 審議のページング: 1ページは API の上限の100件。同じホストの審議が100件を超える共有ホスト
+  // (note.com 等)でも取りこぼさないよう、見つかるか全件を引き終えるまで offset を進める。
+  // 無限には引かない: 上限(100ページ=1ホスト1万件)に達したら諦めて「審議なし」として扱い、console に残す。
+  const COUNCIL_PAGE_SIZE = 100, COUNCIL_MAX_PAGES = 100;
   const councilCats = [
     { key:'shiro', name: lang === 'ja' ? '白猫' : 'White cat', view: lang === 'ja' ? '安全と法' : 'Safety and law' },
     { key:'kuro', name: lang === 'ja' ? '黒猫' : 'Black cat', view: lang === 'ja' ? '独立性と質' : 'Independence and quality' },
@@ -72,7 +76,7 @@
       total = data.total;
       const pageTotal = Math.max(1, Math.ceil(total / pageSize));
       if (page > pageTotal) { page = pageTotal; syncForm(); return load(false); }
-      tbody.innerHTML = data.results.map(x => {
+      tbody.innerHTML = data.results.map((x, i) => {
         const rank = states[x.state] ?? 0, live = x.state === 'published';
         const kinds = lang === 'ja' ? {add:'追加',remove:'取り下げ',correct:'訂正'} : {add:'Add',remove:'Remove',correct:'Correct'};
         const statuses = lang === 'ja' ? {pending:'審査待ち',approved:'承認',rejected:'却下'} : {pending:'Pending',approved:'Approved',rejected:'Rejected'};
@@ -83,7 +87,7 @@
           return `<td class="${value === 'ok' || value === 'none' || value === 'excluded' ? 'done' : 'wait'}">${esc(mediaStates[value] || '—')}</td>`;
         };
         const request = x.request_type ? `${kinds[x.request_type]}: ${statuses[x.request_status]}` : '—';
-        return `<tr class="site-row" data-url="${esc(x.url)}"><td class="url"><button type="button" class="detail-toggle" aria-expanded="false" aria-label="${lang === 'ja' ? '審議の詳細' : 'Deliberation details'}">▸</button><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a></td>`+
+        return `<tr class="site-row" data-url="${esc(x.url)}"><td class="url"><button type="button" class="detail-toggle" aria-expanded="false" aria-controls="progress-detail-${i}" aria-label="${lang === 'ja' ? `${esc(x.url)} の審議の詳細` : `Deliberation details for ${esc(x.url)}`}">▸</button><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a></td>`+
           `<td>${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</td>`+
           `${done(rank >= 2)}${done(rank >= 5)}`+
           `<td class="desc ${x.description_ja || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_ja || (rank >= 5 ? '✓' : '…'))}</td><td class="desc ${x.description_en || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_en || (rank >= 5 ? '✓' : '…'))}</td>`+
@@ -120,10 +124,17 @@
     if (!councilCache.has(url)) {
       councilCache.set(url, (async () => {
         let host = url; try { host = new URL(url).hostname; } catch {}
-        const r = await fetch(`/api/council?q=${encodeURIComponent(host)}&limit=100`);
-        if (!r.ok) throw new Error();
-        const data = await r.json();
-        return data.results.find(p => p.url === url) || null;
+        for (let page = 0; page < COUNCIL_MAX_PAGES; page++) {
+          const offset = page * COUNCIL_PAGE_SIZE;
+          const r = await fetch(`/api/council?q=${encodeURIComponent(host)}&limit=${COUNCIL_PAGE_SIZE}&offset=${offset}`);
+          if (!r.ok) throw new Error();
+          const data = await r.json();
+          const found = data.results.find(p => p.url === url);
+          if (found) return found;
+          if (offset + data.results.length >= data.total) return null;
+        }
+        console.warn(`council lookup gave up after ${COUNCIL_MAX_PAGES} pages (host: ${host})`);
+        return null;
       })());
     }
     return councilCache.get(url);
@@ -134,6 +145,8 @@
     if (next && next.classList.contains('detail-row')) { next.remove(); if (button) button.setAttribute('aria-expanded', 'false'); return; }
     const detail = document.createElement('tr');
     detail.className = 'detail-row';
+    const controls = button && button.getAttribute('aria-controls');
+    if (controls) detail.id = controls;
     detail.innerHTML = `<td colspan="12">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</td>`;
     row.after(detail);
     if (button) button.setAttribute('aria-expanded', 'true');
