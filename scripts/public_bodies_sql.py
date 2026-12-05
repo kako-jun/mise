@@ -127,7 +127,12 @@ def generate(rows, old_rows=None, include_wards=False):
     for o, r in type_changed:
         i = q(site_id(r['code']))
         out.append(f"DELETE FROM site_categories WHERE category_id={q(LEAF[o['type']])} AND site_id IN (SELECT id FROM sites WHERE {norm_sql('url')}={q(norm(r['url']))});")
-        out.append(f"DELETE FROM site_tags WHERE site_id={i} AND label_ja={q(o['type'])} AND label_en={q(TYPE_EN[o['type']])};")
+        # タグの DELETE は「旧タグ集合にあって新タグ集合に無いもの」全部: 都道府県タグは種別でも決まる
+        # (都道府県行・国の機関・独立行政法人には付けない)ので、種別タグだけ消すと都道府県タグが残る(#121)
+        new_tag_names = {ja for ja, _ in tags(r, pen)}
+        for ja, en in tags(o, pen):
+            if ja in new_tag_names: continue
+            out.append(f"DELETE FROM site_tags WHERE site_id={i} AND label_ja={q(ja)}" + (f" AND label_en={q(en)}" if en else "") + ";")
         out += child_sql([r], pen, leaf=True)
     for r in removed:
         i = q(site_id(r['code']))
