@@ -34,6 +34,7 @@ The one output is a Markdown report under var/ (git-ignored), shaped so it can b
 """
 import argparse
 import collections
+import datetime
 import os
 import sqlite3
 import sys
@@ -299,7 +300,7 @@ def build_report(data, p, now, db_label, sample=20):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", default=os.path.join(ROOT, "var", "frontier.sqlite"), help="frontier sqlite (read-only)")
-    ap.add_argument("--now", default=None, help="backoff reference time, in the ledger format (default: frontier.now())")
+    ap.add_argument("--now", default=None, help="backoff reference time, ISO 8601 (normalized to the ledger format UTC/seconds; default: frontier.now())")
     ap.add_argument("--sample", type=int, default=20, help="pending sample size for the check table")
     ap.add_argument("--report", default=None, help="default var/leftovers/report.md")
     a = ap.parse_args(argv)
@@ -309,7 +310,20 @@ def main(argv=None):
     if a.sample < 1:
         print("--sample must be >= 1", file=sys.stderr)
         return 1
-    now = a.now or frontier.now()
+    if a.now:
+        # --now is compared against next_fetch_at as a string, so parse and re-emit it in the ledger format
+        # (UTC, seconds) first: a bare date or an offset form would otherwise compare differently from run.py,
+        # which compares against frontier.now(). An unparseable value is an error, like recheck_stale.py --today.
+        try:
+            parsed = datetime.datetime.fromisoformat(a.now)
+        except ValueError:
+            print(f"invalid --now {a.now!r}: expected an ISO 8601 datetime (e.g. 2026-12-05T00:00:00+00:00)", file=sys.stderr)
+            return 1
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        now = parsed.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
+    else:
+        now = frontier.now()
     try:
         data = load(a.db)
     except sqlite3.OperationalError as e:

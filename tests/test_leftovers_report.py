@@ -18,6 +18,8 @@
   → Deferred.test_deferred_counted_by_reason_only
 - サンプル抽出（key 順・等間隔・決定的・件数が母数を超える場合・母数で割り切れない場合）
   → Sampling.test_evenly_spaced / test_sample_larger_than_population / test_remainder_population_spans_whole_population / test_deterministic_and_sample_one
+- --now の検証と正規化（日付だけ・オフセット形は UTC 秒精度の正規形に直し、不正値は終了コード1）
+  → NowParsing.test_bare_date_is_normalized_and_matches_run_py / test_offset_form_is_converted_to_utc / test_invalid_now_is_an_error
 - 台帳なし（終了コード1）・空台帳・必須テーブル/列が欠けた台帳 → LedgerErrors.test_missing_ledger / test_empty_ledger / test_missing_table / test_missing_column
 - レポート出力先への書き込み（--report）と標準出力の関係（標準出力は要約のみ、本文はファイル）
   → ReportOutput.test_report_written_to_given_path_and_stdout_is_summary_only / test_report_parent_dir_is_created
@@ -395,6 +397,44 @@ class Sampling(unittest.TestCase):
         self.assertIn('| 判定 | メモ |', report)
         line = [ln for ln in report.splitlines() if ln.startswith('| a.jp |')][0]
         self.assertTrue(line.endswith('|  |  |'))   # 判定・メモは空欄（人が記入する）
+
+
+class NowParsing(unittest.TestCase):
+    """--now は fromisoformat で検証し、正規形（UTC・秒精度）に直してから文字列比較する（recheck_stale.py の --today と同じ流儀）。"""
+
+    def run_main(self, td, now_arg, next_fetch_at='2026-12-05T00:00:00+00:00'):
+        td = Path(td)
+        db_path = td / 'ledger.sqlite'
+        make_ledger(db_path, [{'key': 'fail.jp', 'state': 'failed', 'fetch_attempts': 1,
+                               'next_fetch_at': next_fetch_at, 'last_error': 'dns'}], [])
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = lr.main(['--db', str(db_path), '--now', now_arg, '--report', str(td / 'r.md')])
+        return rc, out.getvalue(), err.getvalue(), td
+
+    def test_bare_date_is_normalized_and_matches_run_py(self):
+        # next_fetch_at が 2026-12-05T00:00:00+00:00 の行に --now 2026-12-05（日付だけ）を渡しても
+        # 「バックオフ中」にならない（正規化後はちょうど基準時刻＝明けた側。run.py の next_fetch_at<=now と一致）
+        with tempfile.TemporaryDirectory() as td:
+            rc, out, _, td = self.run_main(td, '2026-12-05')
+            self.assertEqual(rc, 0)
+            self.assertIn('retryable=1', out)
+            self.assertIn('実行時刻: 2026-12-05T00:00:00+00:00', (td / 'r.md').read_text(encoding='utf-8'))
+
+    def test_offset_form_is_converted_to_utc(self):
+        with tempfile.TemporaryDirectory() as td:
+            rc, out, _, td = self.run_main(td, '2026-12-05T09:00:00+09:00')
+            self.assertEqual(rc, 0)
+            self.assertIn('retryable=1', out)
+            self.assertIn('実行時刻: 2026-12-05T00:00:00+00:00', (td / 'r.md').read_text(encoding='utf-8'))
+
+    def test_invalid_now_is_an_error(self):
+        for bad in ('not-a-date', '2026-13-40', '2026-12-05 25:00'):
+            with tempfile.TemporaryDirectory() as td:
+                rc, _, err, td = self.run_main(td, bad)
+                self.assertEqual(rc, 1, bad)
+                self.assertIn('invalid --now', err)
+                self.assertFalse((td / 'r.md').exists())
 
 
 class LedgerErrors(unittest.TestCase):
