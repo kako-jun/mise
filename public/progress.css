@@ -4,26 +4,34 @@ html[data-theme="dark"]{color-scheme:dark}
 main{max-width:1500px;margin:0 auto;padding:8px 16px 24px;position:relative;z-index:1}
 /* 背景(#53): 地球そのものは置かず、トップの地球と同じ色合いの地に、顔のない巨大な猫のシルエット
    3匹(輪郭と模様のみ、一部が見切れる)を固定する。猫は図形描画でなく画像生成で作り、透過シルエットに
-   整えた素材(public/progress-bg-*.png。顔と首まで、3匹の大きさはそろえる)を使う。半透明にし、
-   ダークでもライトでも馴染む濃さにする。配置はマギへのオマージュの三角形:
-   真上から見た白猫(猫耳が逆さま)を上、黒猫を左下、縞模様のよもぎ猫を右下に、いずれも画面中心へ向ける。
-   本文の裏で主張しない薄さにし、可読性は損なわない */
+   整えた素材(public/progress-bg-*.png。3匹とも頭と首までのバスト型で大きさはそろえる。上の白猫は
+   真上から見た頭部のみ)を使う。半透明にし、ダークでもライトでも馴染む濃さにする。白猫は純白でなく
+   地球の海に寄せた淡い青灰に塗り、ライトの淡い地でも輪郭が読めるようにする。黒猫はダークで地に
+   溶けるため、ダークでは明るく持ち上げて三角形の構図が両テーマで読めるようにする。配置はマギへの
+   オマージュの三角形: 真上から見た白猫(猫耳が逆さま)を上、黒猫を左下、縞模様のよもぎ猫を右下に、
+   いずれも画面中心へ向ける。本文の裏で主張しない薄さにし、可読性は損なわない。
+   縦長(ポートレート)では比率に応じて小さくし、3匹が重ならないようにする */
 .progress-bg{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:linear-gradient(180deg,#f5fcfc,#e0f2f3)}
 .progress-bg .bg-cat{position:absolute;display:block}
-.bg-cat-top{width:min(520px,120vw);left:50%;top:-200px;transform:translateX(-50%) rotate(180deg);opacity:.8}
+.bg-cat-top{width:min(460px,110vw);left:50%;top:-200px;transform:translateX(-50%) rotate(180deg);opacity:.55}
 .bg-cat-bl{width:min(460px,110vw);left:-105px;bottom:-250px;transform:rotate(17deg);opacity:.13}
 .bg-cat-br{width:min(460px,110vw);right:-105px;bottom:-130px;transform:scaleX(-1) rotate(17deg);opacity:.16}
 html[data-theme="dark"] .progress-bg{background:linear-gradient(180deg,#07141c,#0b212d)}
-html[data-theme="dark"] .bg-cat-top{opacity:.12}
-html[data-theme="dark"] .bg-cat-bl{opacity:.40}
-html[data-theme="dark"] .bg-cat-br{opacity:.12}
+html[data-theme="dark"] .bg-cat-top{opacity:.16}
+html[data-theme="dark"] .bg-cat-bl{opacity:.5;filter:brightness(2.1)}
+html[data-theme="dark"] .bg-cat-br{opacity:.22}
+@media (max-aspect-ratio:1/1){
+.bg-cat-top{width:50vw;top:-90px}
+.bg-cat-bl{width:46vw;left:-13vw;bottom:-110px}
+.bg-cat-br{width:46vw;right:-13vw;bottom:-55px}
+}
 /* ロゴはトップページの .logo そのまま(style.css の .logo / .logo-row が中央に置く)。
    テーマ・言語ボタンも style.css の .preferences(右上)の作りに従う。 */
 .preferences[hidden]{display:none}
 h1{margin:.6rem 0 .25rem;font-size:clamp(1.4rem,3.5vw,2rem)}
 main>header{text-align:left}
 header p{margin:.4rem 0}
-.table-wrap{overflow:auto;margin-top:1.5rem;border:1px solid #b9c0c2;border-radius:8px}
+.table-wrap{overflow:auto;margin-top:0;border:1px solid #b9c0c2;border-radius:8px}
 table{border-collapse:collapse;min-width:1050px;width:100%}
 th,td{padding:10px 12px;border-bottom:1px solid #d8dcdc;text-align:left;vertical-align:top}
 th{position:sticky;top:0;background:#f2f2f2;white-space:nowrap}
@@ -64,7 +72,7 @@ td.desc{min-width:200px;max-width:300px}
 .council-cat{background:#fff;border:1px solid #d8dcdc;border-radius:8px;padding:10px 12px}
 .council-cat h3{margin:0 0 6px;font-size:1rem}
 .council-icon{display:inline-block;vertical-align:-6px;margin-right:8px;width:26px;height:26px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}
-.council-icon svg{display:block}
+.council-icon img{display:block;width:100%;height:100%}
 .council-view{margin-left:.5em;color:#555;font-size:.85em;font-weight:400}
 .council-vote{display:inline-block;margin:0;padding:1px 10px;border:1px solid #b9c0c2;border-radius:999px}
 .vote-approve{color:#177245;border-color:#177245}
@@ -104,6 +112,7 @@ tbody tr{display:block}
 .site-row td[data-label]::before{content:attr(data-label);display:block;font-size:.78rem;color:#555;margin-bottom:1px}
 td.url,td.desc{min-width:0;max-width:none}
 .detail-row{margin-bottom:10px}
-.detail-row td{display:block;border:1px solid #d8dcdc;border-radius:8px;padding:10px 12px}}
+.detail-row td{display:block;border:1px solid #d8dcdc;border-radius:8px;padding:10px 12px}
+tbody tr:last-child{margin-bottom:0}}
 html[data-theme="dark"] .site-row{border-color:#3d6674}
 @media(max-width:700px){html[data-theme="dark"] .site-row td[data-label]::before{color:#c6cecb}html[data-theme="dark"] .detail-row td{border-color:#2a4550}}

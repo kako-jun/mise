@@ -216,7 +216,7 @@
       const box = document.createElement('div'); box.className = 'f-bubbles';
       bubbles.forEach((b, idx) => {
         const row = document.createElement('div'); row.className = `f-bubble-row is-${b.side}`; row.style.setProperty('--bubble-delay', L.bubbleDelayMs(idx) + 'ms');
-        const icon = document.createElement('span'); icon.className = 'f-bubble-icon'; icon.innerHTML = catFaceSvg(b.cat);
+        const icon = document.createElement('span'); icon.className = 'f-bubble-icon'; icon.innerHTML = catIconImg(b.cat);
         const col = document.createElement('div'); col.className = 'f-bubble-col';
         const nm = document.createElement('span'); nm.className = 'f-bubble-name'; nm.textContent = t('cat_' + b.cat);
         const bb = document.createElement('p'); bb.className = 'f-bubble'; bb.textContent = b.text; if (b.lang) bb.lang = b.lang;
@@ -404,14 +404,10 @@
     updateSeenBadge();
   }
 
-  // ---- 猫コメントの吹き出しの顔アイコン(#307)。16×16 のドット絵。幾何は節目の子猫と同じ型で、色だけ猫ごとに変える ----
-  // 白猫: 白い顔。黒猫: 濃い顔に明るい目。よもぎ猫: 淡い顔によもぎ色の斑。輪郭の濃色は使わない(既存の猫絵の流儀)
-  const CAT_FACE = {
-    shiro: { face: '#fff8e9', patch: null, eye: '#17252b' },
-    kuro: { face: '#252c30', patch: null, eye: '#fff3df' },
-    yomogi: { face: '#fff3df', patch: '#7c9a52', eye: '#17252b' },
-  };
-  const catFaceSvg = cat => { const c = CAT_FACE[cat] || CAT_FACE.shiro; return `<svg viewBox="0 0 16 16" width="26" height="26" aria-hidden="true" shape-rendering="crispEdges"><path fill="${c.face}" d="M2 1.5 6 4 3 6.5z"/><path fill="${c.face}" d="M14 1.5 10 4l3 2.5z"/><path d="M3 5.5h10v6.5c0 1.5-1.6 2.5-5 2.5s-5-1-5-2.5z" fill="${c.face}"/>${c.patch ? `<path d="M3 5.5h4.5l-1 4H3z" fill="${c.patch}"/>` : ''}<circle cx="6" cy="9.5" r=".9" fill="${c.eye}"/><circle cx="10" cy="9.5" r=".9" fill="${c.eye}"/></svg>`; };
+  // ---- 猫コメントの吹き出しの顔アイコン(#307)。進捗ページの審議詳細(#53)と共通の画像生成アイコン ----
+  // 白猫・黒猫・よもぎ猫(縞とよもぎ色の斑)が見分けられ、小さい表示でも読めるもの(public/cat-icon-*.png)
+  const CAT_ICON = { shiro: '/cat-icon-shiro.png', kuro: '/cat-icon-kuro.png', yomogi: '/cat-icon-yomogi.png' };
+  const catIconImg = cat => `<img src="${CAT_ICON[cat] || CAT_ICON.shiro}" alt="" width="26" height="26">`;
 
   // ---- 右上の猫サーフィンと「見たサイト」数(#198)。数字は #58 の累計(markSeen)と同じ値。押すと詳細パネル ----
   const surfSvg = `<svg class="f-surf-cat" viewBox="0 0 40 28" width="40" height="28" aria-hidden="true" shape-rendering="crispEdges"><defs><clipPath id="f-surf-wclip"><rect x="0" y="14" width="40" height="14"/></clipPath></defs><g clip-path="url(#f-surf-wclip)"><g class="f-surf-wave"><path class="f-surf-body" fill="#7fd6e6" d="${L.surfWave(0).body}"/><path class="f-surf-foam" fill="#dff7ff" d="${L.surfWave(0).foam}"/></g></g><g class="f-surf-rig"><path fill="#111b20" d="M8 3h1v1H8zM11 3h1v1H11zM11 7h1v1H11z"/><path fill="#e48641" d="M7 4h3v1H7zM7 5h2v1H7zM7 6h2v1H7zM15 10h5v1H15zM15 11h5v1H15z"/><path fill="#fff8e9" d="M10 4h1v1H10zM9 5h3v1H9zM9 6h3v1H9zM7 7h4v1H7zM12 7h2v1H12zM7 8h6v1H7zM7 9h6v1H7zM11 10h4v1H11zM20 10h5v1H20zM11 11h4v1H11zM20 11h2v1H20zM11 12h11v1H11zM11 13h11v1H11zM11 14h11v1H11zM11 15h15v1H11zM12 16h13v1H12zM12 17h3v1H12zM22 17h3v1H22zM12 18h3v1H12zM22 18h3v1H22zM12 19h3v1H12zM22 19h3v1H22zM12 20h3v1H12zM22 20h3v1H22z"/><path fill="#333a42" d="M11 4h3v1H11zM12 5h2v1H12zM12 6h2v1H12zM22 11h4v1H22zM22 12h4v1H22zM22 13h4v1H22zM22 14h4v1H22z"/><g class="f-surf-tail"><path fill="#333a42" d="M28 5h1v1H28zM28 6h1v1H28zM28 7h1v1H28zM27 8h1v1H27zM26 9h2v1H26zM25 10h2v1H25z"/></g><path fill="#f2a0a8" d="M13 8h2v1H13z"/><path fill="#2bb673" d="M4 21h33v1H4z"/><path fill="#0d7a4a" d="M3 22h35v1H3z"/><g class="f-surf-splash"><path fill="#dff7ff" d="M38 13h1v1H38zM37 14h1v1H37zM38 14h1v1H38zM37 15h1v1H37zM38 15h1v1H38zM41 10h1v1H41zM40 11h1v1H40zM41 11h1v1H41zM40 12h1v1H40zM41 12h1v1H41zM2 15h1v1H2zM1 16h1v1H1zM2 16h1v1H2zM1 17h1v1H1zM2 17h1v1H2z"/></g></g></svg>`;

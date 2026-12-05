@@ -36,14 +36,10 @@
     { key:'yomogi', name: lang === 'ja' ? 'よもぎ猫' : 'Yomogi cat', view: lang === 'ja' ? '発見の面白さ' : 'Delight of discovery' },
   ];
   const councilVotes = lang === 'ja' ? {approve:'承認', hold:'保留', reject:'却下'} : {approve:'Approve', hold:'Hold', reject:'Reject'};
-  // 猫の顔アイコンは、縦フィードの吹き出し(#307、feed.js の CAT_FACE / .f-bubble-icon)と同型・同色にする。
-  // 白猫: 白い顔。黒猫: 濃い顔に明るい目。よもぎ猫: 淡い顔によもぎ色の斑。輪郭の濃色は使わない(既存の猫絵の流儀)
-  const CAT_FACE = {
-    shiro: { face: '#fff8e9', patch: null, eye: '#17252b' },
-    kuro: { face: '#252c30', patch: null, eye: '#fff3df' },
-    yomogi: { face: '#fff3df', patch: '#7c9a52', eye: '#17252b' },
-  };
-  const catFaceSvg = cat => { const c = CAT_FACE[cat] || CAT_FACE.shiro; return `<svg viewBox="0 0 16 16" width="26" height="26" aria-hidden="true" shape-rendering="crispEdges"><path fill="${c.face}" d="M2 1.5 6 4 3 6.5z"/><path fill="${c.face}" d="M14 1.5 10 4l3 2.5z"/><path d="M3 5.5h10v6.5c0 1.5-1.6 2.5-5 2.5s-5-1-5-2.5z" fill="${c.face}"/>${c.patch ? `<path d="M3 5.5h4.5l-1 4H3z" fill="${c.patch}"/>` : ''}<circle cx="6" cy="9.5" r=".9" fill="${c.eye}"/><circle cx="10" cy="9.5" r=".9" fill="${c.eye}"/></svg>`; };
+  // 猫の顔アイコンは、縦フィードの吹き出し(#307)と共通の画像生成アイコン(public/cat-icon-*.png)にする。
+  // 白猫・黒猫・よもぎ猫(縞とよもぎ色の斑)が見分けられ、小さい表示でも読めるもの
+  const CAT_ICON = { shiro: '/cat-icon-shiro.png', kuro: '/cat-icon-kuro.png', yomogi: '/cat-icon-yomogi.png' };
+  const catIconImg = cat => `<img src="${CAT_ICON[cat] || CAT_ICON.shiro}" alt="" width="26" height="26">`;
 
   function readUrl() {
     const p = new URLSearchParams(location.search), lim = Number(p.get('limit'));
@@ -124,7 +120,7 @@
     const date = post.decided_at ? `（${esc(String(post.decided_at).slice(0, 10))}）` : '';
     const cats = councilCats.map(cat => {
       const vote = post[`${cat.key}_vote`], reason = post[`${cat.key}_reason`];
-      return `<section class="council-cat"><h3><span class="council-icon">${catFaceSvg(cat.key)}</span>${cat.name}<span class="council-view">${cat.view}</span></h3>` +
+      return `<section class="council-cat"><h3><span class="council-icon">${catIconImg(cat.key)}</span>${cat.name}<span class="council-view">${cat.view}</span></h3>` +
         `<p class="council-vote ${vote ? `vote-${esc(vote)}` : ''}">${vote ? esc(councilVotes[vote] || vote) : '—'}</p>` +
         (reason ? `<p class="council-reason">${esc(reason)}</p>` : '') + `</section>`;
     }).join('');
