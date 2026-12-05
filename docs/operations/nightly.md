@@ -1,6 +1,8 @@
-# 夜間ジョブ（運用の正本）
+# 夜間ジョブ（旧方式の記録。現行の運用の正本は runbook.md）
 
-発見から掲載候補の SQL 作りまでを毎夜自動で回す仕組み（Issue #124）。実装は `scripts/nightly.py`、状態と成果物は `var/nightly/<date>/`。`mise-ops` スキルはこの文書の手順をそのまま使う。
+> **位置づけ（2026-11-24 確定の現行方式への移行後）**: `mise-ops` スキルの運用の正本は [runbook.md](runbook.md)。この文書の前半（`scripts/nightly.py` / `scripts/continuous.py`、ローカル台帳 `var/` を正本とする構成・朝の確認手順・cron 登録）は**旧方式の記録**で、現行運用の手順としては使わない。この文書の中で現行でも有効なのは「[画像キュー（D1/R2）](#画像キューd1r2)」と「[URL 発見ランナー（本番 D1 へ直接）](#url-発見ランナー本番-d1-へ直接)」の節だけ（runbook.md から参照される）。
+
+発見から掲載候補の SQL 作りまでを毎夜自動で回す仕組み（Issue #124）。実装は `scripts/nightly.py`、状態と成果物は `var/nightly/<date>/`。
 
 方針（決定の全文は Issue #124）: 夜間ジョブは**決定論のスクリプト + cron**。LLM は判定の 1 工程（`scripts/llm/pipeline.py`、Anthropic API のバッチ）だけで、Claude Code の対話トークンは使わない。月の LLM 予算は $100。段階化は 1,000 → 1 万 → 10 万。**最初は本番に触れない運用で数夜回し、人が確認してから `--apply-prod` に切り替える。**
 
