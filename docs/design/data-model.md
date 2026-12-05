@@ -14,7 +14,7 @@ D1 の現行スキーマ（実装済み）と、将来案（未実装）を分�
 | `url` | 訪問先 URL、必須・一意 | 0001 |
 | `name` | 表示名（言語共通のフォールバック。画面の言語の名前が無いときに出す） | 0001 |
 | `name_ja` | 日本語の画面で出す名前、NULL 可（#167。例: 日本語の正式名が『せおはやみ』のサイト）。NULL か非空（空文字は不可。`empty_text` 検査）。API は `name_ja`（無ければ null） | 0030 |
-| `name_en` | 英語の画面で出す名前、NULL 可。SSR（英語固定）は `name_en ?? name`。API は `name_en`（無ければ null） | 0030 |
+| `name_en` | 英語の画面で出す名前、NULL 可。SSR は `SSR_LANG`（英語）の名前を #167 の規則で選ぶ（`name_en` が無ければ `name`）。API は `name_en`（無ければ null） | 0030 |
 | `description_ja` | 日本語の一文紹介、必須 | 0001 |
 | `description_en` | 英語の一文紹介、NULL 可。日本語に書かれた事実だけを訳し、情報を足さない | 0010 |
 | `favicon_path` | 自前取得した 32px WebP の R2 キー名。**新: サイト固定のキー名 `<sha256(site_id) の先頭32桁>.webp`（1 サイト 1 画像・上書き。#163）**。旧データ（切替前）は内容ハッシュ名 `<hash>.webp`。取れていなければ NULL。取得・更新は [collection/favicons.md](../collection/favicons.md)。配信は Worker の `/icon/<名前>.webp`（R2 バケット `mise-media`。API は `favicon_path` をそのまま返し、配信 URL を `favicon_url` に足す。`favicon_v` があれば `?v=<favicon_v>` 付き。形が `<32桁16進>.webp` でない値は `favicon_url` を null にする） | 0002 |
@@ -163,3 +163,7 @@ URL 発見ランナー（`scripts/discover_online.py`）の続きの位置と実
 3 匹の猫のサイトコメント（#307）。縦フィードで、サイトのスクリーンショットを背景に吹き出しで出す一言。1 サイト × 1 猫で 1 行、主キーは `(site_id, cat)`（`cat` は `shiro` / `kuro` / `yomogi` の CHECK 付き）。列は `text_ja`（必須）・`text_en`（任意。無ければ表示側が日本語に倒す）と、生成の由来（`input_hash` = 生成が見た入力〔材料・モデルを含む〕のハッシュ、`model`、`generated_at`）。コメント生成は審査（deliberate 段）とは**別の周回**で、審査を通ったサイトに後から付ける。生成の失敗・遅れは掲載を止めない。生成側は `input_hash` が変わった行だけ作り直す（冪等）。設計と見積もりは [collection/cat-comments.md](../collection/cat-comments.md)。
 
 deliberations と違い**公開データ**: 公開 API（`/api/sites`・`/api/feed-mix`・`/api/picks`）が `src/sites.js` の `shape` で検証して `comments: [{cat, ja, en}]` として出す（猫の固定順に並べ直し、本文が空の行は落とし、コメントが無いサイトには `comments` 自体を付けない。由来の列〔`input_hash`・`model`・`generated_at`〕は API に出さない）。表示は縦フィードだけ（[ui.md](ui.md#新着と縦ビュー)）。
+
+## council_posts（公開、0046）
+
+審議コーナー（#53）の公開投影。合議段の後段（`scripts/enrich/council_stage.py`）が、`deliberations` の `decided` / `meeting` 行から**公開してよい項目だけ**を写す。1 URL 1 行（`identity_key`）。載るのは表示名（掲載済みは `sites.name`、未掲載は `url_candidates.site_name`、無ければ NULL）・ホスト名・URL・3 匹の票と理由・`decision`・成人向け属性（`url_candidates.adult`。属性のみで題材の詳細は持たない）。モデル名・申請者情報・内部メモは入れない。`source_hash` は投影元の指紋で、変わった行だけ書き直し、元が `decided` / `meeting` でなくなった行は消す（冪等）。公開側はこの表だけを読む（`GET /api/council`）。その並びは投影時刻 `updated_at` の降順（同順は `identity_key` 順）で、理由が書き直された行は再投影のたびに先頭へ跳ぶ。取り下げ申請はこの表に入れない（公開は件数・状態・一般的な理由のみで別途扱う）。本番 D1 への migration 0046 の適用はデプロイ時に別途行う。

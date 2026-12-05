@@ -53,6 +53,8 @@
   storage.sset('mise-feed-seed', seed);
   const requestedPath = params.getAll('category');
   const filterQuery = params.get('q') || '';
+  // ローマ字検索（#9）: フィードの ?q= も一覧（app.js）と同じ変換を通して結果を揃える。読み込みフック（index.html）が romaji.js を feed.js より先に読むので MiseRomaji は必ずある（保険に、無いときは入力のまま）。
+  const convertedQuery = globalThis.MiseRomaji ? globalThis.MiseRomaji.expandQuery(filterQuery) : filterQuery;
   const filterTags = params.getAll('tag');
   const filtered = !!filterQuery.trim() || filterTags.length > 0;
   const sort = params.get('sort') === 'new' ? 'new' : 'mix'; // 旧 ?cat= リンクの並び
@@ -656,10 +658,10 @@
     });
     addEventListener('pagehide', () => window.dispatchEvent(new CustomEvent('mise-fly-release')));
     // 選んだフォルダを API 側で絞り、他フォルダが上限の 500 件に混ざらないようにする。
-    async function loadSites() {
+    async function loadSites(q) {
       const rows = [], query = new URLSearchParams({ scope });
       if (requestedPath.length && path.length) query.set('category', path.at(-1));
-      if (filterQuery) query.set('q', filterQuery);
+      if (q) query.set('q', q);
       filterTags.forEach(tag => query.append('tag', tag));
       const pagedEntry = (path.length || filtered) && startPage > 1;
       if (pagedEntry) query.set('page', String(startPage));
@@ -684,6 +686,12 @@
       loadedCount = rows.length;
       return rows;
     }
+    // 絞り込みの読み込み: 変換後の語で読み、0 件なら変換前の入力でもう一度だけ読む（一覧の受け皿と同じ。#9）
+    async function loadFilteredSites() {
+      const rows = await loadSites(convertedQuery);
+      if (!rows.length && convertedQuery !== filterQuery) return loadSites(filterQuery);
+      return rows;
+    }
     // おまかせ(mix) はサーバー側抽選（/api/feed-mix。#160 nit 2）: 母集団全体（範囲・末端フォルダ）から seed で決まる並びで最大 MAX_SITES 件。
     // 同じ seed・近い時刻では再読み込みでも同じ並び（seed はセッション保存・?seed= で再現。重みは時刻で変わるため、時間が経てば並びは変わりうる）。「並びを変えてもう一度」は seed を変えて読み直す（reloadMix）。
     async function loadMix() {
@@ -703,8 +711,8 @@
       path = resolveCategoryPath();
       $('.f-directory', bar).href = directoryHref();
       // 絞り込み（検索語・タグ）時は従来どおり箇条書きと同じ順序で読む。おまかせ(mix) はサーバー側抽選、新着(new) は従来の読み方
-      if (sort === 'mix' && !filtered) { try { all = build(await loadMix()); serverMixed = true; } catch (e) { serverMixed = false; all = build(await loadSites()); } } // 抽選 API が無い・失敗したときは従来の読み方に落とす（表示は変えない）
-      else all = build(await loadSites());
+      if (sort === 'mix' && !filtered) { try { all = build(await loadMix()); serverMixed = true; } catch (e) { serverMixed = false; all = build(await loadFilteredSites()); } } // 抽選 API が無い・失敗したときは従来の読み方に落とす（表示は変えない）
+      else all = build(await loadFilteredSites());
       renderList();
       if (document.activeElement === document.body) scroller.focus({ preventScroll: true });
       // globe.js は load 後に遅延読込されるため、最初のカードの向き移動を一度だけ遅れて再送する

@@ -134,11 +134,12 @@ function runHook() {
 test('フック: 読み込みに失敗(onerror)・起動しない(タイムアウト)ときは feed-mode を外して通常表示に戻す', () => {
   const a = runHook();
   assert.ok(a.classes.has('feed-mode'));
-  const scripts = a.head.filter(e => e.tag === 'script'); assert.equal(scripts.length, 2);
-  scripts[1].onerror();
+  const scripts = a.head.filter(e => e.tag === 'script'); assert.equal(scripts.length, 3);
+  assert.match(scripts[0].src, /\/romaji\.js\?v=\d+/, 'romaji.js を最初に読む（feed.js のローマ字変換が MiseRomaji を使うため。#9）');
+  scripts[2].onerror();
   assert.ok(!a.classes.has('feed-mode'), 'feed.js の失敗');
   assert.ok(a.head.find(e => e.tag === 'link').removed, 'feed.css も外す');
-  const b = runHook(); b.head.filter(e => e.tag === 'script')[0].onerror();
+  const b = runHook(); b.head.filter(e => e.tag === 'script')[1].onerror();
   assert.ok(!b.classes.has('feed-mode'), 'feed-lib.js の失敗');
   const c = runHook(); assert.equal(c.timers.length, 1); assert.equal(c.timers[0].ms, 10000);
   c.timers[0].fn();
@@ -292,9 +293,9 @@ test('縦フィードの位置表示は押せない・読み上げ控えめ・�
 test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照する(キャッシュ版の上げ忘れ防止は変更時に手で上げる)', () => {
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
-  assert.ok(html.includes('/feed.css?v=36'), 'feed.css は ?v=36(#307 で吹き出しのスタイルを追加)');
-  assert.ok(html.includes('/feed.js?v=44'), 'feed.js は ?v=44(#307 で吹き出しの描画を追加)');
-  assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js は ?v=14(#307 で bubblesOf を追加)');
+  assert.ok(html.includes('/feed.css?v=36'), 'feed.css は ?v=36(#307 で吹き出しのスタイルを追加。main 側の ?v=35 より大きい)');
+  assert.ok(html.includes('/feed.js?v=45'), 'feed.js は ?v=45(#307 の吹き出し描画と #9 レビュー対応のローマ字変換がどちらも ?v=44 を名乗ったため、合体時に両側より大きい値へ再解決)');
+  assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js は ?v=14(#307 で bubblesOf を追加。main 側の ?v=13 より大きい)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
 
@@ -942,11 +943,12 @@ test('index.html(#330+#334 マージ+サーフィン再設計+#332+タグ行間�
   assert.equal(html.match(/feed\.css\?v=(\d+)/)[1], '36', '版数は 36(#307 で吹き出しのスタイルを追加)');
 });
 
-test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260+#160合体+#307): feed-lib.js は ?v=14(#307 で bubblesOf を追加)、feed.js は ?v=44(#307 で吹き出しの描画を追加)', () => {
+test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィン再設計合体+#353+#260+#160合体+#307+#9レビュー対応): feed-lib.js は ?v=14(#307 で bubblesOf を追加)、feed.js は ?v=45(#307 と #9 がどちらも ?v=44 を名乗ったため合体再解決)', () => {
   assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js?v=14 は #307 の版上げ(bubblesOf を追加)');
   assert.ok(!html.includes('/feed-lib.js?v=13'), '#353 時点の feed-lib.js?v=13 が残っていない');
   assert.ok(!html.includes('/feed-lib.js?v=12'), '#318 時点の feed-lib.js?v=12 が残っていない');
-  assert.ok(html.includes('/feed.js?v=44'), 'feed.js?v=44 は #307 の版上げ(吹き出しの描画を追加)');
+  assert.ok(html.includes('/feed.js?v=45'), 'feed.js?v=45 は #307 と #9 の合体再解決の版上げ');
+  assert.ok(!html.includes('/feed.js?v=44'), '#307 と #9 がそれぞれ名乗った ?v=44 が残っていない');
   assert.ok(!html.includes('/feed.js?v=43'), '#160 と #260 の合体再解決時点の ?v=43 が残っていない');
   assert.ok(!html.includes('/feed.js?v=42'), '#160 と #260 がそれぞれ名乗った ?v=42 が残っていない');
   assert.ok(!html.includes('/feed.js?v=41'), '#160 と #353 がそれぞれ名乗った ?v=41 が残っていない');
@@ -1340,9 +1342,9 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#307): フックのキャッシュ版数は feed.js?v=44 / feed.css?v=36 / feed-lib.js?v=14 に上がっている(TC-29。#307 で吹き出し表示を追加した 3 ファイルを版上げ)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#307+#9レビュー対応): フックのキャッシュ版数は feed.js?v=45 / feed.css?v=36 / feed-lib.js?v=14 に上がっている(TC-29。feed.js は #307 と #9 がどちらも ?v=44 を名乗ったため両側より大きい ?v=45 へ合体再解決、feed.css は #307 の ?v=36、feed-lib.js は #307 の ?v=14)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=44'), 'feed.js は v=44');
+  assert.ok(hook.includes('/feed.js?v=45'), 'feed.js は v=45');
   assert.ok(hook.includes('/feed.css?v=36'), 'feed.css は v=36');
   assert.ok(hook.includes('/feed-lib.js?v=14'), 'feed-lib.js は v=14');
 });
@@ -1719,13 +1721,13 @@ test('app.js パンくず(#346): 末端段が両方空なら id テキストに�
   ]);
 });
 
-test('app.js パンくず(#346): 名前が取れるかで分岐する形と app.js の版数 ?v=74 を固定する(静的)', () => {
+test('app.js パンくず(#346): 名前が取れるかで分岐する形と app.js の版数 ?v=76 を固定する(静的)', () => {
   assert.ok(crumbsBlock346.includes("crumbs.append(link(t('top')"), '抽出対象がパンくず生成ブロックである');
   assert.match(crumbsBlock346, /const label=name\(c\);/, '段ごとに name(c) の結果を label に先に取る');
   assert.match(crumbsBlock346, /if\(i===path\.length-1\) crumbs\.append\(document\.createTextNode\(label\|\|id\)\);/, '末端は label が無ければ id をテキストで出す');
   assert.match(crumbsBlock346, /else if\(label\) crumbs\.append\(link\(label,path\.slice\(0,i\+1\)/, '中間は label がある場合のみリンクにする');
   assert.match(crumbsBlock346, /else crumbs\.append\(id\);/, '中間で label が無ければリンクを作らず id をテキストで足す');
-  assert.ok(html.includes('/app.js?v=75'), 'index.html の app.js は ?v=75');
+  assert.ok(html.includes('/app.js?v=76'), 'index.html の app.js は ?v=76');
 });
 
 // ---- タグ行間修正: タグの行間(グループ内) < 直前の要素との間隔(グループ間)(近接の原則の逆転防止) ----
@@ -1890,7 +1892,7 @@ test('index.html(#160): フックは feed.css の読み込み失敗（onerror）
 
 test('feed(#160): おまかせは /api/feed-mix で読み、使えないときは従来の読み方に落とす。「並びを変えてもう一度」は seed を変えて読み直す', () => {
   assert.match(appJs, /const response = await fetch\('\/api\/feed-mix\?' \+ query\);/, 'サーバー側抽選の API を使う');
-  assert.match(appJs, /catch \(e\) \{ serverMixed = false; all = build\(await loadSites\(\)\); \}/, '抽選 API が失敗したら従来の「新しい方 + クライアント抽選」にフォールバック');
+  assert.match(appJs, /catch \(e\) \{ serverMixed = false; all = build\(await loadFilteredSites\(\)\); \}/, '抽選 API が失敗したら従来の「新しい方 + クライアント抽選」にフォールバック');
   assert.match(appJs, /reloadMix = async \(\) => \{ all = build\(await loadMix\(\)\); serverMixed = true; \};/, '再抽選は seed を変えてサーバーから読み直し、成功した並びはサーバー抽選として扱う（初回フォールバック時もクライアントで混ぜ直さない）');
   assert.match(appJs, /if \(serverMixed\) return all\.filter/, 'サーバー側抽選のときは並びをクライアントで混ぜ直さない');
 });
