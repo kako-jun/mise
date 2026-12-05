@@ -903,7 +903,7 @@ class Prod(Env):
         st = self.status('2026-11-18-2')
         self.assertEqual(st['date'], '2026-11-18-2')
         self.assertEqual([s['name'] for s in st['stages']], nightly.STAGE_NAMES)
-        skipped_ok = {'prod', 'favicon', 'media'}
+        skipped_ok = {'prod', 'favicon', 'media', 'progress'}   # progress は --apply-prod のときだけ動く（prod と同じ）
         for s in st['stages']:
             self.assertEqual(s['status'], 'skipped' if s['name'] in skipped_ok else 'ok', s['name'])
         self.assertTrue((self.var / 'nightly' / '2026-11-18-2' / 'approved-sites.sql').exists())
