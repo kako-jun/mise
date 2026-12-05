@@ -176,10 +176,13 @@ def quote_in(quote, src):
 
 
 # ------------------------------------------------------------------ one cat
-def one_call(ctx, cat, user_text, note, max_tokens=MAX_TOKENS, identity_keys=()):
+def one_call(ctx, cat, user_text, note, max_tokens=MAX_TOKENS, identity_keys=(), fresh=False):
     """reserve -> call -> settle. Returns (msg|None, problem|None). Raises js.BudgetExceeded / js.LedgerSettleError.
     With ctx.batch_api set, the Message Batches path (js.batch_call's machinery, half price, 1h prompt cache) is used and
-    the problem may be js.BATCH_PENDING (the batch has not ended; the caller gives the claim back and votes again later)."""
+    the problem may be js.BATCH_PENDING (the batch has not ended; the caller gives the claim back and votes again later).
+    fresh=True is ask's validation retry on the batch path (#284 review S1): the collected answer the caller just
+    rejected must not be handed back by input_hash, so batch_stage supersedes it and submits a new request -- the
+    synchronous path's retry is a new call too. Without fresh, a collected answer is always reused (no double billing)."""
     model = MODELS[cat]
     if ctx.batch_api is not None:
         import batch_stage as bs
@@ -200,7 +203,7 @@ def one_call(ctx, cat, user_text, note, max_tokens=MAX_TOKENS, identity_keys=())
             ctx.batch_session = bs.BatchSession(ctx.ledger.client, ctx.ledger, ctx.batch_api, ctx.log)
         try:
             return ctx.batch_session.call(stage=f"deliberate:{cat}", identity_keys=list(identity_keys), params=params,
-                                          model=model, worst_usd=wc, note=note)
+                                          model=model, worst_usd=wc, note=note, fresh=fresh)
         except bs.BatchRefused as e:
             ctx.stop = f"API refused the request: {e}"[:200]
             raise js.BudgetExceeded(ctx.stop) from None
@@ -248,7 +251,10 @@ def ask(ctx, cat, src, user_text, row):
     problem, mt = None, MAX_TOKENS
     for attempt in (1, 2):
         try:
-            msg, problem = one_call(ctx, cat, user_text, f"deliberate:{cat}", mt, identity_keys=[row["identity_key"]])
+            # the retry (attempt 2) must be a NEW request: on the batch path the first answer may already be
+            # collected, and reusing it would validate the same rejected answer again (#284 review S1)
+            msg, problem = one_call(ctx, cat, user_text, f"deliberate:{cat}", mt, identity_keys=[row["identity_key"]],
+                                    fresh=attempt == 2)
         except js.BudgetExceeded as e:
             ctx.stop = ctx.stop or str(e)
             return None, STOP

@@ -43,6 +43,7 @@ ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT / 'scripts' / 'enrich'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 import batch_stage as bs  # noqa: E402
+import deliberate_stage as ds  # noqa: E402
 import judge  # noqa: E402
 import judge_stage as js  # noqa: E402
 import enrich_online as eo  # noqa: E402
@@ -606,6 +607,70 @@ class ChunkDriftAndSweepTests(Base):
         rows = self.d1.batch_rows()
         self.assertEqual([r['status'] for r in rows], ['submitted', 'submitted'])
         self.assertTrue(all(r['kind'] == 'reserve' for r in self.d1.ledger_rows()))
+
+
+class ScriptedBatchAPI(FakeBatchAPI):
+    """auto_end, and each results() call hands out the next scripted message text."""
+
+    def __init__(self, texts):
+        super().__init__()
+        self.auto_end = True
+        self.texts = list(texts)
+
+    def results(self, batch_id, batch):
+        self.results_calls.append(batch_id)
+        return [succeeded(self.batches[batch_id]['custom_id'], self.texts.pop(0))]
+
+
+class FreshRetryTests(Base):
+    """#284 review S1: a validation retry must get a NEW answer on the batch path too. The collected answer it
+    rejected is superseded (its ledger row stays settled -- it WAS billed), never handed out again; an open
+    (unfinished) row is never superseded, so the normal path's no-double-submit guard is unchanged."""
+
+    def test_fresh_call_supersedes_the_collected_answer_and_submits_anew(self):
+        self.api.auto_end = True
+        msg1, _ = self.call()
+        msg2, problem = self.call(fresh=True)
+        self.assertIsNone(problem)
+        self.assertIsNotNone(msg2)
+        self.assertEqual(len(self.api.submits), 2)                         # a new request was submitted
+        rows = self.d1.batch_rows()
+        self.assertEqual([r['status'] for r in rows], ['superseded', 'collected'])
+        self.assertIsNotNone(rows[0]['result_json'])                       # the old answer is kept for audit
+        led = self.d1.ledger_rows()
+        self.assertEqual([r['kind'] for r in led], ['call', 'call'])       # the superseded row's cost stays settled (not released)
+
+    def test_normal_call_after_a_supersede_reuses_the_new_answer(self):
+        self.api.auto_end = True
+        self.call()
+        self.call(fresh=True)
+        n = len(self.api.submits)
+        msg, problem = self.call(session=self.new_session())
+        self.assertIsNone(problem)
+        self.assertIsNotNone(msg)
+        self.assertEqual(len(self.api.submits), n)                         # the replacement is reused, not a third submit
+
+    def test_fresh_call_never_supersedes_an_open_row(self):
+        self.call()                                                        # in progress, not collected
+        msg, problem = self.call(fresh=True)
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(self.api.submits), 1)                         # still one request: it may yet be billed
+        self.assertEqual(self.d1.batch_rows()[0]['status'], 'submitted')
+
+    def test_deliberate_ask_retry_gets_a_new_answer_on_the_batch_path(self):
+        bad = json.dumps({'vote': 'bogus', 'reason': 'だめな票です。', 'evidence_quote': None})
+        good = json.dumps({'vote': 'approve', 'reason': '事実に基づく短い理由です。', 'evidence_quote': None}, ensure_ascii=False)
+        api = ScriptedBatchAPI([bad, good])
+
+        def sync_llm(params):
+            raise AssertionError('the synchronous LLM must not be called on the batch path')
+        ctx = ds.Ctx(sync_llm, self.ledger, self.logs.append, batch_api=api)
+        vote, problem = ds.ask(ctx, 'shiro', '候補の本文です。', '候補の本文です。', {'identity_key': 'a.example/'})
+        self.assertIsNone(problem)
+        self.assertEqual(vote['vote'], 'approve')                          # the SECOND (new) answer, not the rejected one
+        self.assertEqual(len(api.submits), 2)
+        self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['superseded', 'collected'])
+        self.assertEqual([r['stage'] for r in self.d1.batch_rows()], ['deliberate:shiro'] * 2)
 
 
 class JudgeStageWiringTests(Base):

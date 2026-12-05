@@ -168,13 +168,27 @@ class BatchSession:
             self.ledger.release(row["ledger_id"], f"batch {why}")
         self._mark(row, "expired", why)
 
+    def _supersede(self, row):
+        """A collected row replaced by a fresh retry (#284 review S1): the answer was collected and its ledger row is
+        already settled, so nothing is released -- the row is only closed as 'superseded' (result_json kept for audit)
+        so the hash / keys lookups never hand the rejected answer out again, and the retry submits a NEW request."""
+        self._mark(row, "superseded", "superseded by a fresh retry: the collected answer failed validation",
+                   result_json=row.get("result_json"))
+
     # -- one request, submit or collect
-    def call(self, *, stage, identity_keys, params, model, worst_usd, note):
-        """-> (msg | None, problem | None). problem == BATCH_PENDING when the batch has not ended yet."""
+    def call(self, *, stage, identity_keys, params, model, worst_usd, note, fresh=False):
+        """-> (msg | None, problem | None). problem == BATCH_PENDING when the batch has not ended yet.
+        fresh=True (a caller's validation retry, deliberate_stage.ask): a COLLECTED answer for the same params is not
+        reused -- it is superseded and a new request is submitted, matching the synchronous path where a retry is a
+        new call. An OPEN row is never superseded (it may still be billed): it is polled as usual, so the no-double-
+        submit / no-double-billing guard of the normal path is unchanged."""
         ih = params_hash(params)
         self._sweep_once()             # orphan rows are freed even if nobody ever re-enters their hash again
         for _attempt in range(2):      # at most one resend per call (after an expiry)
             row = self._pending_row(ih)
+            if row is not None and fresh and row["status"] == "collected":
+                self._supersede(row)   # the caller rejected this answer and asks again: close it and submit anew below
+                row = None
             if row is not None:
                 if row["status"] == "collected" and row.get("result_json"):
                     return json.loads(row["result_json"]), None   # already collected and settled: never submit (or bill) twice

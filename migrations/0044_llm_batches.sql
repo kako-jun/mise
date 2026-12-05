@@ -3,7 +3,8 @@
 -- 送信前に status='submitted'・batch_id='local:<custom_id>'(仮)で INSERT し、API が返した実 batch_id へ更新する。
 -- 送信結果が曖昧(通信断など)なら status='submit_unknown' のまま残し、予約(llm_ledger)も残す。
 -- 回収時: 成功は台帳を実費(半額)で確定して status='collected'、errored は予約を解放して 'failed'、
--- expired / canceled は課金されないので予約を解放して 'expired' / 'canceled'(行は再送できる)。
+-- expired / canceled は課金されないので予約を解放して 'expired' に寄せる('canceled' は CHECK に残すだけの予備で、実装は使わない)。
+-- 合議の再試行が回収済みの回答を検証で弾いて送り直すときは、旧行を 'superseded' にする(台帳は確定済みのまま。解放しない)。
 -- input_hash は params 全体の SHA-256 で、未完了の同じ hash があれば再送せずそのバッチを回収する(二重送信・二重課金の防止)。
 -- identity_keys は送った行の identity_key の JSON 配列(判定は 1 リクエストに複数行をまとめるため配列)。
 -- 戻し方: DROP TABLE llm_batches;（llm_ledger.ledger_id 参照は文字列のみで外部キーなし）
@@ -17,7 +18,7 @@ CREATE TABLE IF NOT EXISTS llm_batches (
   model TEXT,
   ledger_id TEXT,                         -- llm_ledger の reserve 行の id
   reserved_usd REAL NOT NULL DEFAULT 0,   -- 予約額(半額の最悪見積り)
-  status TEXT NOT NULL CHECK (status IN ('submitted','submit_unknown','collected','failed','expired','canceled')),
+  status TEXT NOT NULL CHECK (status IN ('submitted','submit_unknown','collected','failed','expired','canceled','superseded')),
   result_json TEXT,                       -- status='collected' のときの応答メッセージ全体(同じ input_hash の再呼び出しはこれを返し、再送・再課金しない)
   error TEXT,
   created_at TEXT NOT NULL,               -- D1 の時計(UTC ISO8601)
