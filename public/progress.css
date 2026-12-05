@@ -1,18 +1,82 @@
-:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:#101619;color:#fff8e9}main{max-width:1500px;margin:auto;padding:24px}a{color:#e6ad60}.logo{display:inline-block;color:#fff8e9;font-size:1.5rem;font-weight:900;text-decoration:none;letter-spacing:.12em}h1{margin:.8rem 0 .25rem;font-size:clamp(1.5rem,4vw,2.4rem)}header p{margin:.4rem 0}.table-wrap{overflow:auto;margin-top:1.5rem;border:1px solid #596366;border-radius:8px}table{border-collapse:collapse;min-width:1050px;width:100%}th,td{padding:10px 12px;border-bottom:1px solid #384448;text-align:left;vertical-align:top}th{position:sticky;top:0;background:#202a2e;white-space:nowrap}tbody tr:hover{background:#1b2529}td.url{min-width:220px;max-width:340px;overflow-wrap:anywhere}td.desc{min-width:200px;max-width:300px}.done{color:#91d5a8}.wait{color:#e6ad60}.pager{display:flex;justify-content:center;align-items:center;gap:1rem;padding:1rem}.pager button{padding:.5rem 1rem}.note{margin-top:1.5rem;color:#c6cecb;font-size:.9rem}button{cursor:pointer}
+/* /progress/ 専用。書体・配色・ダークはトップページと共通の style.css を引き継ぐ。地球の背景は持たない(#53)。 */
+:root{color-scheme:light}
+html[data-theme="dark"]{color-scheme:dark}
+main{max-width:1500px;margin:0 auto;padding:8px 16px 24px}
+.progress-head{display:flex;align-items:center;justify-content:space-between;min-height:48px;margin-bottom:8px}
+.progress-head .preferences[hidden]{display:none}
+.progress-head .preferences{position:static;flex-direction:row;margin:0}
+.progress-logo,.progress-logo:visited{color:#c90018;font:1000 34px/1 "Mise Logo",Impact,"Arial Narrow",sans-serif;letter-spacing:3px;text-decoration:none;text-shadow:1px 1px #73000b;padding:4px 0}
+@supports (text-box: trim-both cap alphabetic){.progress-logo,.progress-logo:visited{padding:.2em 0;text-box:trim-both cap alphabetic}}
+html[data-theme="dark"] .progress-logo,html[data-theme="dark"] .progress-logo:visited{color:#ff9a55;text-shadow:none}
+h1{margin:.6rem 0 .25rem;font-size:clamp(1.4rem,3.5vw,2rem)}
+main>header{text-align:left}
+header p{margin:.4rem 0}
+.table-wrap{overflow:auto;margin-top:1.5rem;border:1px solid #b9c0c2;border-radius:8px}
+table{border-collapse:collapse;min-width:1050px;width:100%}
+th,td{padding:10px 12px;border-bottom:1px solid #d8dcdc;text-align:left;vertical-align:top}
+th{position:sticky;top:0;background:#f2f2f2;white-space:nowrap}
+tbody tr:hover{background:#f7f7f5}
+td.url{min-width:220px;max-width:340px;overflow-wrap:anywhere}
+td.desc{min-width:200px;max-width:300px}
+.done{color:#177245}
+.wait{color:#9a6a00}
+.pager{display:flex;justify-content:center;align-items:center;gap:1rem;padding:1rem}
+.note{margin-top:1.5rem;color:#555;font-size:.9rem}
 
-.filters{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:22px 0 12px;padding:14px;background:#202a2e;border-radius:8px}
+/* 絞り込みとページ移動の部品は、トップページのフォーム部品(style.css の button / input / .request-form の欄)とそろえる。囲みのパネルは持たない。 */
+.filters{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:22px 0 12px}
 .filters label,.pager label{display:flex;align-items:center;gap:6px}
 .filters label{flex-direction:column;align-items:stretch;gap:3px}
-.filters input,.filters select,.pager input,.pager select,.filters button,.pager button{min-height:38px;border:1px solid #596366;border-radius:5px;background:#101619;color:inherit;font:inherit;padding:6px 10px}
+.filters input,.filters select,.pager input,.pager select{padding:6px 8px;border:1px solid #94b5be;border-radius:6px;background:rgba(255,255,255,.94);color:#12272c;font:inherit;box-sizing:border-box}
 .filters #query{width:min(34vw,360px);min-width:220px}
-.filters button,.pager button{background:#303c40;cursor:pointer}
-.filters button:hover,.pager button:hover:not(:disabled){background:#405055}
-.filters .quiet{background:transparent}
-.summary{margin:10px 2px;color:#c6cecb;font-variant-numeric:tabular-nums}
+.filters .quiet{background:transparent;border-color:transparent;color:inherit}
+.filters .quiet:hover{background:rgba(8,123,144,.14)}
+.summary{margin:10px 2px;color:#555;font-variant-numeric:tabular-nums}
 .pager{flex-wrap:wrap;gap:7px;padding:10px 0}
 .pager label{white-space:nowrap}
 .pager .page-input{width:5.2em;text-align:center;font-variant-numeric:tabular-nums}
 .pager .page-size{margin-left:auto}
 .pager button:disabled{opacity:.4;cursor:default}
-.filters button:focus-visible,.pager button:focus-visible,.filters input:focus-visible,.filters select:focus-visible,.pager input:focus-visible,.pager select:focus-visible{outline:2px solid #e6ad60;outline-offset:2px}
-@media(max-width:700px){main{padding:14px}.filters{align-items:stretch}.filters label{flex:1 1 145px}.filters #query{width:100%;min-width:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}}
+.filters select:focus-visible,.pager select:focus-visible,.detail-toggle:focus-visible{outline:2px solid #007f98;outline-offset:2px}
+
+/* 審議の詳細(#53)。行クリックで開く詳細行と、3匹の票と理由。 */
+.site-row{cursor:pointer}
+.detail-toggle{border:1px solid #72a3af;border-radius:6px;background:#eff9fa;color:#075364;font:inherit;padding:2px 8px;margin-right:8px;min-height:30px}
+.detail-toggle[aria-expanded="true"]{background:#d7f0f3}
+.detail-row td{background:#fafafa}
+.council-head{margin:.2rem 0}
+.council-host{color:#555}
+.council-decision{margin:.2rem 0 .8rem;font-weight:700}
+.council-cats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.council-cat{background:#fff;border:1px solid #d8dcdc;border-radius:8px;padding:10px 12px}
+.council-cat h3{margin:0 0 6px;font-size:1rem}
+.council-view{margin-left:.5em;color:#555;font-size:.85em;font-weight:400}
+.council-vote{display:inline-block;margin:0;padding:1px 10px;border:1px solid #b9c0c2;border-radius:999px}
+.vote-approve{color:#177245;border-color:#177245}
+.vote-hold{color:#9a6a00;border-color:#9a6a00}
+.vote-reject{color:#b3261e;border-color:#b3261e}
+.council-reason{margin:.5rem 0 0}
+.council-adult{margin:.8rem 0 0;color:#9a6a00}
+.council-none{margin:.2rem 0;color:#555}
+
+html[data-theme="dark"] .table-wrap{border-color:#3d6674}
+html[data-theme="dark"] th,html[data-theme="dark"] td{border-bottom-color:#2a4550}
+html[data-theme="dark"] th{background:#0d2430}
+html[data-theme="dark"] tbody tr:hover{background:#0a1e29}
+html[data-theme="dark"] .done{color:#91d5a8}
+html[data-theme="dark"] .wait{color:#e6ad60}
+html[data-theme="dark"] .note,html[data-theme="dark"] .summary,html[data-theme="dark"] .council-host,html[data-theme="dark"] .council-view,html[data-theme="dark"] .council-none{color:#c6cecb}
+html[data-theme="dark"] .filters input,html[data-theme="dark"] .filters select,html[data-theme="dark"] .pager input,html[data-theme="dark"] .pager select{background:#0d2430;border-color:#3d6674;color:#effaff}
+html[data-theme="dark"] .filters .quiet{background:transparent;border-color:transparent;color:inherit}
+html[data-theme="dark"] .filters .quiet:hover{background:rgba(130,221,234,.18)}
+html[data-theme="dark"] .detail-toggle{background:#173a47;border-color:#4e8e9b;color:#d1f9ff}
+html[data-theme="dark"] .detail-toggle[aria-expanded="true"]{background:#205564}
+html[data-theme="dark"] .detail-row td{background:#0a1e29}
+html[data-theme="dark"] .council-cat{background:#0d2430;border-color:#2a4550}
+html[data-theme="dark"] .council-vote{border-color:#3d6674}
+html[data-theme="dark"] .vote-approve{color:#91d5a8;border-color:#91d5a8}
+html[data-theme="dark"] .vote-hold{color:#e6ad60;border-color:#e6ad60}
+html[data-theme="dark"] .vote-reject{color:#ff9aa8;border-color:#ff9aa8}
+html[data-theme="dark"] .council-adult{color:#e6ad60}
+
+@media(max-width:700px){main{padding:8px 8px 16px}.filters{align-items:stretch}.filters label{flex:1 1 145px}.filters #query{width:100%;min-width:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}.council-cats{grid-template-columns:1fr}}

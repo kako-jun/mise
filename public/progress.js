@@ -5,6 +5,7 @@
   document.querySelectorAll('[data-ja][data-en]').forEach(e => { e.textContent = e.dataset[lang]; });
   document.querySelectorAll('[data-ja-placeholder][data-en-placeholder]').forEach(e => { e.placeholder = e.dataset[`${lang}Placeholder`]; });
   document.querySelectorAll('[data-ja-label][data-en-label]').forEach(e => { e.setAttribute('aria-label', e.dataset[`${lang}Label`]); });
+  document.title = lang === 'ja' ? '収集・掲載の進捗 — MISE' : 'Processing status — MISE';
 
   const tbody = document.querySelector('#rows'), form = document.querySelector('#filters');
   const queryInput = document.querySelector('#query'), sourceSelect = document.querySelector('#source');
@@ -19,6 +20,14 @@
   const done = (ok, dash=false) => cell(ok, '✓', dash ? '—' : '…');
   let total = 0, page = 1, pageSize = 50, loadSeq = 0;
   let filters = { q:'', source:'all', state:'all', missing:'all' };
+  // 審議(#53): 行を開いたときにだけ GET /api/council(公開投影)を読む。結果は URL ごとに覚える。
+  const councilCache = new Map();
+  const councilCats = [
+    { key:'shiro', name: lang === 'ja' ? '白猫' : 'White cat', view: lang === 'ja' ? '安全と法' : 'Safety and law' },
+    { key:'kuro', name: lang === 'ja' ? '黒猫' : 'Black cat', view: lang === 'ja' ? '独立性と質' : 'Independence and quality' },
+    { key:'yomogi', name: lang === 'ja' ? 'よもぎ猫' : 'Yomogi cat', view: lang === 'ja' ? '発見の面白さ' : 'Delight of discovery' },
+  ];
+  const councilVotes = lang === 'ja' ? {approve:'承認', hold:'保留', reject:'却下'} : {approve:'Approve', hold:'Hold', reject:'Reject'};
 
   function readUrl() {
     const p = new URLSearchParams(location.search), lim = Number(p.get('limit'));
@@ -74,7 +83,7 @@
           return `<td class="${value === 'ok' || value === 'none' || value === 'excluded' ? 'done' : 'wait'}">${esc(mediaStates[value] || '—')}</td>`;
         };
         const request = x.request_type ? `${kinds[x.request_type]}: ${statuses[x.request_status]}` : '—';
-        return `<tr><td class="url"><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a></td>`+
+        return `<tr class="site-row" data-url="${esc(x.url)}"><td class="url"><button type="button" class="detail-toggle" aria-expanded="false" aria-label="${lang === 'ja' ? '審議の詳細' : 'Deliberation details'}">▸</button><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a></td>`+
           `<td>${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</td>`+
           `${done(rank >= 2)}${done(rank >= 5)}`+
           `<td class="desc ${x.description_ja || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_ja || (rank >= 5 ? '✓' : '…'))}</td><td class="desc ${x.description_en || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_en || (rank >= 5 ? '✓' : '…'))}</td>`+
@@ -90,6 +99,58 @@
       if (seq === loadSeq) tbody.innerHTML = `<tr><td colspan="12">${lang === 'ja' ? '読み込めませんでした。再読み込みしてください。' : 'Could not load. Reload the page.'}</td></tr>`;
     }
   }
+  function councilHtml(post) {
+    if (!post) return `<p class="council-none">${lang === 'ja' ? 'このサイトは3匹の猫の合議にはかかっていません。合議は、自動判定で判断が割れそうな場合にだけ開かれます。' : 'This site has not been through the council of the three cats. A council is held only when the automated review looks likely to split.'}</p>`;
+    const decision = post.status === 'meeting'
+      ? (lang === 'ja' ? '会議中（保留）— 意見が割れたため、人の判断待ちです' : 'In deliberation (on hold) — the cats disagreed, so a human decides')
+      : post.decision === 'approve' ? (lang === 'ja' ? '決定：承認' : 'Decision: Approved')
+      : post.decision === 'reject' ? (lang === 'ja' ? '決定：却下' : 'Decision: Rejected') : '';
+    const date = post.decided_at ? `（${esc(String(post.decided_at).slice(0, 10))}）` : '';
+    const cats = councilCats.map(cat => {
+      const vote = post[`${cat.key}_vote`], reason = post[`${cat.key}_reason`];
+      return `<section class="council-cat"><h3>${cat.name}<span class="council-view">${cat.view}</span></h3>` +
+        `<p class="council-vote ${vote ? `vote-${esc(vote)}` : ''}">${vote ? esc(councilVotes[vote] || vote) : '—'}</p>` +
+        (reason ? `<p class="council-reason">${esc(reason)}</p>` : '') + `</section>`;
+    }).join('');
+    const adult = post.adult === 'yes' ? `<p class="council-adult">${lang === 'ja' ? '成人向けの内容を含むサイトです（属性だけを表示しています）。' : 'This site contains adult content (shown as an attribute only).'}</p>` : '';
+    return `<p class="council-head"><strong>${esc(post.name || post.host)}</strong> <span class="council-host">${esc(post.host)}</span></p>` +
+      `<p class="council-decision">${esc(decision)}${date}</p><div class="council-cats">${cats}</div>${adult}`;
+  }
+  async function fetchCouncil(url) {
+    if (!councilCache.has(url)) {
+      councilCache.set(url, (async () => {
+        let host = url; try { host = new URL(url).hostname; } catch {}
+        const r = await fetch(`/api/council?q=${encodeURIComponent(host)}&limit=100`);
+        if (!r.ok) throw new Error();
+        const data = await r.json();
+        return data.results.find(p => p.url === url) || null;
+      })());
+    }
+    return councilCache.get(url);
+  }
+  async function toggleDetail(row) {
+    const next = row.nextElementSibling;
+    const button = row.querySelector('.detail-toggle');
+    if (next && next.classList.contains('detail-row')) { next.remove(); if (button) button.setAttribute('aria-expanded', 'false'); return; }
+    const detail = document.createElement('tr');
+    detail.className = 'detail-row';
+    detail.innerHTML = `<td colspan="12">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</td>`;
+    row.after(detail);
+    if (button) button.setAttribute('aria-expanded', 'true');
+    const url = row.dataset.url;
+    try {
+      const post = await fetchCouncil(url);
+      if (detail.isConnected) detail.firstElementChild.innerHTML = councilHtml(post);
+    } catch {
+      councilCache.delete(url);
+      if (detail.isConnected) detail.firstElementChild.innerHTML = `<p class="council-none">${lang === 'ja' ? '審議を読み込めませんでした。閉じてもう一度開くと再試行します。' : 'Could not load the deliberation. Close it and open it again to retry.'}</p>`;
+    }
+  }
+  tbody.addEventListener('click', e => {
+    if (e.target.closest('a')) return;
+    const row = e.target.closest('tr.site-row');
+    if (row) toggleDetail(row);
+  });
   form.addEventListener('submit', e => { e.preventDefault(); filters = {q:queryInput.value.trim(),source:sourceSelect.value,state:stateSelect.value,missing:missingSelect.value}; page=1; load(true); });
   document.querySelector('#clear-filters').addEventListener('click', () => { filters = {q:'',source:'all',state:'all',missing:'all'}; page=1; syncForm(); load(true); });
   sizes.forEach(s => s.addEventListener('change', () => { pageSize=Number(s.value); page=1; syncForm(); load(true); }));
@@ -101,5 +162,12 @@
   }));
   pageInputs.forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); const wanted=Number(i.value), last=Math.max(1,Math.ceil(total/pageSize)); if (Number.isFinite(wanted)) { page=Math.max(1,Math.min(last,Math.trunc(wanted))); syncForm(); load(true); } } }));
   window.addEventListener('popstate', () => { readUrl(); load(false); });
+  // テーマ・言語の切替はトップページと共通(保存キーも共通)。テーマはその場で、言語は再読み込みで切り替える。
+  const prefs = document.querySelector('.preferences');
+  if (prefs) prefs.hidden = false;
+  const themeToggle = document.querySelector('#theme-toggle');
+  if (themeToggle) themeToggle.addEventListener('click', () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('mise-theme', t); } catch {} });
+  const languageToggle = document.querySelector('#language-toggle');
+  if (languageToggle) languageToggle.addEventListener('click', () => { try { localStorage.setItem('mise-language', lang === 'ja' ? 'en' : 'ja'); } catch {} location.reload(); });
   readUrl(); load(false);
 })();

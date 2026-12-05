@@ -3,12 +3,25 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,follow"><title>Processing status — MISE</title>
-<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/progress.css?v=2">
-<script src="/progress.js?v=3" defer></script>
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="/favicon.ico?v=2" sizes="32x32">
+<link rel="icon" href="/favicon.svg?v=2" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/pwa/icon-180.png">
+<script>try { document.documentElement.dataset.theme = localStorage.getItem("mise-theme") === "dark" ? "dark" : "light"; } catch (_) { document.documentElement.dataset.theme = "light"; }</script>
+<script>(function () { var l = null; try { l = localStorage.getItem("mise-language"); } catch (_) {} try { if (l !== "ja" && l !== "en") l = ((navigator.languages && navigator.languages[0]) || navigator.language || "").toLowerCase().indexOf("ja") === 0 ? "ja" : "en"; document.documentElement.lang = l; } catch (_) {} })();</script>
+<link rel="preload" href="/fonts/anton-mise-v1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css?v=70">
+<link rel="stylesheet" href="/progress.css?v=3">
+<script src="/progress.js?v=4" defer></script>
 </head>
 <body><main>
-  <header><a class="logo" href="/jp/">MISE</a><h1 data-ja="収集・掲載の進捗" data-en="Collection and publishing progress">Collection and publishing progress</h1>
-  <p data-ja="URL ごとの処理状況です。右端の公開が完了していれば掲載済みです。" data-en="Processing status by URL. A completed Published cell means the site is live in the directory.">Processing status by URL. A completed Published cell means the site is live in the directory.</p>
+  <header>
+    <div class="progress-head">
+      <a class="progress-logo" href="/jp/" aria-label="MISE Home">MISE</a>
+      <div class="preferences" hidden><button id="theme-toggle" type="button" aria-label="Dark / light" title="Dark / light" data-ja-label="ダーク/ライト" data-en-label="Dark / light"><svg aria-hidden="true" class="theme-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/></svg></button><button id="language-toggle" type="button" aria-label="Switch language" title="Switch language" data-ja-label="English" data-en-label="日本語">文</button></div>
+    </div>
+    <h1 data-ja="収集・掲載の進捗" data-en="Collection and publishing progress">Collection and publishing progress</h1>
+  <p data-ja="URL ごとの処理状況です。右端の公開が完了していれば掲載済みです。行をクリックすると、3匹の猫の審議が行われたサイトでは、その票と理由が見られます。" data-en="Processing status by URL. A completed Published cell means the site is live in the directory. Click a row to see the three cats' votes and reasons for sites that went through their council.">Processing status by URL. A completed Published cell means the site is live in the directory. Click a row to see the three cats' votes and reasons for sites that went through their council.</p>
   <p id="summary" aria-live="polite"></p></header>
   <form id="filters" class="filters">
     <label><span data-ja="検索" data-en="Search">Search</span><input id="query" type="search" maxlength="100" placeholder="URL, name, or description" data-ja-placeholder="URL・サイト名・説明" data-en-placeholder="URL, name, or description"></label>
@@ -31,5 +44,7 @@
   </tr></thead><tbody id="rows"><tr><td colspan="12">Loading…</td></tr></tbody></table></div>
   <nav class="pager" data-ja-label="ページ移動" data-en-label="Page navigation"><button type="button" data-page-action="first" data-ja-label="最初のページ" data-en-label="First page">«</button><button type="button" data-page-action="prev" data-ja-label="前のページ" data-en-label="Previous page">‹</button><label><span data-ja="ページ" data-en="Page">Page</span> <input class="page-input" type="number" min="1" value="1" inputmode="numeric" data-ja-label="ページ番号" data-en-label="Page number"> <span data-ja="/" data-en="of">of</span> <span class="page-count">1</span></label><button type="button" data-page-action="go" data-ja="移動" data-en="Go">Go</button><button type="button" data-page-action="next" data-ja-label="次のページ" data-en-label="Next page">›</button><button type="button" data-page-action="last" data-ja-label="最後のページ" data-en-label="Last page">»</button><label class="page-size"><span data-ja="表示件数" data-en="Rows">Rows</span> <select class="page-size-select"><option>25</option><option selected>50</option><option>100</option></select></label></nav>
   <p class="note" data-ja="この表は発見元にかかわらず、URLごとの処理状況をまとめています。" data-en="Every URL uses one shared processing record, regardless of its source.">Every URL uses one shared processing record, regardless of its source.</p>
-  <p><a href="/jp/" data-ja="MISE に戻る" data-en="Back to MISE">Back to MISE</a></p>
+  <footer><p data-ja="広告や大手サイト多めの検索に疲れた人へ。まだ知らない独立サイトを見つける場所を提供しています。" data-en="For those tired of search results dominated by ads and major sites. Discover independent websites you have yet to find.">For those tired of search results dominated by ads and major sites.<br>Discover independent websites you have yet to find.</p></footer>
+  <nav class="author-links" aria-label="Links" data-ja-label="リンク" data-en-label="Links"><a href="/about/" aria-label="About MISE" title="About MISE" data-ja-label="MISE について" data-en-label="About MISE"><svg aria-hidden="true" class="author-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm6.5-.25A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"/></svg></a><a href="https://llll-ll.com/" aria-label="Creator’s website" title="Creator’s website" data-ja-label="作者のサイト" data-en-label="Creator’s website"><svg aria-hidden="true" class="author-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M6.906.664a1.749 1.749 0 0 1 2.187 0l5.25 4.2c.415.332.657.835.657 1.367v7.019A1.75 1.75 0 0 1 13.25 15h-3.5a.75.75 0 0 1-.75-.75V9H7v5.25a.75.75 0 0 1-.75.75h-3.5A1.75 1.75 0 0 1 1 13.25V6.23c0-.531.242-1.034.657-1.366l5.25-4.2Zm1.25 1.171a.25.25 0 0 0-.312 0l-5.25 4.2a.25.25 0 0 0-.094.196v7.019c0 .138.112.25.25.25H5.5V8.25a.75.75 0 0 1 .75-.75h3.5a.75.75 0 0 1 .75.75v5.25h2.75a.25.25 0 0 0 .25-.25V6.23a.25.25 0 0 0-.094-.195Z"/></svg></a><a href="https://github.com/kako-jun" aria-label="Creator on GitHub" title="Creator on GitHub" data-ja-label="作者のGitHub" data-en-label="Creator on GitHub"><svg aria-hidden="true" class="author-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"/></svg></a></nav>
+  <div class="footer-meta"><span></span><a href="/jp/" data-ja="MISE に戻る" data-en="Back to MISE">Back to MISE</a><span></span></div>
 </main></body></html>
