@@ -126,14 +126,15 @@
   const easeOutCubic = x => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
 
   // ---- サーフィン猫の波(#353): 基本形は「波単体」ではなく表示範囲全体の直角三角形 ----
-  // 表示ストリップ(幅 SURF_W・高さ SURF_H、y は SURF_TOP〜SURF_BOT)の中で、水面は常に
-  // 左端で左下隅に接し(水深 0)、右端で高さの約半分(水深 SURF_H/2)に来る。基本水面はその
-  // 2 点を結ぶ 1 本の右上がり斜面で、60px 周期タイルでは作らず列ごとに生成する(幅が
-  // 変われば SURF_W を変えるだけで追従する)。上に小さなうねり(±1 行)が乗り、位相と
-  // ともに左へ流れるが、包絡で両端へ行くほど弱めるので三角形はどの位相でも崩れない。
-  const SURF_W = 40, SURF_TOP = 19, SURF_BOT = 28, SURF_H = SURF_BOT - SURF_TOP, SURF_PERIOD = 60;
-  // 基本水深(行数): 列の中心で斜面を評価して丸める。左端 0 → 右端 SURF_H/2、全幅で単調
-  const surfBaseDepth = x => Math.round((SURF_H / 2) * (x + 0.5) / SURF_W);
+  // 表示範囲はサーフィン SVG 全体(幅 SURF_W・高さ 28)で、水面は常に左端でその左下隅に
+  // 接し(水深 0)、右端で全体の高さの約半分(水深 14 = SURF_H)の Y 位置に来る。基本水面は
+  // その 2 点を結ぶ 1 本の右上がり斜面(勾配 14/40 ≒ 19.3°、kako の言う「常に20度くらい」)
+  // で、60px 周期タイルでは作らず列ごとに生成する(幅が変われば SURF_W を変えるだけで
+  // 追従する)。上に小さなうねり(±1 行)が乗り、位相とともに左へ流れるが、包絡で両端へ
+  // 行くほど弱めるので三角形はどの位相でも崩れない。
+  const SURF_W = 40, SURF_TOP = 14, SURF_BOT = 28, SURF_H = SURF_BOT - SURF_TOP, SURF_PERIOD = 60;
+  // 基本水深(行数): 列の中心で斜面を評価して丸める。左端 0 → 右端 SURF_H、全幅で単調
+  const surfBaseDepth = x => Math.round(SURF_H * (x + 0.5) / SURF_W);
   // うねり: 周期 SURF_PERIOD の正弦を ±1 行に量子化。山の中心は s=50(ボード中心 x=20 の
   // 下を位相 30 = 周期の 50% で通過する。しっぽの反応と bob の持ち上げはこの位相に合わせる)
   const surfUnd = s => { s = ((s % SURF_PERIOD) + SURF_PERIOD) % SURF_PERIOD; return Math.max(-1, Math.min(1, Math.round(Math.sin(2 * Math.PI * (s - 35) / SURF_PERIOD)))); };
