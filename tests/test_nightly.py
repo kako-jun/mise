@@ -944,7 +944,8 @@ class WikidataStage(Env):
     def test_leaf_order_prefers_short_leaves_and_falls_back(self):
         def boom():
             raise OSError('offline')
-        order, how = REAL_LEAF_ORDER(50, fetch=lambda: [{'id': 'shrines', 'site_count': 150}, {'id': 'temples', 'site_count': 5}, {'id': 'libraries', 'site_count': 0}, {'id': 'museums', 'site_count': 200}])
+        all_leaves = list(dict.fromkeys(r['leaf_id'] for r in nightly_dw().load_map()))
+        order, how = REAL_LEAF_ORDER(len(all_leaves), fetch=lambda: [{'id': 'shrines', 'site_count': 150}, {'id': 'temples', 'site_count': 5}, {'id': 'libraries', 'site_count': 0}, {'id': 'museums', 'site_count': 200}])   # 上限は全葉より大きく取る（対応表が増えても temples が切り捨てられないように）
         self.assertEqual(order[-1], 'temples')                  # 少ない順(API に無い葉は 0 扱いで先)。5 件の temples が最後
         self.assertNotIn('shrines', order); self.assertNotIn('museums', order)   # 100 以上は除外
         order, how = REAL_LEAF_ORDER(2, fetch=boom)
