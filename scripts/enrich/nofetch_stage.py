@@ -44,6 +44,8 @@ HOLD_PREFIX = 'nofetch_hold='
 WDQS_ENDPOINT = 'https://query.wikidata.org/sparql'
 WDQS_TIMEOUT = 60                          # discover_wikidata と同じ(WDQS のサーバー側も 60 秒)
 WDQS_INTERVAL = 5.0                        # ネットワークに出る呼び出しの最小間隔(秒)。discover_wikidata の作法に合わせる
+WDQS_PAGE_SIZE = 50                        # 1 ページの行数。ORDER BY ?item ?url で全順序にし、OFFSET で全ページをたどる
+WDQS_MAX_PAGES = 20                        # ページングの上限(50 x 20 = 1,000 行)。超えたら「材料なし」にせず LookupError で次回に回す
 FMT = '%Y-%m-%d %H:%M:%S'
 
 
@@ -60,16 +62,20 @@ class WikidataAbort(Exception):
     """429/503 など、これ以上叩いてはいけないとき(discover_wikidata.WdqsAbort と同じ扱い)。"""
 
 
-def build_query(host):
+def build_query(host, limit=WDQS_PAGE_SIZE, offset=0):
     """公式サイト(P856)の URL にホスト文字列を含む項目と、日英のラベル・説明を取る。
-    ホストの一致そのものは文字列の含有では決めず、結果の URL を Python 側で正規化して突き合わせる(parse_results)。"""
+    ホストの一致そのものは文字列の含有では決めず、結果の URL を Python 側で正規化して突き合わせる(parse_results)。
+    決定的で漏れのない取得のため、discover_wikidata と同じ作法で ORDER BY ?item ?url の全順序 + LIMIT/OFFSET の
+    ページングにする(ラベル・説明は言語ごとに最大 1 つなので行は (?item, ?url) で一意に決まる)。
+    LIMIT だけの打ち切りは、返る集合が不定で枠から漏れた行が「材料なし(永久保留)」になるため使わない。"""
     needle = host.replace('\\', '\\\\').replace('"', '\\"')
     return ('SELECT ?item ?url ?label_ja ?label_en ?desc_ja ?desc_en WHERE { ?item wdt:P856 ?url . '
             f'FILTER(CONTAINS(LCASE(STR(?url)), "{needle}")) '
             "OPTIONAL { ?item rdfs:label ?label_ja . FILTER(LANG(?label_ja) = 'ja') } "
             "OPTIONAL { ?item rdfs:label ?label_en . FILTER(LANG(?label_en) = 'en') } "
             "OPTIONAL { ?item schema:description ?desc_ja . FILTER(LANG(?desc_ja) = 'ja') } "
-            "OPTIONAL { ?item schema:description ?desc_en . FILTER(LANG(?desc_en) = 'en') } } LIMIT 50")
+            "OPTIONAL { ?item schema:description ?desc_en . FILTER(LANG(?desc_en) = 'en') } } "
+            f'ORDER BY ?item ?url LIMIT {int(limit)} OFFSET {int(offset)}')
 
 
 def _qid(item_uri):
@@ -125,13 +131,13 @@ class Wikidata:
         except urllib.error.HTTPError as e:
             return e.code, e.read()[:2000]
 
-    def lookup(self, host, url=None):
-        """ホストの公式サイトである Wikidata 項目 -> 材料 dict | None。失敗は例外(呼び出し側が保留・停止を決める)。"""
+    def _fetch_page(self, host, offset):
+        """1 ページ分の SPARQL JSON を返す。429/503 は WikidataAbort、その他の失敗は LookupError(discover_wikidata と同じ扱い)。"""
         if self.last is not None:
             wait = self.interval - (self.clock() - self.last)
             if wait > 0:
                 self.sleep(wait)
-        q = WDQS_ENDPOINT + '?' + urllib.parse.urlencode({'query': build_query(host), 'format': 'json'})
+        q = WDQS_ENDPOINT + '?' + urllib.parse.urlencode({'query': build_query(host, WDQS_PAGE_SIZE, offset), 'format': 'json'})
         try:
             status, body = self.http_get(q)
         finally:
@@ -141,10 +147,23 @@ class Wikidata:
         if status != 200:
             raise LookupError(f'WDQS http_{status}')
         try:
-            data = json.loads(body)
+            return json.loads(body)
         except ValueError:
             raise LookupError('WDQS bad_json') from None
-        return parse_results(data, host)
+
+    def lookup(self, host, url=None):
+        """ホストの公式サイトである Wikidata 項目 -> 材料 dict | None。失敗は例外(呼び出し側が保留・停止を決める)。
+        全ページをたどってから突き合わせる: 途中のページで一致が無くても「材料なし」とは決めない。
+        ページングの上限(WDQS_MAX_PAGES)に達したら、材料の有無が確定していないので LookupError にし、
+        呼び出し側が保留印を付けず次回に回す(一時的な混雑を恒久的な掲載漏れにしない)。"""
+        bindings = []
+        for page in range(WDQS_MAX_PAGES):
+            data = self._fetch_page(host, page * WDQS_PAGE_SIZE)
+            got = (data.get('results') or {}).get('bindings') or []
+            bindings += got
+            if len(got) < WDQS_PAGE_SIZE:      # 最後のページ(SPARQL の行数 < LIMIT)
+                return parse_results({'results': {'bindings': bindings}}, host)
+        raise LookupError(f'WDQS too_many_results (>{WDQS_MAX_PAGES * WDQS_PAGE_SIZE} rows for one host)')
 
 
 def build_material(wd):

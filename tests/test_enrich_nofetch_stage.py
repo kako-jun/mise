@@ -39,6 +39,13 @@ in-memory SQLite、Wikidata は全て偽関数/偽 http_get で差し替える�
        WikidataClient.test_status_codes
        WikidataClient.test_bad_json_is_lookup_error
        WikidataClient.test_interval_sleeps_between_calls
+  WDQS のページング(ORDER BY + LIMIT/OFFSET で全件をたどる。50 件超でも一致が漏れず、境目で抜け・重複が無く、
+  途中ページの 429/503 は中断、上限到達は材料なしに倒さず LookupError)
+    -> WikidataClient.test_query_is_ordered_and_paged
+       WikidataClient.test_paging_finds_match_beyond_the_first_page
+       WikidataClient.test_paging_boundary_neither_loses_nor_duplicates_rows
+       WikidataClient.test_paging_abort_on_a_later_page_still_aborts
+       WikidataClient.test_paging_cap_is_a_lookup_error_not_no_material
   掲載段で material_source のある行のメディアジョブが excluded になること(通常行は従来どおり)
     -> tests/test_enrich_nofetch_publish.py の PublishNoFetch
   migration 0043 が空 DB に適用できること / preflight(列が無い場合に nofetch 段を含む実行が止まること)
@@ -50,6 +57,7 @@ import re
 import sqlite3
 import sys
 import unittest
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
@@ -418,6 +426,72 @@ class WikidataClient(unittest.TestCase):
         c, _ = self.client([(200, b'<html>')])
         with self.assertRaises(LookupError):
             c.lookup('example.jp')
+
+    def paged_client(self, master, seen=None):
+        """偽 WDQS: クエリの LIMIT / OFFSET を解釈し、並び済みの全行(master)からそのページだけ返す。"""
+        def get(url):
+            if seen is not None:
+                seen.append(url)
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)['query'][0]
+            limit = int(re.search(r'LIMIT (\d+)', q).group(1))
+            offset = int(re.search(r'OFFSET (\d+)', q).group(1))
+            return 200, json.dumps({'results': {'bindings': master[offset:offset + limit]}}).encode()
+        return nf.Wikidata(http_get=get, sleep=lambda s: None, clock=lambda: 0.0, interval=0)
+
+    def test_query_is_ordered_and_paged(self):
+        q = nf.build_query('example.jp')
+        self.assertIn('ORDER BY ?item ?url', q)
+        self.assertIn('LIMIT 50 OFFSET 0', q)
+        self.assertIn('LIMIT 50 OFFSET 100', nf.build_query('example.jp', 50, 100))
+
+    def test_paging_finds_match_beyond_the_first_page(self):
+        # 先行 87 行は別ホスト(CONTAINS で拾われるが突き合わせで落ちる行)。LIMIT 50 の打ち切りでは材料ありを取りこぼす
+        master = [binding(f'Q{i + 1}', f'https://other{i}.example.jp/', label_en=f'Other {i}') for i in range(87)]
+        master.append(binding('Q999', 'https://example.jp/', label_ja='本物', desc_ja='説明'))
+        master += [binding(f'Q{1000 + i}', f'https://more{i}.example.jp/') for i in range(20)]
+        seen = []
+        got = self.paged_client(master, seen).lookup('example.jp')
+        self.assertEqual(got['qid'], 'Q999')
+        self.assertEqual(len(seen), 3)   # 50 + 50 + 8 行の 3 ページを全部たどる
+
+    def test_paging_boundary_neither_loses_nor_duplicates_rows(self):
+        master = [binding(f'Q{i + 1}', f'https://example.jp/p{i}', label_en=f'Item {i}') for i in range(100)]
+        master[99] = binding('Q100', 'https://example.jp/p99', label_ja='最後', desc_ja='境目の向こう')
+        captured = {}
+        orig = nf.parse_results
+        def spy(data, host):
+            captured['bindings'] = data['results']['bindings']
+            return orig(data, host)
+        nf.parse_results = spy
+        try:
+            got = self.paged_client(master).lookup('example.jp')
+        finally:
+            nf.parse_results = orig
+        self.assertEqual(got['qid'], 'Q100')                       # 100 行目(境目の向こう)が漏れない
+        keys = [((b['item']['value']), b['url']['value']) for b in captured['bindings']]
+        self.assertEqual(len(keys), 100)
+        self.assertEqual(len(set(keys)), 100)                      # 重複も無い
+
+    def test_paging_abort_on_a_later_page_still_aborts(self):
+        master = [binding(f'Q{i + 1}', f'https://other{i}.example.jp/') for i in range(60)]
+        calls = [0]
+        def get(url):
+            calls[0] += 1
+            if calls[0] == 2:
+                return 429, b''
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)['query'][0]
+            offset = int(re.search(r'OFFSET (\d+)', q).group(1))
+            return 200, json.dumps({'results': {'bindings': master[offset:offset + 50]}}).encode()
+        c = nf.Wikidata(http_get=get, sleep=lambda s: None, clock=lambda: 0.0, interval=0)
+        with self.assertRaises(nf.WikidataAbort):
+            c.lookup('example.jp')
+
+    def test_paging_cap_is_a_lookup_error_not_no_material(self):
+        full = json.dumps({'results': {'bindings': [binding('Q1', 'https://other.example.jp/')] * 50}}).encode()
+        c, seen = self.client([(200, full)] * nf.WDQS_MAX_PAGES)
+        with self.assertRaises(LookupError):   # 材料なし(None)には倒さない: 保留印を付けず次回また試せる
+            c.lookup('example.jp')
+        self.assertEqual(len(seen), nf.WDQS_MAX_PAGES)
 
     def test_interval_sleeps_between_calls(self):
         sleeps, t = [], [0.0]
