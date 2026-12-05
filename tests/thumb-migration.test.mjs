@@ -35,7 +35,13 @@ test('0028: sites のトリガは media ジョブ同期を除きどれも thumb 
     // 例外は 0033/0035 の sites_media_jobs_media_au だけ: site_media_jobs の state / asset_key を
     // 公開ポインタ（favicon_path / thumb_path）に同期するのが仕事なので、thumb 列の更新で発火するのが設計どおり。
     // search_text / FTS / 集計（0026）系が thumb 列で発火しないこと、という本来の保護意図は他の全トリガで維持する。
-    if (t.name === 'sites_media_jobs_media_au') { exempt.push(t.name); continue; }
+    if (t.name === 'sites_media_jobs_media_au') {
+      exempt.push(t.name);
+      // 例外の範囲自体も固定する: UPDATE OF は 0035 の定義どおり favicon_path, thumb_path の2列だけ
+      // （列無指定や他列の追加で例外が広がったら、読み飛ばさずここで気付く）。
+      assert.match(t.sql.split(/ ON sites/i)[0], /UPDATE OF favicon_path,thumb_path$/i, `${t.name} の UPDATE OF は favicon_path, thumb_path の2列だけ`);
+      continue;
+    }
     assert.match(t.sql, /UPDATE OF/i, `${t.name} は UPDATE OF で列を限る`);
     assert.doesNotMatch(t.sql.split(/ ON sites/i)[0], /thumb_/i, t.name);
   }
@@ -93,7 +99,13 @@ test('0029: sites のトリガは media ジョブ同期を除きどれも favico
     if (!/AFTER UPDATE|BEFORE UPDATE/i.test(t.sql)) continue;
     // 例外は 0028 テストと同じ sites_media_jobs_media_au（0033/0035）だけ: favicon_path の更新で
     // favicon ジョブを同期するのが設計どおり。favicon_v はどのトリガの UPDATE OF にも含まれない。
-    if (t.name === 'sites_media_jobs_media_au') { exempt.push(t.name); continue; }
+    if (t.name === 'sites_media_jobs_media_au') {
+      exempt.push(t.name);
+      // 例外の範囲自体も固定する: UPDATE OF は 0035 の定義どおり favicon_path, thumb_path の2列だけ
+      // （列無指定や他列の追加で例外が広がったら、読み飛ばさずここで気付く）。
+      assert.match(t.sql.split(/ ON sites/i)[0], /UPDATE OF favicon_path,thumb_path$/i, `${t.name} の UPDATE OF は favicon_path, thumb_path の2列だけ`);
+      continue;
+    }
     assert.match(t.sql, /UPDATE OF/i, `${t.name} は UPDATE OF で列を限る`);
     assert.doesNotMatch(t.sql.split(/ ON sites/i)[0], /favicon_/i, t.name);
   }

@@ -125,7 +125,13 @@ test('0030: thumb / favicon 列の更新で発火するのは media ジョブ同
     // 例外は 0033/0035 の sites_media_jobs_media_au だけ: site_media_jobs を公開ポインタ
     // （favicon_path / thumb_path）に同期するのが仕事なので、この 2 列の更新で発火するのが設計どおり。
     // search_text / FTS / 集計（0026）系が thumb / favicon 列で発火しないこと、という保護意図は他の全トリガで維持する。
-    if (t.name === 'sites_media_jobs_media_au') { exempt.push(t.name); continue; }
+    if (t.name === 'sites_media_jobs_media_au') {
+      exempt.push(t.name);
+      // 例外の範囲自体も固定する: UPDATE OF は 0035 の定義どおり favicon_path, thumb_path の2列だけ
+      // （列無指定や他列の追加で例外が広がったら、読み飛ばさずここで気付く）。
+      assert.match(t.sql.split(/ ON sites/i)[0], /UPDATE OF favicon_path,thumb_path$/i, `${t.name} の UPDATE OF は favicon_path, thumb_path の2列だけ`);
+      continue;
+    }
     assert.match(t.sql, /UPDATE OF/i, t.name);
     assert.doesNotMatch(t.sql.split(/ ON sites/i)[0], /thumb_|favicon/i, t.name);
   }
