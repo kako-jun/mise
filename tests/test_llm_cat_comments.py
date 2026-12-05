@@ -201,6 +201,94 @@ class SingleRunTests(unittest.TestCase):
         self.assertEqual(calls[0]["thinking"], {"type": "disabled"})   # thinking off (design)
 
 
+def _comment_ledger(tmp, budget_month, rows=()):
+    path = os.path.join(tmp, "ledger.jsonl")
+    with open(path, "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+    return cat_comments.CommentLedger(path, 1000.0, 100000.0, budget_month)
+
+
+def _call_row(cost, ts):
+    return {"kind": "call", "run": "r", "id": "x", "model": "m", "mode": "batch",
+            "cost_usd": cost, "ts": ts}
+
+
+class MonthBudgetTests(unittest.TestCase):
+    """The monthly cap (docs: --budget-month, default the shared 100 USD) is enforced on this stage's
+    path via judge.Ledger.month_total, at the same guard points as the run / total budgets."""
+
+    def test_default_is_the_shared_cap(self):
+        a = cat_comments.make_parser().parse_args(["inputs.jsonl"])
+        self.assertEqual(a.budget_month, 100.0)
+        gen = _gen(self)
+        self.assertIsInstance(gen.ledger, cat_comments.CommentLedger)
+        self.assertEqual(gen.ledger.budget_month, 100.0)
+
+    def test_month_cap_blocks_check_and_reserve(self):
+        month = cat_comments.current_month()
+        led = _comment_ledger(tempfile.mkdtemp(), 10.0, [_call_row(9.5, month + "-15T00:00:00Z")])
+        led.check(0.4)                                   # 9.5 + 0.4 <= 10: allowed
+        with self.assertRaises(judge.BudgetExceeded):
+            led.check(1.0)                               # 9.5 + 1.0 > 10: stopped
+        with self.assertRaises(judge.BudgetExceeded):
+            led.reserve(1.0, "tag-month")                # the reserve path is guarded too
+
+    def test_month_cap_counts_open_reservations_net_of_releases(self):
+        month = cat_comments.current_month()
+        rows = [{"kind": "reserve", "batch": "b1", "usd": 8.0, "ts": month + "-02T00:00:00Z"},
+                {"kind": "release", "batch": "b1", "usd": 3.0, "ts": month + "-03T00:00:00Z"}]
+        led = _comment_ledger(tempfile.mkdtemp(), 10.0, rows)
+        self.assertAlmostEqual(led.month_total(month), 5.0)
+        led.check(4.0)
+        with self.assertRaises(judge.BudgetExceeded):
+            led.check(6.0)
+
+    def test_month_cap_ignores_other_months(self):
+        led = _comment_ledger(tempfile.mkdtemp(), 10.0, [_call_row(50.0, "2020-01-15T00:00:00Z")])
+        led.check(1.0)                                   # last month's spend does not block this month
+
+
+class LedgerReadyTests(unittest.TestCase):
+    """A missing ledger must be detected from this stage's own batch state too, not only judge's dirs."""
+
+    def _args(self, tmp):
+        var = os.path.join(tmp, "var")
+        argv = ["inputs.jsonl", "--var-dir", var, "--ledger", os.path.join(tmp, "ledger.jsonl")]
+        a = cat_comments.make_parser().parse_args(argv)
+        a.model = judge.MODELS.get(a.model, a.model)
+        a.cache_dir = os.path.join(var, "cat-comment-cache")
+        return a
+
+    def test_missing_ledger_with_batch_state_refuses_to_start(self):
+        tmp = tempfile.mkdtemp()
+        a = self._args(tmp)
+        state = os.path.join(a.var_dir, "cat-comment-batches")
+        os.makedirs(state)
+        with open(os.path.join(state, "batch_x.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        gen = cat_comments.CommentGen(a)
+        with self.assertRaises(judge.LedgerError):
+            cat_comments.ensure_ledger_ready(gen, a)
+        self.assertFalse(os.path.exists(gen.ledger.path))
+        # nothing left behind: the ledger is initialised instead
+        os.remove(os.path.join(state, "batch_x.json"))
+        cat_comments.ensure_ledger_ready(gen, a)
+        self.assertTrue(os.path.exists(gen.ledger.path))
+
+    def test_init_ledger_bypasses_the_refusal_on_purpose(self):
+        tmp = tempfile.mkdtemp()
+        a = self._args(tmp)
+        a.init_ledger = True
+        state = os.path.join(a.var_dir, "cat-comment-batches")
+        os.makedirs(state)
+        with open(os.path.join(state, "batch_x.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        gen = cat_comments.CommentGen(a)
+        cat_comments.ensure_ledger_ready(gen, a)
+        self.assertTrue(os.path.exists(gen.ledger.path))
+
+
 class SqlTests(unittest.TestCase):
     RESULTS = [{"id": "sample-1", "model": "claude-haiku-5-5", "input_hash": "h1",
                 "comments": GOOD, "error": None, "generated_at": "2026-12-05T00:00:00Z"},
