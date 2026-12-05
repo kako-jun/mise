@@ -13,6 +13,8 @@ Rows whose review_state is already set are never re-judged (only moved by the po
 Prompts, schemas and validation are the repo's own (scripts/llm/pipeline.py: triage = haiku, describe = sonnet; judge.py
 validate_output). Money: every request reserves its worst case in D1 llm_ledger BEFORE the call (atomic against the month cap)
 and settles the same row with the real cost after. Memory-only: no local file is read or written except data/categories.csv.
+Calls go through the Message Batches API (#284, batch_stage.py: half price, state in D1 llm_batches) when a batch
+transport is supplied (the runner does on the production path); otherwise the single-call path above is used.
 The API key is read from the environment by judge.http and is never printed or logged.
 """
 import concurrent.futures
@@ -36,6 +38,12 @@ import pipeline as llm_pipeline  # noqa: E402  (scripts/llm/pipeline.py)
 import approve_policy  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "scripts", "enrich"))
 import quality  # noqa: E402  (scripts/enrich/quality.py: name / description / tags / categories rules)
+try:
+    from . import batch_stage  # noqa: E402  (Message Batches submit / collect, #284)
+except ImportError:
+    import batch_stage  # noqa: E402
+
+BATCH_PENDING = batch_stage.BATCH_PENDING   # problem marker of a request whose batch has not ended yet (not a failure)
 
 MONTHLY_CAP_USD = 100.0          # same cap as scripts/nightly.py --budget-month (UTC month)
 MAX_JUDGE_ATTEMPTS = 3           # hard failures before url_progress.state -> 'failed'
@@ -98,13 +106,13 @@ class Ledger:
         rows = self.client.query(f"SELECT COALESCE(SUM(cost_usd),0) AS usd FROM llm_ledger WHERE {MONTH_WHERE}")
         return float(rows[0]["usd"]) if rows else 0.0
 
-    def reserve(self, usd, model, note=""):
-        """One atomic INSERT ... SELECT ... WHERE month-to-date + usd <= cap, then read it back."""
+    def reserve(self, usd, model, note="", mode="single"):
+        """One atomic INSERT ... SELECT ... WHERE month-to-date + usd <= cap, then read it back. mode: 'single' | 'batch' (#284)."""
         usd, rid = round(usd, 6), uuid.uuid4().hex
         self.client.query(
-            f"INSERT INTO llm_ledger (id,ts,run,kind,model,mode,cost_usd,note) SELECT ?,{D1_NOW},?,'reserve',?,'single',?,? "
+            f"INSERT INTO llm_ledger (id,ts,run,kind,model,mode,cost_usd,note) SELECT ?,{D1_NOW},?,'reserve',?,?,?,? "
             f"WHERE COALESCE((SELECT SUM(cost_usd) FROM llm_ledger WHERE {MONTH_WHERE}),0)+? <= ?",
-            [rid, self.run_id, model, usd, note, usd, self.cap + 1e-9])
+            [rid, self.run_id, model, mode, usd, note, usd, self.cap + 1e-9])
         if not self.client.query("SELECT id FROM llm_ledger WHERE id=?", [rid]):
             raise BudgetExceeded(f"monthly cap {self.cap:.2f} USD would be exceeded by a {usd:.4f} USD reservation")
         return rid
@@ -182,8 +190,10 @@ TAG_PROMPT_TOP = 150
 
 
 class Ctx:
-    def __init__(self, llm, ledger, log, cats):
+    def __init__(self, llm, ledger, log, cats, batch_api=None):
         self.llm, self.ledger, self.log = llm, ledger, log
+        self.batch_api = batch_api        # None = the synchronous call (tests / fallback); set = Message Batches (#284)
+        self.batch_session = None         # batch_stage.BatchSession, created on first batch call
         self.valid_ids = set(judge.category_ids(cats))
         self.legacy = judge.load_legacy_map()
         self.leaf_ids = quality.leaf_ids_of(list(judge.load_tree()[0].items())) & self.valid_ids
@@ -234,17 +244,56 @@ def group_text(chunk):
     return "\n".join(parts)
 
 
-def build_request(ctx, stage, model, chunk, max_tokens, note=None):
+def build_request(ctx, stage, model, chunk, max_tokens, note=None, cache_ttl=None):
     out = {"format": {"type": "json_schema", "schema": ctx.schemas[stage]}}
     if stage == "triage":
         out["effort"] = "low"
+    cc = {"type": "ephemeral"}
+    if cache_ttl == "1h":
+        cc["ttl"] = "1h"
     return {"model": model, "max_tokens": max_tokens,
-            "system": [{"type": "text", "text": ctx.systems[stage], "cache_control": {"type": "ephemeral"}}],
+            "system": [{"type": "text", "text": ctx.systems[stage], "cache_control": cc}],
             "messages": [{"role": "user", "content": ((note + "\n\n") if note else "") + group_text(chunk)}], "output_config": out}
 
 
-def call(ctx, stage, model, chunk, max_tokens=None, note=None):
-    """reserve -> call -> settle. Returns (msg|None, problem|None). Raises BudgetExceeded / LedgerSettleError."""
+def batch_call(ctx, stage, model, chunk, max_tokens=None, note=None, fresh=False):
+    """Message Batches version of call() (#284): reserve (half price) -> submit -> collect, via batch_stage.
+    The system prompt carries a 1h prompt cache: a batch may run for up to an hour, so the 5m cache would mostly be
+    cold by the time later requests of the same batch execute, while the same system text is shared by every request.
+    Returns (msg|None, problem|None); problem == BATCH_PENDING when the batch has not ended (the caller leaves the
+    rows claimed and moves on; a later run collects the same llm_batches row instead of submitting again).
+    Raises BudgetExceeded / LedgerSettleError (same contract as call()).
+    fresh=True is forwarded to batch_stage (a validation retry whose params are unchanged: the collected answer it
+    rejected is superseded and a new request submitted, as in deliberate_stage.ask; see run_stage)."""
+    mt = max_tokens or min(16000, llm_pipeline.PER_ITEM_TOKENS[stage] * len(chunk) + llm_pipeline.THINKING_BUFFER[stage])
+    params = build_request(ctx, stage, model, chunk, mt, note, cache_ttl="1h")
+    try:
+        wc, _ = judge.worst_case(model, ctx.systems[stage] + json.dumps(ctx.schemas[stage]), (note or "") + group_text(chunk), mt,
+                                 batch=True, cache_ttl="1h")
+    except judge.BudgetExceeded as e:
+        return None, f"prompt too large: {e}"[:200]
+    if ctx.stop:
+        raise BudgetExceeded(ctx.stop)
+    if ctx.batch_session is None:
+        ctx.batch_session = batch_stage.BatchSession(ctx.ledger.client, ctx.ledger, ctx.batch_api, ctx.log)
+    try:
+        msg, problem = ctx.batch_session.call(stage=stage, identity_keys=[c["id"] for c, _ in chunk], params=params, model=model,
+                                              worst_usd=wc, note=f"{stage}x{len(chunk)}", fresh=fresh)
+    except batch_stage.BatchRefused as e:
+        ctx.stop = batch_stage.stop_reason_for_refusal(e)[:200]   # a local config error is not an 'API refused' (#284 review N2)
+        raise BudgetExceeded(ctx.stop) from None
+    except LedgerSettleError:
+        ctx.stop = "ledger error"
+        raise
+    return msg, problem
+
+
+def call(ctx, stage, model, chunk, max_tokens=None, note=None, fresh=False):
+    """reserve -> call -> settle. Returns (msg|None, problem|None). Raises BudgetExceeded / LedgerSettleError.
+    With ctx.batch_api set, the Message Batches path (batch_call) is used instead of the synchronous call.
+    fresh only matters on the batch path (the synchronous path's every call is already a new request)."""
+    if ctx.batch_api is not None:
+        return batch_call(ctx, stage, model, chunk, max_tokens, note, fresh=fresh)
     mt = max_tokens or min(16000, llm_pipeline.PER_ITEM_TOKENS[stage] * len(chunk) + llm_pipeline.THINKING_BUFFER[stage])
     params = build_request(ctx, stage, model, chunk, mt, note)
     try:
@@ -316,7 +365,7 @@ def run_stage(ctx, stage, model, work, note=None):
         ctx.stop = ctx.stop or str(e)
         return [(None, STOP)] * len(work)
     if msg is None:
-        return [(None, problem)] * len(work)
+        return [(None, problem)] * len(work)   # BATCH_PENDING passes through: no retry, no attempt counted
     res = parse(ctx, stage, work, msg)
     out = [res[n] for n in range(len(work))]
     for n, (o, p) in enumerate(out):
@@ -330,8 +379,15 @@ def run_stage(ctx, stage, model, work, note=None):
                     ctx.quality_retries += 1
                 note2 = (((note + "\n") if note else "") + "YOUR PREVIOUS ANSWER WAS REJECTED (" + p + "). Answer again and fix exactly this; "
                          "change nothing else.")
+            # A retry whose params are UNCHANGED (not truncated: max_tokens differs; not quality: the note differs)
+            # must be a fresh submit on the batch path (#284 review round 2, S1): for a 1-item chunk (every
+            # describe_row call) the params hash is identical, so the collected answer the caller just rejected
+            # would be handed straight back and the retry would be a no-op -- the synchronous path always made a
+            # new call here. Changed params need no fresh flag: their hash differs and nothing is reused anyway.
+            # The retry itself stays exactly one per item (this loop), so the attempt bound is unchanged.
+            fresh = not (p and (p.startswith("quality:") or "truncated" in p))
             try:
-                m2, p2 = call(ctx, stage, model, [pair], mt, note2)
+                m2, p2 = call(ctx, stage, model, [pair], mt, note2, fresh=fresh)
             except BudgetExceeded as e:
                 ctx.stop = ctx.stop or str(e)
                 out[n] = (None, STOP)
@@ -350,16 +406,26 @@ def describable(t):
 
 
 def stage_worst(ctx, stage, model, cands):
-    """(model, system text, user text, max_tokens) of one stage request for these candidates, as call() would reserve it."""
+    """(model, system text, user text, max_tokens) of one stage request for these candidates, as call() would reserve it.
+    NOTE: judge.worst_case defaults to the synchronous price; the headroom check converts with the batch factor itself
+    (has_headroom_batch) when the batch path is in use."""
     mt = min(16000, llm_pipeline.PER_ITEM_TOKENS[stage] * len(cands) + llm_pipeline.THINKING_BUFFER[stage])
     return model, ctx.systems[stage] + json.dumps(ctx.schemas[stage]), group_text([(c, None) for c in cands]), mt
 
 
-def has_headroom(ledger, requests):
+def worst_of(ctx, request):
+    """The worst case of one stage_worst() request, at the price the run will actually pay (batch = half, 1h cache)."""
+    if getattr(ctx, "batch_api", None) is not None:
+        return judge.worst_case(*request, batch=True, cache_ttl="1h")[0]
+    return judge.worst_case(*request)[0]
+
+
+def has_headroom(ledger, requests, batch=False):
     """True when the worst cases of ALL the requests of one unit of work fit under the month cap. Checked before the first paid call, so a
-    run near the cap never pays for a triage (or three votes) whose describe it cannot afford and then throws the result away."""
+    run near the cap never pays for a triage (or three votes) whose describe it cannot afford and then throws the result away.
+    batch=True prices the worst cases as the batch path reserves them (half price, 1h cache write)."""
     try:
-        need = sum(judge.worst_case(*r)[0] for r in requests)
+        need = sum(judge.worst_case(*r, batch=True, cache_ttl="1h")[0] if batch else judge.worst_case(*r)[0] for r in requests)
     except judge.BudgetExceeded:
         return True   # a prompt too large is reported by the call itself
     return ledger.month_total() + need <= ledger.cap + 1e-9
@@ -372,11 +438,13 @@ def no_headroom(ledger, what):
 def judge_chunk(ctx, cands):
     """-> [(full output|None, model, problem)] for the chunk (triage, then describe for the passes)."""
     if not ctx.stop and not has_headroom(ctx.ledger, [stage_worst(ctx, "triage", TRIAGE_MODEL, cands),
-                                                      stage_worst(ctx, "describe", DESCRIBE_MODEL, cands)]):
+                                                      stage_worst(ctx, "describe", DESCRIBE_MODEL, cands)], batch=ctx.batch_api is not None):
         ctx.stop = no_headroom(ctx.ledger, "triage + describe")
     if ctx.stop:
         return [(None, TRIAGE_MODEL, STOP)] * len(cands)
     tri = run_stage(ctx, "triage", TRIAGE_MODEL, [(c, None, None) for c in cands])
+    if any(p == BATCH_PENDING for _o, p in tri):
+        return [(None, TRIAGE_MODEL, BATCH_PENDING)] * len(cands)   # the batch has not ended: the whole chunk waits, nothing is an attempt
     results = [(None, TRIAGE_MODEL, p) for _, p in tri]
     work, idx = [], []
     for n, (t, _p) in enumerate(tri):
@@ -764,7 +832,7 @@ def requalify_note(gate, row):
             "rule passes. " + quality.PROMPT_DESCRIBE_RULES + " " + quality.PROMPT_TRIAGE_RULES)
 
 
-def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_USD, heartbeat=None, llm_enabled=True):
+def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_USD, heartbeat=None, llm_enabled=True, batch_api=None):
     """One describe (and a triage when the categories are unusable) per row whose stored result breaks a quality rule, with the violation
     stated; then the publish gate again on the result. A row the judge held (review_reason 'quality:*') goes through the approval policy
     (decide) again and is promoted only if the policy approves it; a row the publish gate held was approved before and is approved again.
@@ -774,7 +842,7 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
     attempt; 3 requests in a row without a usable result stop the run. Same ledger / cap / defanging as the judge."""
     import publish_stage
     stats = {"selected": 0, "requalified": 0, "still_held": 0, "describe_failed": 0, "no_answer": 0, "cost_usd": 0.0, "stopped": None,
-             "budget_stopped": False, "dry_run": not apply}
+             "batch_pending": 0, "batch_submits": 0, "budget_stopped": False, "dry_run": not apply}
     rows = requalify_candidates(client, limit)
     stats["selected"] = len(rows)
     if not apply or not llm_enabled or not rows:
@@ -785,7 +853,7 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
             raise RuntimeError("ANTHROPIC_API_KEY is not set (the value is never printed)")
         llm = default_llm
     ledger = Ledger(client, judge.new_run_id(), budget_month)
-    ctx = attach_tag_vocab(Ctx(llm, ledger, log, judge.load_categories()), client)
+    ctx = attach_tag_vocab(Ctx(llm, ledger, log, judge.load_categories(), batch_api=batch_api), client)
     failures = 0
     for row, gate in rows:
         if heartbeat:
@@ -799,7 +867,7 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
         if gate is not None:
             cands = [candidate_from_row(defang_row(row))]
             need = [stage_worst(ctx, "describe", DESCRIBE_MODEL, cands)] + ([stage_worst(ctx, "triage", TRIAGE_MODEL, cands)] if need_cat else [])
-            if not has_headroom(ledger, need):
+            if not has_headroom(ledger, need, batch=ctx.batch_api is not None):
                 stats["stopped"], stats["budget_stopped"] = no_headroom(ledger, "this requalification"), True
                 break
         try:
@@ -818,6 +886,9 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
             stats["stopped"] = ctx.stop
             stats["budget_stopped"] = bool(ctx.stop) and str(ctx.stop).startswith("monthly cap")
             break
+        if problem == BATCH_PENDING:
+            stats["batch_pending"] += 1   # the batch has not ended: no attempt, no write; the row is picked up again next run
+            continue
         if gate is not None:
             failures = 0 if out is not None else failures + 1
         if gate is not None and out is None:
@@ -858,6 +929,8 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
         if stats["stopped"]:
             break
     stats["cost_usd"] = round(ledger.spent, 6)
+    if ctx.batch_session is not None:
+        stats["batch_submits"] = ctx.batch_session.submits   # #284 review S5: every batch stage reports it, not only the judge
     stats.update(tag_stat_fields(ctx))
     log(f"requalify: {stats}")
     return stats
@@ -888,11 +961,14 @@ def movable_rows(client, base, limit, page=500):
     return out[:limit]
 
 
-def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_USD, concurrency=1, heartbeat=None, llm_enabled=True, priority=None):
-    """llm_enabled=False: never calls the LLM (no key needed); only the deterministic moves of rows that already carry a review_state are done."""
+def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_USD, concurrency=1, heartbeat=None, llm_enabled=True, priority=None, batch_api=None):
+    """llm_enabled=False: never calls the LLM (no key needed); only the deterministic moves of rows that already carry a review_state are done.
+    batch_api: the Message Batches transport (#284), supplied by the runner on the production path
+    (enrich_online.run_pipeline creates AnthropicBatchClient when no llm is injected). Without it the
+    synchronous call is used (tests, and the default-llm contract of this stage)."""
     stats = {"selected": 0, "judged": 0, "approved": 0, "candidate": 0, "rejected": 0, "failed": 0, "retry_later": 0,
              "moved_without_llm": 0, "quality_held": 0, "quality_retries": 0, "empty_rejected": 0, "write_failed": 0, "lost_claim": 0, "cost_usd": 0.0, "budget_stopped": False,
-             "stopped": None, "dry_run": not apply}
+             "batch_pending": 0, "batch_submits": 0, "stopped": None, "dry_run": not apply}
     cols = ", ".join(("p." if c in ("identity_key", "url") else "c.") + c for c in SELECT_COLUMNS)
     # review_state/notes and the policy inputs of an already judged row come from the same row
     cols += ", c.categories, c.spam_verdict, c.spam_kind, c.confidence, c.description_ja, c.description_en, c.site_kind, c.freshness, c.exempt"
@@ -929,7 +1005,7 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
         if not os.environ.get("ANTHROPIC_API_KEY"):
             raise RuntimeError("ANTHROPIC_API_KEY is not set (the value is never printed)")
         llm = default_llm
-    ctx = attach_tag_vocab(Ctx(llm, ledger, log, judge.load_categories()), client)
+    ctx = attach_tag_vocab(Ctx(llm, ledger, log, judge.load_categories(), batch_api=batch_api), client)
     fatal = []
 
     def count(kind):
@@ -1010,6 +1086,9 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
             if out is not None:
                 s, ps = judged_statements(r, c, out, model, stamp, ctx)
                 kinds.append(("judged", ps))
+            elif problem == BATCH_PENDING:
+                s = []          # the batch has not ended: keep the 'reviewing' claim, write nothing, count no attempt.
+                kinds.append(("pending", None))   # a later run re-claims the row (CLAIM_MINUTES) and collects the batch by input_hash
             elif problem == STOP:
                 s = unclaim_statements(r)
                 kinds.append(("stopped", None))
@@ -1020,7 +1099,7 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
         with ctx.lock:
             if any(k == "judged" for k, _ in kinds):
                 ctx.consecutive_failures = 0
-            elif any(k != "stopped" for k, _ in kinds):
+            elif any(k not in ("stopped", "pending") for k, _ in kinds):
                 ctx.consecutive_failures += 1
         if not beat():
             # lease lost: the cost is already settled, so keep the result with the claim-guarded writes (a row somebody else moved is not
@@ -1033,15 +1112,19 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
         except Exception as e:  # noqa: BLE001 - the cost is already settled; count the attempt, rows stay 'fetched'
             log(f"judge: write of {len(chunk)} rows failed ({type(e).__name__}); counting an attempt")
             for r, (kind, _ps) in zip(chunk, kinds):
+                if kind == "pending":
+                    continue   # nothing was written for it and its batch is still running: the claim simply stays
                 count("write_failed")
                 # only rows that were really judged (or failed on their own) count an attempt; rows left undone by a stop do not
                 best_effort(unclaim_statements(r) if kind == "stopped" else failure_statements(r, "write failed")[0])
             return
-        want = {r["identity_key"]: {"judged": ps, "failed": "failed", "candidate": "candidate"}.get(k, "fetched")
+        want = {r["identity_key"]: {"judged": ps, "failed": "failed", "candidate": "candidate", "pending": "reviewing"}.get(k, "fetched")
                 for r, (k, ps) in zip(chunk, kinds)}
         have = states_of(client, list(want))
         for r, (kind, ps) in zip(chunk, kinds):
-            if have.get(r["identity_key"]) != want[r["identity_key"]] and kind != "stopped":
+            if kind == "pending":
+                count("batch_pending")
+            elif have.get(r["identity_key"]) != want[r["identity_key"]] and kind != "stopped":
                 count("lost_claim")      # someone else moved the row: not ours to count
             elif kind == "judged":
                 count("judged")
@@ -1063,6 +1146,8 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
             do_chunk(c)
     stats["cost_usd"] = round(ledger.spent, 6)
     stats["quality_retries"] = ctx.quality_retries
+    if ctx.batch_session is not None:
+        stats["batch_submits"] = ctx.batch_session.submits
     stats.update(tag_stat_fields(ctx))
     if not ctx.stop and ctx.consecutive_failures >= 3:
         ctx.stop = "3 consecutive requests without a usable result"
