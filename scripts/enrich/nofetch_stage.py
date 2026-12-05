@@ -54,7 +54,12 @@ def _utcnow():
 
 
 def host_of(url):
-    return (urllib.parse.urlsplit(url).hostname or '').lower()
+    """候補 URL のホスト。P856 側と同じ normalize_host を通す(小文字化・末尾ドット除去・ポート除去)。
+    片側だけ正規化すると 'example.jp.' やポート付きの候補が一致せず永久保留になる。不正なホストは ''。"""
+    try:
+        return normalize_host(urllib.parse.urlsplit(url).hostname) or ''
+    except ValueError:
+        return ''
 
 
 # ------------------------------------------------------------------ Wikidata(材料 1)

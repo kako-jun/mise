@@ -240,6 +240,22 @@ class Run(unittest.TestCase):
         self.assertEqual(len(c['text_head']), nf.TEXT_HEAD_MAX)
         self.assertTrue(c['text_head'].startswith('あ' * 200))
 
+    def test_candidate_host_variants_are_normalized_before_lookup(self):
+        # 候補側の変形(末尾ドット・ポート・大文字)も P856 側と同じ normalize_host を通してから引く
+        for url in ('https://example.jp./', 'https://example.jp:8080/', 'https://EXAMPLE.JP/', 'https://www.Example.JP./path'):
+            with self.subTest(url=url):
+                d = FakeD1(); calls = []
+                host = nf.host_of(url)
+                k = d.add(url, reject_reason='robots')
+                s = go(d, {host: wd()}, calls=calls)
+                self.assertEqual(s['moved'], 1)
+                self.assertEqual(calls[0][0], host)
+        self.assertEqual(nf.host_of('https://example.jp./'), 'example.jp')
+        self.assertEqual(nf.host_of('https://example.jp:8080/'), 'example.jp')
+        self.assertEqual(nf.host_of('https://EXAMPLE.JP/'), 'example.jp')
+        self.assertEqual(nf.host_of('https://user@example.jp/'), 'example.jp')
+        self.assertEqual(nf.host_of('https://192.0.2.1/'), '')       # IP はホスト名にならない(P856 側と同じ)
+
     def test_processes_more_than_one_claim_group(self):
         d = FakeD1(); table = {}
         for i in range(7):   # claim は 5 件ずつのグループ
