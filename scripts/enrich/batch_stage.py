@@ -211,10 +211,11 @@ class BatchSession:
     # -- one request, submit or collect
     def call(self, *, stage, identity_keys, params, model, worst_usd, note, fresh=False):
         """-> (msg | None, problem | None). problem == BATCH_PENDING when the batch has not ended yet.
-        fresh=True (a caller's validation retry, deliberate_stage.ask): a COLLECTED answer for the same params is not
-        reused -- it is superseded and a new request is submitted, matching the synchronous path where a retry is a
-        new call. An OPEN row is never superseded (it may still be billed): it is polled as usual, so the no-double-
-        submit / no-double-billing guard of the normal path is unchanged."""
+        fresh=True (a caller's validation retry: deliberate_stage.ask and judge_stage's run_stage retry alike): a
+        COLLECTED answer for the same params is not reused -- it is superseded and a new request is submitted,
+        matching the synchronous path where a retry is a new call. An OPEN row is never superseded (it may still
+        be billed): it is polled as usual, so the no-double-submit / no-double-billing guard of the normal path
+        is unchanged."""
         ih = params_hash(params)
         self._sweep_once()             # orphan rows are freed even if nobody ever re-enters their hash again
         for _attempt in range(2):      # at most one resend per call (after an expiry)
@@ -242,7 +243,13 @@ class BatchSession:
                     # with the old row collected, its next call submits its own chunk properly.
                     return None, BATCH_PENDING
                 continue               # expired: the old request is gone, so this caller's chunk may be submitted below
-            return self._submit(stage, identity_keys, params, model, worst_usd, note, ih)
+            msg, problem = self._submit(stage, identity_keys, params, model, worst_usd, note, ih)
+            # A batch submitted by THIS call can already be over at its first poll, with an expired / canceled
+            # result: _submit's poll then returns the internal BATCH_EXPIRED marker. The reservation is already
+            # released and the request may be sent again -- by a LATER call, not this one (the resend loop above
+            # covers rows that were open at entry). BATCH_EXPIRED must never leak to a caller: callers only know
+            # BATCH_PENDING as the not-a-failure marker, so fold it into BATCH_PENDING here.
+            return msg, BATCH_PENDING if problem == BATCH_EXPIRED else problem
         return None, BATCH_PENDING
 
     def _run_submit_count(self):

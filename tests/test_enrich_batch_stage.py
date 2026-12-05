@@ -13,7 +13,10 @@ Fake D1 (in-memory SQLite, the repo's REAL migrations 0038 + 0044) + a fake batc
   期限切れ:            test_expired_result_releases_and_resubmits_in_the_same_call /
                        test_canceled_result_releases_and_resubmits_in_the_same_call /
                        test_stuck_submitted_batch_is_expired_and_resubmitted_after_25h /
-                       test_batch_younger_than_25h_is_not_expired
+                       test_batch_younger_than_25h_is_not_expired /
+                       test_fresh_submit_returning_expired_is_pending_not_the_internal_marker /
+                       test_fresh_submit_returning_canceled_is_pending_not_the_internal_marker
+                       (新規送信の初回 poll で expired / canceled が返っても内部マーカーは漏れず pending)
   二重送信なし:        test_second_call_while_pending_does_not_resubmit /
                        test_collected_result_is_reused_without_resubmit_or_recharge /
                        test_params_hash_is_order_insensitive_and_param_sensitive
@@ -424,6 +427,42 @@ class ExpiryTests(Base):
         self.assertEqual(len(self.api.submits), 2)
         self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['expired', 'submitted'])
         self.assertEqual(sorted(r['kind'] for r in self.d1.ledger_rows()), ['release', 'reserve'])
+
+    def _submit_ends_with(self, rtype):
+        """A transport whose batches are already ended at the FIRST poll (inside the submit call itself),
+        with a result of the given type: the submit -> poll path inside _submit sees the expiry directly."""
+        class EndsAtOnce(FakeBatchAPI):
+            def results(self, batch_id, batch):
+                b = self.batches[batch_id]
+                return [{'custom_id': b['custom_id'], 'result': {'type': rtype}}]
+        api = EndsAtOnce()
+        api.auto_end = True
+        return api
+
+    def _fresh_submit_ending(self, rtype):
+        api = self._submit_ends_with(rtype)
+        session = bs.BatchSession(self.d1, self.ledger, api, self.logs.append)
+        msg, problem = self.call(session=session)
+        # BATCH_EXPIRED is an internal marker and must not leak: callers only know BATCH_PENDING as the
+        # not-a-failure marker, so the caller sees pending (the reservation is already released, and THIS
+        # call does not resend -- the resend loop only covers rows that were open at entry).
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(api.submits), 1)
+        self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['expired'])
+        led = {r['id']: r for r in self.d1.ledger_rows()}
+        self.assertEqual(led[self.d1.batch_rows()[0]['ledger_id']]['kind'], 'release')    # expired is not billed
+        # the NEXT call submits the request again (and folds the same way)
+        session2 = bs.BatchSession(self.d1, js.Ledger(self.d1, 'run-next'), api, self.logs.append)
+        msg, problem = self.call(session=session2)
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(len(api.submits), 2)
+        self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['expired', 'expired'])
+
+    def test_fresh_submit_returning_expired_is_pending_not_the_internal_marker(self):
+        self._fresh_submit_ending('expired')
+
+    def test_fresh_submit_returning_canceled_is_pending_not_the_internal_marker(self):
+        self._fresh_submit_ending('canceled')
 
     def test_stuck_submitted_batch_is_expired_and_resubmitted_after_25h(self):
         self.call()
