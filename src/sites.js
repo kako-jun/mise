@@ -156,6 +156,9 @@ const ftsTerms = q => queryTerms(q).filter(t => [...t].length >= FTS_MIN_CHARS).
 // ---- 検索の関連度（#301。migration 0041 の site_search_keys）----
 // 検索語があるときだけ、検索語と「完全に一致する」サイトを段として先に出す（完全一致の段 > その他。同じ段の中は今の並び = 段は bulk_import より前）。
 // 完全一致の段の中の順（rank。小さいほど上）: 0 ホスト名（www. を除く）が一致・トップ / 1 ホスト名が一致・パスあり / 2・3 ドメインの主要部（x.com の x）が一致・トップ / パスあり / 4 サイト名（name・name_ja・name_en）が一致。
+// 同義・読み展開（#348）で候補に足した同義の形だけで一致したサイトは、字面の候補（検索語そのもの・そのひらがな形）で一致したサイトより後ろに置く
+//   （段の値は、字面で一致した鍵は rank のまま、同義の形の鍵は rank + 5 として最小を取る。#301 の「探しているそのもの」を先に出すため。
+//   例: 「ネコ」で探すと、名前が字面どおり「ネコ」のサイトが、ドメインの主要部が同義形 cat のサイトより前に来る）。
 // 鍵は sites のトリガが作る（定義は 0041 の先頭のコメント）。検索語との比較は「鍵 = 検索語（cleanQuery 済み = NFKC + 小文字化 + ひらがな→カタカナ寄せ）」の等値で、索引（主キー key, site_id）で引く。
 // ただし鍵側のかなはトリガの lower() では寄らないので、候補（relevanceKeys）はひらがな形も足して両形の鍵に当てる（#230）。
 // 前方一致の段（完全一致の段の次。githu → github.com、yaho → Yahoo! JAPAN）: 候補の最後の語（URL の形なら除いた語）で始まり、それより長い鍵を持つサイト。
@@ -207,13 +210,21 @@ export const relevanceKeys = q => {
   }
   return out;
 };
+// 字面の候補（relevanceKeys から同義の形を除いたもの）: 検索語そのもの・URL の形から除いた語と、そのひらがな形。
+// 完全一致の段の中の順で、字面で一致したサイトを同義の形だけで一致したサイトより前に置くために使う（tierParts）。
+export const relevanceLiteralKeys = q => {
+  const out = [];
+  const push = k => { if (k && !out.includes(k)) out.push(k); };
+  for (const k of relevanceBase(q)) { push(k); push(toHiragana(k)); }
+  return out;
+};
 // 前方一致の段の語: 候補の最後の語から、さらに先頭の www. を除く（打っている途中の www.githu でも github.com に届くように。残りが空なら除かない）。
 // かなはカタカナ形（検索語そのまま）で引くので、ひらがな表記の名前の鍵は前方一致の段には入らない（部分一致の「その他」には出る。
 // 両形で前方一致を引くには鍵側のかな畳み込み＝ migration が必要。#230 の報告参照）。
 export const prefixWord = q => { const t = relevanceBase(q).at(-1); return t.startsWith('www.') && t.length > 4 ? t.slice(4) : t; };
 export const RELEVANCE_MAX = 100;
-export const RANK_REST = 5; // カーソルの段の値で「その他」を表す（完全一致の段の rank は 0〜4、前方一致の段は PREFIX_BASE + score）
-export const PREFIX_MAX = 100, PREFIX_HARD = 1000, PREFIX_BASE = 6, KEY_LEN_MAX = 200; // T を決める鍵の行数・段の一覧で読む鍵の上限・カーソルの段の値の起点・鍵の長さの上限
+export const RANK_REST = 10; // カーソルの段の値で「その他」を表す（完全一致の段の値は 0〜9 = 字面の一致は rank 0〜4・同義の形だけの一致は rank + 5、前方一致の段は PREFIX_BASE + score）
+export const PREFIX_MAX = 100, PREFIX_HARD = 1000, PREFIX_BASE = 11, KEY_LEN_MAX = 200; // T を決める鍵の行数・段の一覧で読む鍵の上限・カーソルの段の値の起点・鍵の長さの上限
 const prefixKeys = keys => [{ expr: 'p.sc', dir: 'ASC', type: 'number' }, ...keys];
 const REL_MAX = PREFIX_BASE + KEY_LEN_MAX * 8 + 4; // カーソルの段の値の上限
 // 前方一致の段の T（0 = 段なし）。語 c で始まり c より長い鍵（長さ KEY_LEN_MAX まで）が PREFIX_MAX 行以下なら KEY_LEN_MAX、超えたら長さの短い順の PREFIX_MAX + 1 行目の長さ − 1。
@@ -403,12 +414,12 @@ async function runQuery(db, o, basePlan) {
     try { results = await listRelevance(); }
     catch (e) { if (!REL_ERR.test(String(e?.message))) throw e; console.error('site_search_keys が無いので段なしで続ける:', e.message); return runQuery(db, { ...o, cursor: hasCursor ? { vals: cursor.vals.slice(1) } : cursor }, { ...basePlan, relevance: false }); }
   }
-  // 段の SQL。完全一致の段の k は候補の鍵ごとの一致を 1 サイト 1 行（小さい rank）にまとめたもの。前方一致の段の p は長さ T 以下の前方一致の鍵（prefixSrc）を 1 サイト 1 行に。
+  // 段の SQL。完全一致の段の k は候補の鍵ごとの一致を 1 サイト 1 行（小さい段の値。字面の候補は rank・同義の形は rank + 5）にまとめたもの。前方一致の段の p は長さ T 以下の前方一致の鍵（prefixSrc）を 1 サイト 1 行に。
   // loose のときは段を部分一致で絞らない（relevanceKeys の説明）。前方一致の段からは完全一致の段のサイトを除く（主キーの点引き）。
   // 「その他」からは、完全一致のサイトを主キーの点引きで、前方一致の段のサイトを「長さ T 以下の前方一致の鍵がある」の相関（site_id の索引。ほかの条件を通った行だけ、1 行あたり鍵数行）で除く。
   function tierParts(useIdx = true) {
     // 段の鍵・前方一致の語は肯定語だけから作る（除外語を入れない。#349）。絞り込み（ex）も肯定語は posQ で組み、除外の NOT 条件は loose（段を部分一致で絞らない）ときも落ちないよう別に足す。
-    const posQ = queryTerms(q).join(' '), ks = relevanceKeys(posQ), pw = prefixWord(posQ), loose = ks.length > 1 || pw !== posQ, ph = ks.map(() => '?').join(', '), hi = pw + '\u{10FFFF}';
+    const posQ = queryTerms(q).join(' '), ks = relevanceKeys(posQ), litKs = relevanceLiteralKeys(posQ), pw = prefixWord(posQ), loose = ks.length > 1 || pw !== posQ, ph = ks.map(() => '?').join(', '), litPh = litKs.map(() => '?').join(', '), hi = pw + '\u{10FFFF}';
     const ex = filters({ cc, region, category, q: loose ? null : posQ, tags, recent }, { ...plan, categoryMode: 'exists', driveTag: null, qMode: 'instr' });
     for (const term of splitQuery(q).exclude) { const m = termMatch(term, false); ex.where.push(m.sql); ex.args.push(...m.args); }
     const notExact = `NOT EXISTS (SELECT 1 FROM site_search_keys x WHERE x.key IN (${ph}) AND x.site_id = s.id)`;
@@ -417,8 +428,10 @@ async function runQuery(db, o, basePlan) {
     const Lp = [...pw].length, head = `lower(substr(s.url, instr(s.url, '://') + 3))`;
     const notPrefix = T > 0 ? { sql: `NOT (COALESCE(substr(${head}, 1, ${Lp}) = ? OR substr(${head}, 1, ${Lp + 4}) = 'www.' || ? OR substr(lower(trim(s.name)), 1, ${Lp}) = ? OR substr(lower(trim(s.name_ja)), 1, ${Lp}) = ? OR substr(lower(trim(s.name_en)), 1, ${Lp}) = ?, 0) AND EXISTS (SELECT 1 FROM site_search_keys y WHERE y.site_id = s.id AND y.key > ? AND y.key < ? AND length(y.key) <= ?))`, args: [pw, pw, pw, pw, pw, pw, hi, T] } : null;
     const exact = {
-      sql: (sel, extra = []) => `SELECT ${sel} FROM (SELECT site_id, MIN(rank) AS rank FROM site_search_keys WHERE key IN (${ph}) GROUP BY site_id) k CROSS JOIN sites s ON s.id = k.site_id${[...ex.where, ...extra].length ? ' WHERE ' + [...ex.where, ...extra].join(' AND ') : ''}`,
-      args: extraArgs => [...ks, ...ex.args, ...extraArgs], keys: relKeys(keys), col: 'k.rank', toVals: v => v, fromSc: sc => sc,
+      // 段の値: 一致した鍵ごとに、字面の候補（litKs）の鍵は rank、同義の形の鍵は rank + 5 とし、サイトごとに最小を取る。
+      // 字面の鍵が 1 つでもあれば値は 0〜4（その字面の rank が勝つ）、同義の形だけで一致したサイトは 5〜9 になり、字面の一致が段の中で必ず前に来る。
+      sql: (sel, extra = []) => `SELECT ${sel} FROM (SELECT site_id, MIN(CASE WHEN key IN (${litPh}) THEN rank ELSE rank + 5 END) AS rank FROM site_search_keys WHERE key IN (${ph}) GROUP BY site_id) k CROSS JOIN sites s ON s.id = k.site_id${[...ex.where, ...extra].length ? ' WHERE ' + [...ex.where, ...extra].join(' AND ') : ''}`,
+      args: extraArgs => [...litKs, ...ks, ...ex.args, ...extraArgs], keys: relKeys(keys), col: 'k.rank', toVals: v => v, fromSc: sc => sc,
     };
     const prefix = T > 0 && {
       sql: (sel, extra = []) => `SELECT ${sel} FROM (${prefixSrc(pw, T, useIdx)}) p CROSS JOIN sites s ON s.id = p.site_id WHERE ${[...ex.where, notExact, ...extra].join(' AND ')}`,
@@ -436,7 +449,7 @@ async function runQuery(db, o, basePlan) {
     return withIdx(async ({ tiers }) => { let n = 0; for (const t of tiers) if (t) n += (await db.prepare(t.sql('COUNT(*) AS n', [notHit])).bind(...t.args(missArgs)).first())?.n ?? 0; return n; });
   };
   // 完全一致の段 → 前方一致の段 → その他 の順に limit + 1 行まで集める。段は鍵の索引から引き（CROSS JOIN で外側に固定）、絞り込みは 1 行ずつ確かめる形（EXISTS・instr）にする。
-  // カーソルの段の値: 0〜4 = 完全一致の段（rank）、PREFIX_BASE 以上 = 前方一致の段（PREFIX_BASE + score）、RANK_REST = その他。D1 の文の数は段ごとに高々 2（一覧・?page=N の件数）+ その他。
+  // カーソルの段の値: 0〜9 = 完全一致の段（字面の一致は rank 0〜4、同義の形だけの一致は rank + 5 = 5〜9）、PREFIX_BASE 以上 = 前方一致の段（PREFIX_BASE + score）、RANK_REST = その他。D1 の文の数は段ごとに高々 2（一覧・?page=N の件数）+ その他。
   async function listRelevance() {
     const r0 = hasCursor ? cursor.vals[0] : null;
     const at = r0 === null ? 0 : r0 < RANK_REST ? 0 : r0 >= PREFIX_BASE ? 1 : 2; // 0 完全一致 / 1 前方一致 / 2 その他
