@@ -122,9 +122,11 @@ def generate(rows, old_rows=None, include_wards=False):
         out.append(f"UPDATE sites SET url={q(r['url'])},name={q(r['name_ja'])},description_ja={q(ja)},description_en={q(en) if en else 'NULL'} WHERE id={q(site_id(r['code']))};")
     # 種別変更: 旧種別の葉とタグを当該サイト分だけ消してから、新種別を child_sql と同じ流儀(URL 正規化キー・INSERT OR IGNORE)で付ける。
     # UPDATE の後に出すので、カテゴリ付けは変更後の URL で結合する。DELETE が先・INSERT OR IGNORE なので再適用しても同じ結果(冪等)
+    # 葉の DELETE も付けるときと同じ URL 正規化キーで引く: 重複掲載で pb-<コード> の行が無く別 id の既存サイトに
+    # 旧葉が付いている場合、id 指定では届かず新旧両方の葉が残る(#121)
     for o, r in type_changed:
         i = q(site_id(r['code']))
-        out.append(f"DELETE FROM site_categories WHERE site_id={i} AND category_id={q(LEAF[o['type']])};")
+        out.append(f"DELETE FROM site_categories WHERE category_id={q(LEAF[o['type']])} AND site_id IN (SELECT id FROM sites WHERE {norm_sql('url')}={q(norm(r['url']))});")
         out.append(f"DELETE FROM site_tags WHERE site_id={i} AND label_ja={q(o['type'])} AND label_en={q(TYPE_EN[o['type']])};")
         out += child_sql([r], pen, leaf=True)
     for r in removed:

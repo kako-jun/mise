@@ -132,12 +132,14 @@ class Sql(unittest.TestCase):
         self.assertIn('種別変更 1 件', sql)
         self.assertIn("UPDATE sites SET url='https://www.city.sapporo.jp/',name='札幌市'", sql)  # 紹介文の追従も含め UPDATE は1回だけ
         self.assertEqual(sql.count('UPDATE sites SET'), 1)
-        self.assertIn("DELETE FROM site_categories WHERE site_id='pb-011002' AND category_id='towns';", sql)
+        # 葉の DELETE は付けるときと同じ URL 正規化キーで対象サイトを引く(重複掲載で別 id の既存サイトにも届かせるため。#121)
+        self.assertIn("DELETE FROM site_categories WHERE category_id='towns' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
+        self.assertIn("='city.sapporo.jp');", sql)
         self.assertIn("DELETE FROM site_tags WHERE site_id='pb-011002' AND label_ja='町' AND label_en='Town';", sql)
         self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
         self.assertIn("('pb-011002','市','City')", sql)
         # DELETE が INSERT より先(付け替え)。再適用は DELETE+INSERT OR IGNORE で冪等
-        self.assertLess(sql.index("DELETE FROM site_categories WHERE site_id='pb-011002'"), sql.index("SELECT id,'cities'"))
+        self.assertLess(sql.index("DELETE FROM site_categories WHERE category_id='towns'"), sql.index("SELECT id,'cities'"))
     def test_type_change_with_rename_updates_once(self):
         # 種別変更と名称変更が同時でも UPDATE は二重に出ない(#121)
         sql = psql.generate([PREF, lrow(type='市', name_ja='札幌新市')], [PREF, lrow(type='町')])
@@ -150,7 +152,7 @@ class Sql(unittest.TestCase):
         n = dict(o, type='独立行政法人')
         sql = psql.generate([n], [o])
         self.assertIn("description_ja='独立行政法人「人事院」の公式サイト。'", sql)
-        self.assertIn("DELETE FROM site_categories WHERE site_id='pb-nat-abc' AND category_id='national-agencies';", sql)
+        self.assertIn("DELETE FROM site_categories WHERE category_id='national-agencies' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
         self.assertIn("DELETE FROM site_tags WHERE site_id='pb-nat-abc' AND label_ja='国の機関' AND label_en='National government';", sql)
         self.assertIn("SELECT id,'independent-agencies' FROM sites WHERE rtrim(", sql)
     def test_type_change_with_demotion_is_removal_only(self):
@@ -171,7 +173,7 @@ class Sql(unittest.TestCase):
         # 行政区の葉は市と同じ cities。--include-wards のときだけ種別変更として扱い、葉は付け替え(同値)、タグは 市->行政区 に変わる(#121)
         sql = psql.generate([PREF, lrow(type='行政区')], [PREF, lrow()], include_wards=True)
         self.assertIn('種別変更 1 件', sql)
-        self.assertIn("DELETE FROM site_categories WHERE site_id='pb-011002' AND category_id='cities';", sql)
+        self.assertIn("DELETE FROM site_categories WHERE category_id='cities' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
         self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
         self.assertIn("DELETE FROM site_tags WHERE site_id='pb-011002' AND label_ja='市' AND label_en='City';", sql)
         self.assertIn("('pb-011002','行政区','Ward')", sql)
@@ -182,7 +184,7 @@ class Sql(unittest.TestCase):
     def test_prefecture_to_city_type_change(self):
         # 都道府県->市: 葉は prefectures->cities、都道府県タグを消し、市タグと都道府県タグ(所属)を付ける(#121)
         sql = psql.generate([dict(PREF, type='市')], [PREF])
-        self.assertIn("DELETE FROM site_categories WHERE site_id='pb-010006' AND category_id='prefectures';", sql)
+        self.assertIn("DELETE FROM site_categories WHERE category_id='prefectures' AND site_id IN (SELECT id FROM sites WHERE rtrim(", sql)
         self.assertIn("DELETE FROM site_tags WHERE site_id='pb-010006' AND label_ja='都道府県' AND label_en='Prefecture';", sql)
         self.assertIn("SELECT id,'cities' FROM sites WHERE rtrim(", sql)
         self.assertIn("('pb-010006','市','City')", sql); self.assertIn("('pb-010006','北海道',NULL)", sql)  # 新台帳に都道府県行が無いので英語名は引けない
