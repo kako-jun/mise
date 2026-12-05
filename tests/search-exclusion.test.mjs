@@ -690,3 +690,21 @@ test('追38: qCountViaFts × loose な段 × outsideHits × 除外 — 総件数
   assert.equal(r.total, 901, '900（FTS カウント・除外後）+ 1（outsideHits。除外された tieroutx は足されない）');
   assert.equal(r.total_capped, false);
 });
+
+// 追39（2巡目レビュー nit）: 追38 は total の合算と先頭ページ（limit=100）しか見ていないので、
+// 同じ検索をカーソルで全ページ走査し、一覧側でも段外サイト tierout がちょうど 1 回だけ・
+// 除外された tieroutx が 0 回現れることを固定する。
+// 位置の固定は「先頭ページ内（＝段の範囲内）」までに留める: 先頭そのもの（items[0]）は
+// 追38 が固定済みで、全走査での厳密な通し番号まで固定すると段内の並び替えに脆くなるため。
+test('追39: qCountViaFts × 除外 — 追38 と同じ検索を全ページ走査すると 901 件・重複なしで tierout は先頭ページ内に 1 回だけ、tieroutx は 0 回', async () => {
+  const plan = await planQuery(dD, { q: cleanQuery('www.abc.example -除外q'), cc: 'JP' });
+  assert.equal(plan.qCountViaFts, true, '前提: 総件数だけ索引から数える経路');
+  assert.equal(plan.relevance, true, '前提: 関連度の段あり（loose）');
+  const p = await pagesOf({ q: cleanQuery('www.abc.example -除外q'), cc: 'JP' }, 100, dD);
+  assert.equal(p.first.total, 901, '先頭ページの total は追38 と同じ合算 901');
+  assert.equal(p.ids.length, 901, '全ページ走査の件数が total と一致する');
+  assert.equal(new Set(p.ids).size, 901, '全ページ通して重複が無い');
+  assert.equal(p.ids.filter(id => id === 'tierout').length, 1, '段外サイト tierout はちょうど 1 回だけ現れる');
+  assert.ok(p.ids.indexOf('tierout') < 100, 'tierout は先頭ページ内（段の範囲内）に出る');
+  assert.equal(p.ids.filter(id => id === 'tieroutx').length, 0, '除外された段のサイト tieroutx は 1 回も現れない');
+});
