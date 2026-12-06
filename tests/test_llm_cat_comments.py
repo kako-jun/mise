@@ -83,9 +83,11 @@ class ValidateTests(unittest.TestCase):
     def test_cat_ending_only_for_yomogi(self):
         for cat in ("kuro", "shiro"):
             for tail in ("にゃ。", "ニャ。", "にゃん。", "だにゃ", "にゃあ。", "にゃ〜。", "にゃ！", "にゃ」。"):
-                out, problem = cat_comments.validate_comments(dict(GOOD, **{cat: "パンの一覧を更新している" + tail}), REC)
-                self.assertIsNone(out, (cat, tail))
-                self.assertIn("cat-like", problem)
+                out, dropped, problem = cat_comments.check_comments(dict(GOOD, **{cat: "パンの一覧を更新している" + tail}), REC)
+                self.assertIsNone(problem)
+                self.assertNotIn(cat, out, (cat, tail))
+                self.assertIn("cat-like", dropped[cat])
+                self.assertEqual(len(out), 2)   # the other two cats are kept
 
     def test_cat_word_mid_sentence_is_valid(self):
         for cat in ("kuro", "shiro"):
@@ -100,13 +102,14 @@ class ValidateTests(unittest.TestCase):
 
     def test_residence_is_invalid_for_every_cat_and_coexists_with_ending_check(self):
         for cat in cat_comments.CATS:
-            out, problem = cat_comments.validate_comments(dict(GOOD, **{cat: "埼玉県在住の個人が運営している。"}), REC)
-            self.assertIsNone(out, cat)
-            self.assertIn("在住", problem)
-        out, problem = cat_comments.validate_comments(dict(GOOD, kuro="都内在住者のブログだにゃ"), REC)
-        self.assertIsNone(out)
-        out, problem = cat_comments.validate_comments(dict(GOOD, kuro="パンの一覧を載せているにゃ。"), REC)
-        self.assertIn("cat-like", problem)
+            out, dropped, problem = cat_comments.check_comments(dict(GOOD, **{cat: "埼玉県在住の個人が運営している。"}), REC)
+            self.assertIsNone(problem)
+            self.assertNotIn(cat, out, cat)
+            self.assertIn("在住", dropped[cat])
+        out, dropped, problem = cat_comments.check_comments(dict(GOOD, kuro="都内在住者のブログだにゃ"), REC)
+        self.assertNotIn("kuro", out)
+        out, dropped, problem = cat_comments.check_comments(dict(GOOD, kuro="パンの一覧を載せているにゃ。"), REC)
+        self.assertIn("cat-like", dropped["kuro"])
         self.assertIsNone(cat_comments.validate_comments(GOOD, REC)[1])  # yomogi's own ending is still fine
 
     def test_no_false_positive_on_ordinary_words(self):
@@ -121,7 +124,8 @@ class ValidateTests(unittest.TestCase):
                    "PRIVACY", "在住", "employer", "e-mail address",
                    "ONE concrete particular", "null for kuro",
                    "never add a claim the material lacks", "長年", "一人で",
-                   "all-null answer", "never pad"):
+                   "all-null answer", "never pad",
+                   "ABOUT 40 CHARACTERS", "absolute ceiling", "DIFFERENT fact", "must NOT use that same number"):
             self.assertIn(kw, s, kw)
 
     def test_all_null_is_no_comment_not_an_error(self):
@@ -130,19 +134,41 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(out, {})
 
     def test_too_long(self):
-        out, problem = cat_comments.validate_comments(dict(GOOD, kuro="あ" * 61), REC)
-        self.assertIsNone(out)
-        self.assertIn("max", problem)
+        out, dropped, problem = cat_comments.check_comments(dict(GOOD, kuro="あ" * 61), REC)
+        self.assertIsNone(problem)
+        self.assertEqual(out, {"shiro": GOOD["shiro"], "yomogi": GOOD["yomogi"]})   # only kuro is dropped
+        self.assertEqual(dropped, {"kuro": "61 characters (max 60)"})
+        out, dropped, problem = cat_comments.check_comments(dict(GOOD, kuro="あ" * 60), REC)
+        self.assertEqual((dropped, len(out)), ({}, 3))   # exactly the ceiling is fine
+
+    def test_all_cats_dropped_is_empty_comments_not_invalid(self):
+        bad = {"shiro": "あ" * 61, "kuro": "い" * 70, "yomogi": "運営は山田さん在住だにゃ"}
+        out, dropped, problem = cat_comments.check_comments(bad, REC)
+        self.assertIsNone(problem)
+        self.assertEqual(out, {})
+        self.assertEqual(set(dropped), set(cat_comments.CATS))
+        self.assertEqual(cat_comments.validate_comments(bad, REC), ({}, None))
+
+    def test_dropped_cat_does_not_break_the_repeat_check(self):
+        # kuro is dropped for length; yomogi with the same text is then not a "repeat" of a kept line
+        long_ = "あ" * 61
+        out, dropped, problem = cat_comments.check_comments(dict(GOOD, kuro=long_, yomogi=long_), REC)
+        self.assertEqual(set(dropped), {"kuro", "yomogi"})
+        self.assertNotIn("repeats", dropped["yomogi"])
+        # a kept line still blocks a later identical one
+        out, dropped, problem = cat_comments.check_comments(dict(GOOD, yomogi=GOOD["kuro"]), REC)
+        self.assertEqual(out, {"shiro": GOOD["shiro"], "kuro": GOOD["kuro"]})
+        self.assertIn("another cat", dropped["yomogi"])
 
     def test_repeats_description(self):
-        out, problem = cat_comments.validate_comments(dict(GOOD, shiro="小さなパン屋のサイト。"), REC)
-        self.assertIsNone(out)
-        self.assertIn("repeats the listed description", problem)
+        out, dropped, problem = cat_comments.check_comments(dict(GOOD, shiro="小さなパン屋のサイト。"), REC)
+        self.assertNotIn("shiro", out)
+        self.assertIn("repeats the listed description", dropped["shiro"])
 
     def test_repeats_another_cat(self):
-        out, problem = cat_comments.validate_comments(dict(GOOD, yomogi=GOOD["kuro"]), REC)
-        self.assertIsNone(out)
-        self.assertIn("another cat", problem)
+        out, dropped, problem = cat_comments.check_comments(dict(GOOD, yomogi=GOOD["kuro"]), REC)
+        self.assertNotIn("yomogi", out)
+        self.assertIn("another cat", dropped["yomogi"])
 
     def test_bad_shape(self):
         for bad in ({"shiro": "x"}, {"shiro": "x", "kuro": None, "yomogi": None, "mike": "y"},
@@ -208,9 +234,28 @@ class BatchRunTests(unittest.TestCase):
         self.assertTrue(out2[0]["cached"])
         self.assertEqual(out2[0]["comments"], GOOD)
 
+    def test_batch_overlong_cat_is_dropped_others_kept_and_cached(self):
+        gen = _gen(self)
+        fake = FakeTransport({"sample-1": dict(GOOD, kuro="あ" * 63)})
+        (r,) = gen.run_batch([REC], http_fn=fake)
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["comments"], {"shiro": GOOD["shiro"], "yomogi": GOOD["yomogi"]})
+        self.assertEqual(r["dropped"], {"kuro": "63 characters (max 60)"})
+        (r2,) = gen.run_batch([REC], http_fn=fake)
+        self.assertEqual(fake.submits, 1)   # cached
+        self.assertTrue(r2["cached"])
+
+    def test_batch_all_dropped_is_no_comment(self):
+        gen = _gen(self)
+        fake = FakeTransport({"sample-1": {c: "あ" * 61 for c in cat_comments.CATS}})
+        (r,) = gen.run_batch([REC], http_fn=fake)
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["comments"], {})
+        self.assertEqual(set(r["dropped"]), set(cat_comments.CATS))
+
     def test_batch_invalid_output_is_an_error_and_not_cached(self):
         gen = _gen(self)
-        fake = FakeTransport({"sample-1": dict(GOOD, kuro="あ" * 61)})
+        fake = FakeTransport({"sample-1": {"shiro": "x"}})   # structural fault
         (r,) = gen.run_batch([REC], http_fn=fake)
         self.assertIsNotNone(r["error"])
         self.assertIsNone(r["comments"])
@@ -236,13 +281,60 @@ class SingleRunTests(unittest.TestCase):
 
         def fake(method, url, body=None, raw=False):
             calls.append(body)
-            return msg(dict(GOOD, kuro="あ" * 61)) if len(calls) == 1 else msg(GOOD)
+            return msg({"shiro": "x"}) if len(calls) == 1 else msg(GOOD)   # structural fault, then fine
 
         r = gen.gen_one(REC, fake)
         self.assertEqual(len(calls), 2)
         self.assertIsNone(r["error"])
         self.assertEqual(r["comments"], GOOD)
         self.assertEqual(calls[0]["thinking"], {"type": "disabled"})   # thinking off (design)
+
+    def test_single_partial_drop_is_not_retried(self):
+        gen = _gen(self)
+        calls = []
+
+        def fake(method, url, body=None, raw=False):
+            calls.append(body)
+            return msg(dict(GOOD, kuro="あ" * 61))
+
+        r = gen.gen_one(REC, fake)
+        self.assertEqual(len(calls), 1)   # no extra spend for one overlong cat
+        self.assertIsNone(r["error"])
+        self.assertEqual(set(r["comments"]), {"shiro", "yomogi"})
+        self.assertIn("kuro", r["dropped"])
+
+    def test_single_all_dropped_retries_once_then_is_no_comment(self):
+        gen = _gen(self)
+        calls = []
+        allbad = {c: "あ" * 61 for c in cat_comments.CATS}
+
+        def fake(method, url, body=None, raw=False):
+            calls.append(body)
+            return msg(allbad)
+
+        r = gen.gen_one(REC, fake)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["comments"], {})
+        self.assertEqual(set(r["dropped"]), set(cat_comments.CATS))
+
+    def test_single_all_null_is_not_retried(self):
+        gen = _gen(self)
+        calls = []
+
+        def fake(method, url, body=None, raw=False):
+            calls.append(body)
+            return msg({c: None for c in cat_comments.CATS})
+
+        r = gen.gen_one(REC, fake)
+        self.assertEqual((len(calls), r["comments"], r["error"]), (1, {}, None))
+
+    def test_single_and_batch_agree(self):
+        obj = dict(GOOD, kuro="あ" * 63)
+        rs = _gen(self).gen_one(REC, lambda *a, **k: msg(obj))
+        (rb,) = _gen(self).run_batch([REC], http_fn=FakeTransport({"sample-1": obj}))
+        for k in ("comments", "dropped", "error"):
+            self.assertEqual(rs[k], rb[k], k)
 
 
 def _comment_ledger(tmp, budget_month, rows=()):
