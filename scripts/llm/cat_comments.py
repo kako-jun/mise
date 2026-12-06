@@ -73,6 +73,17 @@ HEDGE_RE = re.compile(
 # every such line is dropped (docs/collection/cat-comments.md). Plain "広告なし" is not hit.
 NEGATION_RE = re.compile(
     r"(?:では|は)なく|ない運営|(?:記載|掲載|明記|記述)(?:が|は)?(?:なく|なし)|(?:記載|掲載|明記|記述)されておらず")
+# Round 7 (#307): the negative verb forms ("禁止されておらず", "公開していない", "されていません") slipped past
+# NEGATION_RE ("記事の無断転載は禁止されておらず、…" passed). Matched on the plain stem so that the affirmative
+# "〜しており" ("禁止しており") is NOT hit: only おらず / おりません / いない / いません after a te-form.
+NEG_FORM_RE = re.compile(r"て(?:は)?(?:おらず|おりません|いない|いません|いなかった)")
+# ... except the plain fact "no ads" in its verb form, which a watchful shiro may state (kept: 広告を掲載していない).
+AD_ABSENT_OK_RE = re.compile(r"広告(?:を|は|の)?(?:一切)?(?:掲載|表示|掲出)(?:し|さ?れ)て(?:は)?(?:おらず|おりません|いない|いません)")
+# Ad solicitation presented as a feature of the site ("バナー広告を募集中", "広告を掲載できる"). Needs 広告 together
+# with a solicitation word, so "広告なし" / "広告を掲載していない" (a fact) and a site ABOUT advertising are less hit.
+AD_SOLICIT_RE = re.compile(
+    r"広告[^。]{0,12}?(?:募集|掲載(?:が)?(?:できる|できます|可能)|載せられ|載せる?ことができ)"
+    r"|(?:募集|バナー)[^。]{0,8}?広告|バナー広告|(?<!非)営利目的の広告掲載(?!なし)")
 INCIDENT_RE = re.compile(r"漏えい|漏洩|流出|不祥事|不正アクセス|逮捕|訃報|死亡|被害")
 VAGUE_RE = re.compile(r"多様な|幅広い|さまざまな|様々な|多彩な|豊富な|充実")
 LATIN_RUN_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
@@ -156,7 +167,9 @@ GROUND RULES
 2b. WRITTEN FACTS ONLY. State only what the material says IS there. Never write a sentence about what is NOT written or cannot be confirmed: 「〜と書かれていない」「〜は確認できません」「〜と明記されていない」「〜の記載がありません」「〜は載っていません」「〜は見当たりません」 and the like are forbidden (they say something the site never said). If the only thing you could say is an absence, return null for that cat.
 2c. EVIDENCE. Every non-null cat value is an object {"text": the line, "evidence": a VERBATIM quotation, copied character for character from inside <candidate>...</candidate> (title, meta_description, existing description or body_excerpt), 20 to 80 characters (never more than 150, and never a whole page or paragraph: quote only the phrase that proves the line), that directly supports the line's fact}. Do not paraphrase, translate, join separate places, or invent the quotation: it is checked by exact substring match against the material, and a line whose evidence is not found there is discarded. Every number (digits) in a line must also appear in the material, otherwise the line is discarded. A term you put inside 「」 『』 or \"\" must be spelled EXACTLY as in the material (never correct, reword or re-read a name), otherwise the line is discarded. Different cats must quote DIFFERENT passages: if two cats would rest on the same passage, the later one (shiro, kuro, yomogi order) is discarded, so return null for it unless it has its own passage. The quote is not subject to the length limit or tone rules of rule 5 (it is the site's own wording). If you cannot quote support for a line, return null for that cat.
 2d. NO GUESSING. Never hedge: 「〜な感じ」「〜感じだ」「〜かも」「〜かもしれない」「〜らしい」「〜ようだ」「〜ようです」「〜と思われる」「〜みたい」「〜ではないか」 are forbidden (a line containing one is discarded). State what the material says, flatly, or return null. Bad: 「古い記録が多い感じだにゃ。」「詳しく分かるかもにゃ。」
-2e. NO NEGATIVE PHRASING. Do not explain the site by what it is NOT or lacks: 「〜はなく」「〜ではなく」「〜ない運営」「記載はなく」「掲載はなく」 are forbidden (a line containing 「はなく」「ではなく」 is discarded). Say what the site IS or has, in a positive sentence. Bad: 「広告の掲載や営利目的の記載はなく、…」「広告を掲載しない運営ではなく、市のホームページとして…」 (a plainly stated site fact such as 「広告なしと明記している」 is fine).
+2d-2. NO "INTRODUCES IT AS" IMPRESSIONS. Do not pass an impression through a report phrase: 「〜だと紹介している」「〜と紹介している」「〜と謳っている」 carrying a word of impression (力強さ・美しさ・魅力・素晴らしい・楽しい) is forbidden even though the site said it. Bad: 「書の力強さを伝える作品だと紹介している。」 State the concrete content (what the work is, how many, what it shows) instead, or return null.
+2e. NO NEGATIVE PHRASING. Do not explain the site by what it is NOT or lacks: 「〜はなく」「〜ではなく」「〜ない運営」「記載はなく」「掲載はなく」 are forbidden (a line containing 「はなく」「ではなく」 is discarded). Say what the site IS or has, in a positive sentence. The verb forms are forbidden too: 「〜されておらず」「〜しておらず」「〜ていない」「〜されていない」 (a line containing one is discarded; 「広告を掲載していない」 alone is the one allowed fact). Bad: 「無断転載は禁止されておらず、…」 -- write the positive rule instead (「転載時は参照リンクを付けるよう求めている」). Bad: 「広告の掲載や営利目的の記載はなく、…」「広告を掲載しない運営ではなく、市のホームページとして…」 (a plainly stated site fact such as 「広告なしと明記している」 is fine).
+2e-2. NO AD SOLICITATION. Never present a call for advertisers as the site's feature (「バナー広告を募集中」「広告を掲載できる」「営利目的の広告掲載」): that is the site's own need, not its contents (discarded). A site that is about advertising itself is the only exception, and then say what it offers concretely.
 2f. NO INCIDENTS. Do not feature an announcement of an incident as the site's characteristic: personal-data leaks (漏えい・流出), accidents, scandals (不祥事), unauthorized access, lawsuits, arrests, disaster damage (被害), obituaries (訃報・死亡). That cat picks a different fact or returns null. (Lines containing those words are discarded.)
 2g. NO VACUOUS GENERALITIES. Words like 「多様な」「幅広い」「さまざまな」「多彩な」「豊富な」「充実」 and verbs like 「まとめている」「を扱っている」「を掲載している」 alone say nothing: a line needs a concrete proper name, number or distinctive feature of THIS site (lines with those adjectives are discarded). Bad: 「多様な機能を持つ。」「トップページや観光・移住などの案内をまとめている。」
 2h. NAMES AND FAITHFULNESS. Copy names, Latin words and katakana words (4+ characters) exactly as spelled in the material; never retype, translate, transliterate, abbreviate or mix scripts inside one word (a Latin word or a katakana word of 4+ characters that is not in the material, or one mixing katakana and Latin letters like 「ケottke」, discards the line). Reflect the evidence's wording exactly: do not add a subject, a period (「中学時代」), a feeling or a source (「思い出が寄せられている」) that the evidence does not contain.
@@ -336,6 +349,10 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
             dropped[cat] = "quoted term not in material"
         elif NEGATION_RE.search(v):
             dropped[cat] = "states what is not written (はなく / ではなく etc.)"
+        elif NEG_FORM_RE.search(AD_ABSENT_OK_RE.sub("", v)):
+            dropped[cat] = "states what is not written (ておらず / ていない etc.)"
+        elif AD_SOLICIT_RE.search(v):
+            dropped[cat] = "ad solicitation"
         elif HEDGE_RE.search(v):
             dropped[cat] = "hedged"
         elif INCIDENT_RE.search(v):

@@ -357,7 +357,7 @@ class EvidenceTests(unittest.TestCase):
     def test_cats_with_overlapping_evidence_drop_the_later_cat(self):
         long_ev = "市ホームページのトップページに掲載するバナー広告を募集しています。"
         rec = dict(REC, body_excerpt="--- page: https://example.org/ ---\n" + long_ev + "詳しくは担当課へ。" + "あ" * 80)
-        texts = {"shiro": None, "kuro": "バナー広告を募集している。", "yomogi": "広告を募集しているにゃ。"}
+        texts = {"shiro": None, "kuro": "市のトップページに案内を載せている。", "yomogi": "担当課の案内が並ぶにゃ。"}
         for other in (long_ev,                                   # identical
                       long_ev[:20],                              # contained in the earlier cat's quote
                       long_ev[:25] + "詳しくは担当課へ。"[:0] + "ほげ",   # (not in the material: dropped for that reason)
@@ -457,6 +457,26 @@ class Round5RuleTests(unittest.TestCase):
         out, dropped, _p, _e = cat_comments.check_comments(obj, rec)
         self.assertEqual((out, dropped), ({"shiro": "広告なしと明記して運営している。"}, {}))
 
+    def test_negative_verb_forms_are_dropped_but_affirmative_ori_passes(self):
+        reason = "states what is not written (ておらず / ていない etc.)"
+        for t in ("記事の無断転載は禁止されておらず、転載時は参照リンクを付けるよう求めています。",
+                  "個人情報は公開しておらず、毎朝焼いている。", "転載は禁止されていない。", "転載は禁止していない。",
+                  "個人情報を公開していません。", "転載は禁止されていません。", "転載は禁止しておりません。"):
+            self.assertEqual(self.reason(t), reason, t)
+        for t in ("転載を禁止しており、参照リンクを求めています。", "個人情報を公開しており、毎朝焼いている。",
+                  "広告を掲載していない。", "広告を表示していません。", "広告なしで運営している。"):
+            self.assertIsNone(self.reason(t), t)
+        # the ad exemption does not shelter another negative in the same line
+        self.assertEqual(self.reason("広告を掲載していないが、転載は禁止されておらず、毎朝焼いている。"), reason)
+
+    def test_ad_solicitation_is_dropped_but_ad_free_facts_pass(self):
+        for t in ("トップページにバナー広告を掲載できる。", "広告を募集中だにゃ。", "営利目的の広告掲載がある。",
+                  "広告を載せられるページがある。", "バナー広告の募集をしている。", "広告掲載が可能なページがある。"):
+            self.assertEqual(self.reason(t), "ad solicitation", t)
+        for t in ("広告なしの非営利運営だ。", "広告を掲載していない。", "非営利で広告なしと明記している。",
+                  "営利目的の広告を掲載していない。", "毎朝パンを焼いて募集もしている。"):
+            self.assertNotEqual(self.reason(t), "ad solicitation", t)
+
     def test_incident_lines_are_dropped(self):
         for t in ("メールアドレスの漏えいについて重要なお知らせを掲載している。", "個人情報の流出を報告している。",
                   "不正アクセスの経緯を載せている。", "被害の記録を毎朝まとめている。", "訃報を掲載している。"):
@@ -548,6 +568,10 @@ class Round5RuleTests(unittest.TestCase):
 
     def test_system_prompt_states_round6_rules(self):
         for kw in ("HARD RULE", "MUST be null", "行政情報", "多数"):
+            self.assertIn(kw, cat_comments.SYSTEM, kw)
+
+    def test_system_prompt_states_round7_rules(self):
+        for kw in ("禁止されておらず", "NO AD SOLICITATION", "バナー広告を募集中", "だと紹介している", "力強さ"):
             self.assertIn(kw, cat_comments.SYSTEM, kw)
 
     def test_system_prompt_states_round5_rules(self):
