@@ -30,6 +30,20 @@ GOOD = {"shiro": "運営者は店主の山田さんで、問い合わせ先も�
         "yomogi": "2010年から同じ場所で続いているのがすごいにゃ。"}
 
 
+# Verbatim quotes from REC's material (body_excerpt) that support GOOD's lines.
+EV = {"shiro": "2010年から同じ場所で営業。店主の名前は山田です。",
+      "kuro": "店主が毎朝4時に起きて焼いています。",
+      "yomogi": "2010年から同じ場所で営業。"}
+
+
+def O(texts, ev=None):
+    """Model-output shape: each cat -> {"text", "evidence"} (None stays None; non-strings pass through)."""
+    if not isinstance(texts, dict):
+        return texts
+    ev = dict(EV, **(ev or {}))
+    return {c: ({"text": v, "evidence": ev.get(c, "")} if isinstance(v, str) else v) for c, v in texts.items()}
+
+
 def msg(obj, usage=None):
     return {"stop_reason": "end_turn",
             "content": [{"type": "text", "text": json.dumps(obj, ensure_ascii=False)}],
@@ -76,14 +90,14 @@ class MaterialTests(unittest.TestCase):
 
 class ValidateTests(unittest.TestCase):
     def test_good(self):
-        out, problem = cat_comments.validate_comments(GOOD, REC)
+        out, problem = cat_comments.validate_comments(O(GOOD), REC)
         self.assertIsNone(problem)
         self.assertEqual(out, GOOD)
 
     def test_cat_ending_only_for_yomogi(self):
         for cat in ("kuro", "shiro"):
             for tail in ("にゃ。", "ニャ。", "にゃん。", "だにゃ", "にゃあ。", "にゃ〜。", "にゃ！", "にゃ」。"):
-                out, dropped, problem = cat_comments.check_comments(dict(GOOD, **{cat: "パンの一覧を更新している" + tail}), REC)
+                out, dropped, problem, _ev = cat_comments.check_comments(O(dict(GOOD, **{cat: "パンの一覧を更新している" + tail})), REC)
                 self.assertIsNone(problem)
                 self.assertNotIn(cat, out, (cat, tail))
                 self.assertIn("cat-like", dropped[cat])
@@ -93,29 +107,29 @@ class ValidateTests(unittest.TestCase):
         for cat in ("kuro", "shiro"):
             for text in ("こんにゃくの産地を紹介している。", "ニャンコ先生のグッズを扱っている。", "ニヤリとする小ネタを載せている。",
                          "ミニヤードの設計図を公開している。", "ホニャララ駅の写真を載せています。"):
-                out, problem = cat_comments.validate_comments(dict(GOOD, **{cat: text}), REC)
+                out, problem = cat_comments.validate_comments(O(dict(GOOD, **{cat: text})), REC)
                 self.assertIsNone(problem, (cat, text))
-        out, problem = cat_comments.validate_comments(dict(GOOD, shiro="運営者は山田さんで、問い合わせ先も明記されています。"), REC)
+        out, problem = cat_comments.validate_comments(O(dict(GOOD, shiro="運営者は山田さんで、問い合わせ先も明記されています。")), REC)
         self.assertIsNone(problem)
-        out, problem = cat_comments.validate_comments(GOOD, REC)  # yomogi ends with にゃ
+        out, problem = cat_comments.validate_comments(O(GOOD), REC)  # yomogi ends with にゃ
         self.assertIsNone(problem)
 
     def test_residence_is_invalid_for_every_cat_and_coexists_with_ending_check(self):
         for cat in cat_comments.CATS:
-            out, dropped, problem = cat_comments.check_comments(dict(GOOD, **{cat: "埼玉県在住の個人が運営している。"}), REC)
+            out, dropped, problem, _ev = cat_comments.check_comments(O(dict(GOOD, **{cat: "埼玉県在住の個人が運営している。"})), REC)
             self.assertIsNone(problem)
             self.assertNotIn(cat, out, cat)
             self.assertIn("在住", dropped[cat])
-        out, dropped, problem = cat_comments.check_comments(dict(GOOD, kuro="都内在住者のブログだにゃ"), REC)
+        out, dropped, problem, _ev = cat_comments.check_comments(O(dict(GOOD, kuro="都内在住者のブログだにゃ")), REC)
         self.assertNotIn("kuro", out)
-        out, dropped, problem = cat_comments.check_comments(dict(GOOD, kuro="パンの一覧を載せているにゃ。"), REC)
+        out, dropped, problem, _ev = cat_comments.check_comments(O(dict(GOOD, kuro="パンの一覧を載せているにゃ。")), REC)
         self.assertIn("cat-like", dropped["kuro"])
-        self.assertIsNone(cat_comments.validate_comments(GOOD, REC)[1])  # yomogi's own ending is still fine
+        self.assertIsNone(cat_comments.validate_comments(O(GOOD), REC)[1])  # yomogi's own ending is still fine
 
     def test_no_false_positive_on_ordinary_words(self):
         for text in ("こんにゃくの産地を紹介している。", "住所と現在の営業時間を載せている。", "存在しない駅の写真を集めている。",
                      "居住区ごとの防災マップを公開している。", "ニャンコ先生のグッズを扱っている。"):
-            out, problem = cat_comments.validate_comments(dict(GOOD, kuro=text), REC)
+            out, problem = cat_comments.validate_comments(O(dict(GOOD, kuro=text)), REC)
             self.assertIsNone(problem, text)
 
     def test_system_prompt_states_the_quality_rules(self):
@@ -129,44 +143,44 @@ class ValidateTests(unittest.TestCase):
             self.assertIn(kw, s, kw)
 
     def test_all_null_is_no_comment_not_an_error(self):
-        out, problem = cat_comments.validate_comments({"shiro": None, "kuro": None, "yomogi": None}, REC)
+        out, problem = cat_comments.validate_comments(O({"shiro": None, "kuro": None, "yomogi": None}), REC)
         self.assertIsNone(problem)
         self.assertEqual(out, {})
 
     def test_too_long(self):
-        out, dropped, problem = cat_comments.check_comments(dict(GOOD, kuro="あ" * 61), REC)
+        out, dropped, problem, _ev = cat_comments.check_comments(O(dict(GOOD, kuro="あ" * 61)), REC)
         self.assertIsNone(problem)
         self.assertEqual(out, {"shiro": GOOD["shiro"], "yomogi": GOOD["yomogi"]})   # only kuro is dropped
         self.assertEqual(dropped, {"kuro": "61 characters (max 60)"})
-        out, dropped, problem = cat_comments.check_comments(dict(GOOD, kuro="あ" * 60), REC)
+        out, dropped, problem, _ev = cat_comments.check_comments(O(dict(GOOD, kuro="あ" * 60)), REC)
         self.assertEqual((dropped, len(out)), ({}, 3))   # exactly the ceiling is fine
 
     def test_all_cats_dropped_is_empty_comments_not_invalid(self):
         bad = {"shiro": "あ" * 61, "kuro": "い" * 70, "yomogi": "運営は山田さん在住だにゃ"}
-        out, dropped, problem = cat_comments.check_comments(bad, REC)
+        out, dropped, problem, _ev = cat_comments.check_comments(O(bad), REC)
         self.assertIsNone(problem)
         self.assertEqual(out, {})
         self.assertEqual(set(dropped), set(cat_comments.CATS))
-        self.assertEqual(cat_comments.validate_comments(bad, REC), ({}, None))
+        self.assertEqual(cat_comments.validate_comments(O(bad), REC), ({}, None))
 
     def test_dropped_cat_does_not_break_the_repeat_check(self):
         # kuro is dropped for length; yomogi with the same text is then not a "repeat" of a kept line
         long_ = "あ" * 61
-        out, dropped, problem = cat_comments.check_comments(dict(GOOD, kuro=long_, yomogi=long_), REC)
+        out, dropped, problem, _ev = cat_comments.check_comments(O(dict(GOOD, kuro=long_, yomogi=long_)), REC)
         self.assertEqual(set(dropped), {"kuro", "yomogi"})
         self.assertNotIn("repeats", dropped["yomogi"])
         # a kept line still blocks a later identical one
-        out, dropped, problem = cat_comments.check_comments(dict(GOOD, yomogi=GOOD["kuro"]), REC)
+        out, dropped, problem, _ev = cat_comments.check_comments(O(dict(GOOD, yomogi=GOOD["kuro"])), REC)
         self.assertEqual(out, {"shiro": GOOD["shiro"], "kuro": GOOD["kuro"]})
         self.assertIn("another cat", dropped["yomogi"])
 
     def test_repeats_description(self):
-        out, dropped, problem = cat_comments.check_comments(dict(GOOD, shiro="小さなパン屋のサイト。"), REC)
+        out, dropped, problem, _ev = cat_comments.check_comments(O(dict(GOOD, shiro="小さなパン屋のサイト。")), REC)
         self.assertNotIn("shiro", out)
         self.assertIn("repeats the listed description", dropped["shiro"])
 
     def test_repeats_another_cat(self):
-        out, dropped, problem = cat_comments.check_comments(dict(GOOD, yomogi=GOOD["kuro"]), REC)
+        out, dropped, problem, _ev = cat_comments.check_comments(O(dict(GOOD, yomogi=GOOD["kuro"])), REC)
         self.assertNotIn("yomogi", out)
         self.assertIn("another cat", dropped["yomogi"])
 
@@ -174,9 +188,101 @@ class ValidateTests(unittest.TestCase):
         for bad in ({"shiro": "x"}, {"shiro": "x", "kuro": None, "yomogi": None, "mike": "y"},
                     {"shiro": 3, "kuro": None, "yomogi": None}, {"shiro": " ", "kuro": None, "yomogi": None},
                     ["not", "a", "dict"]):
-            out, problem = cat_comments.validate_comments(bad, REC)
+            out, problem = cat_comments.validate_comments(O(bad), REC)
             self.assertIsNone(out, bad)
             self.assertIsNotNone(problem, bad)
+
+
+class EvidenceTests(unittest.TestCase):
+    def check(self, obj, rec=REC):
+        return cat_comments.check_comments(obj, rec)
+
+    def test_quote_in_material_keeps_the_cat_and_returns_the_quote(self):
+        out, dropped, problem, ev = self.check(O(GOOD))
+        self.assertEqual((out, dropped, problem), (GOOD, {}, None))
+        self.assertEqual(ev, EV)
+
+    def test_quote_not_in_material_drops_only_that_cat(self):
+        out, dropped, problem, ev = self.check(O(GOOD, {"kuro": "毎朝5時に起きて焼いているそうです。"}))
+        self.assertIsNone(problem)
+        self.assertEqual(set(out), {"shiro", "yomogi"})
+        self.assertEqual(dropped, {"kuro": "evidence not in material"})
+        self.assertNotIn("kuro", ev)
+
+    def test_width_whitespace_and_newline_differences_are_absorbed(self):
+        for quote in ("店主が毎朝４時に起きて焼いています。",         # full-width digit
+                      "店主が 毎朝4時に\n起きて焼いています。"):       # spaces / newline
+            out, dropped, problem, _ = self.check(O(GOOD, {"kuro": quote}))
+            self.assertIn("kuro", out, quote)
+        rec = dict(REC, body_excerpt="Open Source tools\nfor Bakers and more", meta_description=None)
+        out, dropped, _p, _e = self.check(O({"shiro": None, "kuro": "運営者の情報を載せている。", "yomogi": None},
+                                            {"kuro": "ＯＰＥＮ　ｓｏｕｒｃｅ tools for bakers"}), rec)
+        self.assertIn("kuro", out)
+
+    def test_quote_may_not_span_two_fields(self):
+        rec = dict(REC, title="手作りパンの店ですよ", meta_description="毎朝焼くパンの紹介です", body_excerpt="x")
+        out, dropped, _p, _e = self.check(O(GOOD, {"kuro": "手作りパンの店ですよ毎朝焼くパンの紹介です"}), rec)
+        self.assertEqual(dropped["kuro"], "evidence not in material")
+
+    def test_missing_empty_short_or_non_string_evidence_drops_the_cat(self):
+        for q in (None, "", "山田です。", "毎朝4時", 5):
+            obj = O(GOOD)
+            obj["kuro"] = {"text": GOOD["kuro"], "evidence": q}
+            out, dropped, problem, _ = self.check(obj)
+            self.assertIsNone(problem, q)
+            self.assertEqual(dropped, {"kuro": "evidence not in material"}, q)
+        obj = O(GOOD)
+        obj["kuro"] = {"text": GOOD["kuro"]}                    # key missing altogether
+        out, dropped, problem, _ = self.check(obj)
+        self.assertEqual(dropped, {"kuro": "evidence not in material"})
+        self.assertEqual(set(out), {"shiro", "yomogi"})
+
+    def test_old_string_format_is_structurally_invalid(self):
+        out, dropped, problem, ev = self.check(GOOD)
+        self.assertIsNotNone(problem)
+        self.assertEqual((out, dropped, ev), ({}, {}, {}))
+
+    def test_evidence_is_exempt_from_text_checks(self):
+        # a quote may be over 60 chars, contain 在住 and end in にゃ: it is the site's own wording
+        body = "この店は埼玉県在住の店主が一人で営んでいる小さな店で、毎朝4時から" + "パンを焼き続けているにゃ。" + "あ" * 60
+        rec = dict(REC, body_excerpt=body)
+        quote = body[:75]
+        self.assertGreater(len(quote), cat_comments.TEXT_MAX)
+        out, dropped, problem, ev = self.check(O({"shiro": None, "kuro": "毎朝パンを焼き続けている店だ。", "yomogi": None},
+                                                 {"kuro": quote}), rec)
+        self.assertEqual(out, {"kuro": "毎朝パンを焼き続けている店だ。"})
+        self.assertEqual(ev["kuro"], quote)
+
+    def test_evidence_may_come_from_title_meta_or_listed_description(self):
+        rec = dict(REC, body_excerpt="x", title="全国の古いパン屋ガイド決定版", meta_description="創業五十年以上の店だけを集めた一覧")
+        for quote in ("創業五十年以上の店だけを集めた一覧", "全国の古いパン屋ガイド決定版", "A small bakery site."):
+            out, _d, _p, _e = self.check(O(GOOD, {"kuro": quote}), rec)
+            self.assertIn("kuro", out, quote)
+
+    def test_material_is_what_was_sent_body_beyond_the_limit_does_not_count(self):
+        rec = dict(REC, body_excerpt="あ" * 100 + "店主が毎朝4時に起きて焼いています。")
+        out, dropped, _p, _e = cat_comments.check_comments(O(GOOD), rec, body_limit=100)
+        self.assertEqual(dropped["kuro"], "evidence not in material")
+        out, dropped, _p, _e = cat_comments.check_comments(O(GOOD), rec, body_limit=1000)
+        self.assertNotIn("kuro", dropped)
+
+    def test_absence_statements_are_dropped_per_cat(self):
+        for text in ("広告の有無については本文から確認できません。", "広告がないと明記されてはいません。",
+                     "運営者の情報は書かれていません。", "個人情報の扱いは記載がありません。"):
+            obj = O(GOOD)
+            obj["shiro"] = {"text": text, "evidence": EV["shiro"]}
+            out, dropped, problem, _ = self.check(obj)
+            self.assertIsNone(problem, text)
+            self.assertIn("not written", dropped["shiro"], text)
+            self.assertEqual(set(out), {"kuro", "yomogi"})
+
+    def test_system_prompt_states_evidence_and_specificity_rules(self):
+        s = cat_comments.SYSTEM
+        for kw in ("WRITTEN FACTS ONLY", "確認できません", "EVIDENCE", "VERBATIM", "substring",
+                   "市政情報・手続き・防災・観光", "代表電話"):
+            self.assertIn(kw, s, kw)
+        item = cat_comments.SCHEMA["properties"]["kuro"]["anyOf"][0]
+        self.assertEqual(item["required"], ["text", "evidence"])
 
 
 def _gen(case, **over):
@@ -221,7 +327,7 @@ class FakeTransport:
 class BatchRunTests(unittest.TestCase):
     def test_batch_end_to_end_and_cache(self):
         gen = _gen(self)
-        fake = FakeTransport({"sample-1": GOOD})
+        fake = FakeTransport({"sample-1": O(GOOD)})
         out = gen.run_batch([REC], http_fn=fake)
         self.assertEqual(fake.submits, 1)
         (r,) = out
@@ -236,7 +342,7 @@ class BatchRunTests(unittest.TestCase):
 
     def test_batch_overlong_cat_is_dropped_others_kept_and_cached(self):
         gen = _gen(self)
-        fake = FakeTransport({"sample-1": dict(GOOD, kuro="あ" * 63)})
+        fake = FakeTransport({"sample-1": O(dict(GOOD, kuro="あ" * 63))})
         (r,) = gen.run_batch([REC], http_fn=fake)
         self.assertIsNone(r["error"])
         self.assertEqual(r["comments"], {"shiro": GOOD["shiro"], "yomogi": GOOD["yomogi"]})
@@ -247,7 +353,7 @@ class BatchRunTests(unittest.TestCase):
 
     def test_batch_all_dropped_is_no_comment(self):
         gen = _gen(self)
-        fake = FakeTransport({"sample-1": {c: "あ" * 61 for c in cat_comments.CATS}})
+        fake = FakeTransport({"sample-1": O({c: "あ" * 61 for c in cat_comments.CATS})})
         (r,) = gen.run_batch([REC], http_fn=fake)
         self.assertIsNone(r["error"])
         self.assertEqual(r["comments"], {})
@@ -271,7 +377,7 @@ class BatchRunTests(unittest.TestCase):
                           {"model": gen.model, "reserved_usd": 0.1, "tag": "x", "batch_id": None,
                            "ids": ["sample-1"], "settled": False})
         with self.assertRaises(SystemExit):
-            gen.run_batch([REC], http_fn=FakeTransport({"sample-1": GOOD}))
+            gen.run_batch([REC], http_fn=FakeTransport({"sample-1": O(GOOD)}))
 
 
 class SingleRunTests(unittest.TestCase):
@@ -281,7 +387,7 @@ class SingleRunTests(unittest.TestCase):
 
         def fake(method, url, body=None, raw=False):
             calls.append(body)
-            return msg({"shiro": "x"}) if len(calls) == 1 else msg(GOOD)   # structural fault, then fine
+            return msg({"shiro": "x"}) if len(calls) == 1 else msg(O(GOOD))   # structural fault, then fine
 
         r = gen.gen_one(REC, fake)
         self.assertEqual(len(calls), 2)
@@ -295,7 +401,7 @@ class SingleRunTests(unittest.TestCase):
 
         def fake(method, url, body=None, raw=False):
             calls.append(body)
-            return msg(dict(GOOD, kuro="あ" * 61))
+            return msg(O(dict(GOOD, kuro="あ" * 61)))
 
         r = gen.gen_one(REC, fake)
         self.assertEqual(len(calls), 1)   # no extra spend for one overlong cat
@@ -306,7 +412,7 @@ class SingleRunTests(unittest.TestCase):
     def test_single_all_dropped_retries_once_then_is_no_comment(self):
         gen = _gen(self)
         calls = []
-        allbad = {c: "あ" * 61 for c in cat_comments.CATS}
+        allbad = O({c: "あ" * 61 for c in cat_comments.CATS})
 
         def fake(method, url, body=None, raw=False):
             calls.append(body)
@@ -330,11 +436,20 @@ class SingleRunTests(unittest.TestCase):
         self.assertEqual((len(calls), r["comments"], r["error"]), (1, {}, None))
 
     def test_single_and_batch_agree(self):
-        obj = dict(GOOD, kuro="あ" * 63)
+        obj = O(dict(GOOD, kuro="あ" * 63))
         rs = _gen(self).gen_one(REC, lambda *a, **k: msg(obj))
         (rb,) = _gen(self).run_batch([REC], http_fn=FakeTransport({"sample-1": obj}))
-        for k in ("comments", "dropped", "error"):
+        for k in ("comments", "dropped", "error", "evidence"):
             self.assertEqual(rs[k], rb[k], k)
+
+    def test_single_and_batch_agree_on_evidence_drops(self):
+        obj = O(GOOD, {"kuro": "材料にはどこにも無い引用文ですよ。"})
+        rs = _gen(self).gen_one(REC, lambda *a, **k: msg(obj))
+        (rb,) = _gen(self).run_batch([REC], http_fn=FakeTransport({"sample-1": obj}))
+        self.assertEqual(rs["dropped"], {"kuro": "evidence not in material"})
+        for k in ("comments", "dropped", "error", "evidence"):
+            self.assertEqual(rs[k], rb[k], k)
+        self.assertEqual(set(rb["evidence"]), {"shiro", "yomogi"})
 
 
 def _comment_ledger(tmp, budget_month, rows=()):
@@ -478,15 +593,17 @@ class MainTests(unittest.TestCase):
         base = [inp, "--var-dir", os.path.join(tmp, "var"), "--ledger", os.path.join(tmp, "ledger.jsonl"),
                 "--out", out, "--poll-seconds", "0"]
         self.assertEqual(cat_comments.main(base + ["--dry-run"]), 0)
-        fake = FakeTransport({"sample-1": GOOD})
+        fake = FakeTransport({"sample-1": O(GOOD)})
         self.assertEqual(cat_comments.main(base, http_fn=fake), 0)
         with open(out, encoding="utf-8") as f:
             results = json.load(f)
         by_id = {r["id"]: r for r in results}
         self.assertEqual(by_id["sample-1"]["comments"], GOOD)
         self.assertEqual(by_id["sample-9"]["skipped"], "no material")
+        self.assertEqual(by_id["sample-1"]["evidence"], EV)
         sql, stats = export_comment_sql.build(results)
         self.assertEqual(stats["rows"], 3)
+        self.assertNotIn("店主が毎朝4時に起きて", sql)   # evidence stays in the results only, not exported
 
 
 if __name__ == "__main__":

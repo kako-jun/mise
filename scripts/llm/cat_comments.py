@@ -26,6 +26,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import judge  # noqa: E402
@@ -33,7 +34,7 @@ import pipeline as llm_pipeline  # noqa: E402  (thinking_param only; pipeline.py
 
 ROOT = judge.ROOT
 MODEL = judge.MODELS["haiku"]     # the estimate in docs/collection/cat-comments.md is Haiku-based
-MAX_TOKENS = 800                  # 3 short lines + JSON; thinking is off, so this is nearly all answer
+MAX_TOKENS = 1600                 # 3 short lines + 3 verbatim evidence quotes (20-80 chars each) + JSON; thinking is off
 # Cat-like SENTENCE ENDING (にゃ / ニャ / にゃん / ニャン, optionally にゃあ etc.), after stripping trailing
 # punctuation / brackets. Only yomogi may end a line this way (docs/collection/cat-comments.md). Mid-sentence
 # matches (こんにゃく, ニャンコ先生, ホニャララ) are fine.
@@ -44,6 +45,11 @@ CAT_ENDING_RE = re.compile(r"(にゃ|ニャ|にゃん|ニャン)[あぁアァ]*[
 RESIDENCE_RE = re.compile(r"在住")
 TEXT_MAX = 60                     # characters per cat (docs/collection/cat-comments.md: 1 件 60 字程度まで)
 CATS = ("shiro", "kuro", "yomogi")
+EVIDENCE_MIN = 12                 # normalised characters: shorter quotes match anything (a single word proves nothing)
+EXPECTED_OUTPUT_TOKENS = 600      # dry-run expectation: 3 x (line ~40 chars + quote ~50 chars) + JSON
+# "Not written" sentences state something the material does NOT say (SYSTEM rule 2b); only facts that ARE
+# written may be stated. Matched on the line text only (never on the evidence, which is a verbatim quote).
+ABSENCE_RE = re.compile(r"確認できません|確認できない|明記されてはいません|明記されていません|書かれていません|書かれていない|記載がありません|記載はありません|記載されていません")
 
 SYSTEM = """You write the speech-bubble comments of "mise", a small human-curated web directory. In mise's vertical feed, three cats each say ONE short line about what a listed site contains, so visitors can get a feel for the site's contents. You receive ONE listed site at a time, as text that a deterministic fetcher already collected from the site (its top page and possibly sub-pages, shown as "--- page: URL ---" sections). You never browse the web.
 
@@ -53,16 +59,20 @@ GROUND RULES
 3. The material includes the description mise already shows for this site (existing_description_ja / existing_description_en). Do NOT repeat what it says: each line must add something it does not state. A line that merely rephrases the existing description is a failure.
 4. The three cats speak from different viewpoints, so their lines must not overlap each other. Each cat states a DIFFERENT fact from a DIFFERENT angle: if kuro uses a number, count or range (how many works, which years), yomogi must NOT use that same number or fact, and writes a different concrete (a scene from the contents, a feature, something the site itself conveys). If nothing different is left, return null for one of them rather than repeat. Bad: kuro 「43作品を収録している。」 + yomogi 「1998年から2020年の43作品だにゃ。」 (same figure twice). Good: kuro 「43作品を収録している。」 + yomogi 「ゲームごとに手描きの画面写真が付いているにゃ。」
    Per-cat viewpoints:
-   - shiro (白猫, the watchful guard): speak ONLY when the site states a concrete, meaningful fact about safety or law that is specific to THIS site and bears on a reader's judgment, for example: it states that it carries no ads / is run non-commercially, whether reposting or commercial use is allowed or forbidden, how personal information is handled, a specific disclaimer, or that the operator is publicly identified. Return null for shiro when the material offers only an address (住所), phone number, opening hours (開庁時間), switchboard number or corporate number (法人番号), or only a generic boilerplate disclaimer -- those carry no information (typical of municipal / government sites: 「市役所の住所・電話番号・開庁時間が掲載されています」 is a FAILURE, write null instead). Tone: polite Japanese (です・ます調). NEVER use cat-like endings (にゃ, ニャ, にゃん). Good: 「広告なしの非営利運営で、無断転載を禁じると明記されています。」
-   - kuro (黒猫, the fastidious examiner): what the site itself publishes and how it is put together (its own articles, works, data, archives, tools; original content of its own). Include ONE concrete particular that only THIS site has: a number or count, or a distinctive named feature taken from the material. If you cannot get one, return null for kuro. A hollow line with no particular (「所在地と開庁時間、法人番号を掲載している」 and the like) is a FAILURE; for a public-sector site whose material is only a location / opening hours, return null. Tone: plain, short, matter-of-fact spoken Japanese (常体, ending like 〜だ / 〜している / 〜がある). NEVER use cat-like endings (にゃ, ニャ, にゃん), not even once: kuro is a cat but does NOT talk like a cat. Good: 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録している。」 Bad (never write this): 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録しているにゃ。」
+   - shiro (白猫, the watchful guard): speak ONLY when the site states a concrete, meaningful fact about safety or law that is specific to THIS site and bears on a reader's judgment, for example: it states that it carries no ads / is run non-commercially, whether reposting or commercial use is allowed or forbidden, how personal information is handled, a specific disclaimer, or that the operator is publicly identified. Return null for shiro when the material offers only an address (住所), phone number, opening hours (開庁時間), switchboard number or corporate number (法人番号), or only a generic boilerplate disclaimer -- those carry no information (typical of municipal / government sites: 「市役所の住所・電話番号・開庁時間が掲載されています」 is a FAILURE, write null instead). Tone: polite Japanese (です・ます調). NEVER use cat-like endings (にゃ, ニャ, にゃん). Good: 「広告なしの非営利運営で、無断転載を禁じると明記されています。」 Bad (never write this): 「広告の有無については本文から確認できません。」 (a statement about what the text lacks -- return null instead; see rule 2b)
+   - kuro (黒猫, the fastidious examiner): what the site itself publishes and how it is put together (its own articles, works, data, archives, tools; original content of its own). Include ONE concrete particular that only THIS site has: a number or count, or a distinctive named feature taken from the material. If the material has no number, count, proper name, unique feature or original content of THIS site, return null for kuro. A bare list of subject areas (「市政情報・手続き・防災・観光などを掲載している」) and a line with only a switchboard number / FAX / opening hours (「市の代表電話やファクス、開庁時間など役所の基本情報を掲載している」) are FAILURES: return null. Bad: 「市政情報や手続き、防災、観光に関する情報を掲載している。」 Good: 「市内43の公園を地図つきで紹介し、遊具の有無も載せている。」 A hollow line with no particular (「所在地と開庁時間、法人番号を掲載している」 and the like) is a FAILURE; for a public-sector site whose material is only a location / opening hours, return null. Tone: plain, short, matter-of-fact spoken Japanese (常体, ending like 〜だ / 〜している / 〜がある). NEVER use cat-like endings (にゃ, ニャ, にゃん), not even once: kuro is a cat but does NOT talk like a cat. Good: 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録している。」 Bad (never write this): 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録しているにゃ。」
    - yomogi (よもぎ猫, the curious explorer): the discovery value of the contents (a niche subject, a handmade feel, a long run the site itself states, a single person's continuing work), but ONLY what the material actually says: never add a claim the material lacks (for example 「長年」, 「一人で」, a number of years, or a head-count that is not written there). Tone: Japanese with cat-like sentence endings (〜にゃ, 〜だにゃ). yomogi is the ONLY cat that ends lines with にゃ. Good: 「店主が一人で15年続けているパン屋だにゃ。」
 5. Each line is ONE sentence. AIM FOR ABOUT 40 CHARACTERS per line; 60 characters is an absolute ceiling that must never be exceeded (a line over 60 is discarded). Count the characters and keep clear of the ceiling: a shorter line is always better than one near 60. If the material gives a cat nothing factual to say from its viewpoint, return null for that cat -- never invent, never fall back to a generic line. If no cat has anything, return null for all three: an all-null answer (no comment at all) is a perfectly correct result, so never pad a line just to fill a cat.
+2b. WRITTEN FACTS ONLY. State only what the material says IS there. Never write a sentence about what is NOT written or cannot be confirmed: 「〜と書かれていない」「〜は確認できません」「〜と明記されていない」「〜の記載がありません」 and the like are forbidden (they say something the site never said). If the only thing you could say is an absence, return null for that cat.
+2c. EVIDENCE. Every non-null cat value is an object {"text": the line, "evidence": a VERBATIM quotation, copied character for character from inside <candidate>...</candidate> (title, meta_description, existing description or body_excerpt), 20 to 80 characters, that directly supports the line's fact}. Do not paraphrase, translate, join separate places, or invent the quotation: it is checked by exact substring match against the material, and a line whose evidence is not found there is discarded. The quote is not subject to the length limit or tone rules of rule 5 (it is the site's own wording). If you cannot quote support for a line, return null for that cat.
 5b. PRIVACY. Never write the residence, address, employer, workplace, occupation, age, family, e-mail address or social-media account name of an individual operator (a person who is not a corporation), even when the site shows it (「埼玉県上尾市在住の個人が…」 and 「都内在住のWebプログラマ…」 are FAILURES; never use 在住 about a person). Write only what the site contains and the stance of its operation (personally run, non-profit, ad-free and the like). Public bodies, companies, and authors named as public figures may be named.
 6. Adult-oriented sites: keep every line neutral and euphemistic, exactly as factual as for any other site; never reproduce explicit words or describe adult subject matter.
-7. Output ONLY the JSON object of the schema: keys shiro / kuro / yomogi, each a string or null."""
+7. Output ONLY the JSON object of the schema: keys shiro / kuro / yomogi, each {"text": ..., "evidence": ...} or null."""
 
+_CAT_VALUE = {"type": "object", "additionalProperties": False, "required": ["text", "evidence"],
+              "properties": {"text": {"type": "string"}, "evidence": {"type": "string"}}}
 SCHEMA = {"type": "object", "additionalProperties": False, "required": list(CATS),
-          "properties": {c: {"anyOf": [{"type": "string"}, {"type": "null"}]} for c in CATS}}
+          "properties": {c: {"anyOf": [_CAT_VALUE, {"type": "null"}]} for c in CATS}}
 
 
 def now_iso():
@@ -96,35 +106,60 @@ def has_material(rec):
     return bool((rec.get("body_excerpt") or "").strip() or (rec.get("meta_description") or "").strip())
 
 
-def check_comments(obj, rec):
-    """-> (comments {cat: text}, dropped {cat: reason}, problem | None).
+def norm_evidence(s):
+    """Comparison form for the evidence check: NFKC (full/half-width, compatibility forms), casefolded, and
+    every whitespace character removed (line breaks, HTML-join spaces, ideographic spaces)."""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", s)).casefold()
 
-    Structural faults (not an object, the three keys missing / extra, a value that is neither a string
-    nor null) make the whole site invalid: comments == {} / dropped == {} and problem is set.
-    Per-cat faults (over TEXT_MAX characters, a cat-like ending on shiro / kuro, 在住, a repeat of the
+
+def material_text(rec, body_limit=judge.BODY_LIMIT):
+    """The strings actually handed to the model as material (render_material's fields), normalised and
+    joined with a newline-free separator that no quote can span: each field is kept separate."""
+    fields = [(rec.get("body_excerpt") or "")[:body_limit], rec.get("meta_description"), rec.get("title"),
+              rec.get("description_ja"), rec.get("description_en")]
+    return [norm_evidence(defang(f)) for f in fields if isinstance(f, str) and f.strip()]
+
+
+def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
+    """-> (comments {cat: text}, dropped {cat: reason}, problem | None, evidence {cat: quote}).
+
+    Each cat's value is null or {"text", "evidence"} (docs/collection/cat-comments.md: the evidence is a
+    verbatim quote from the material). Structural faults (not an object, the three keys missing / extra, a
+    value that is neither null nor an object with a non-empty string `text`, including the pre-evidence
+    format where the value is a bare string) make the whole site invalid: comments == {} / dropped == {}
+    and problem is set. Per-cat faults (evidence missing / shorter than EVIDENCE_MIN / not a substring of
+    the material after normalisation, a sentence about what is NOT written, over TEXT_MAX characters, a cat-like ending on shiro / kuro, 在住, a repeat of the
     listed description, a repeat of a cat already kept) drop ONLY that cat: its text is not returned, the
     other cats' valid lines stay, and the reason is recorded in `dropped`. Cats are checked in CATS
     order and `seen` holds only the kept lines, so a dropped cat never makes a later cat 'repeat' it.
     An all-null answer (or all cats dropped) gives comments == {}: 'no comment', not an error.
-    Whether a line's facts are really in the material cannot be checked mechanically; that is what the
-    pilot's human read-through is for."""
+    That the quote really SUPPORTS the line is still for the pilot's human read-through; the mechanical part
+    is that the quote exists in the material. `evidence` holds the kept cats' quotes (verbatim as written)."""
     if not isinstance(obj, dict):
-        return {}, {}, "output is not an object"
+        return {}, {}, "output is not an object", {}
     if set(obj) != set(CATS):
-        return {}, {}, f"keys mismatch: {sorted(set(obj) ^ set(CATS))}"
+        return {}, {}, f"keys mismatch: {sorted(set(obj) ^ set(CATS))}", {}
     for cat in CATS:
         v = obj[cat]
-        if v is not None and (not isinstance(v, str) or not v.strip()):
-            return {}, {}, f"{cat} must be a non-empty string or null"
+        if v is not None and (not isinstance(v, dict) or not isinstance(v.get("text"), str)
+                              or not v["text"].strip()):
+            return {}, {}, f"{cat} must be null or an object with a non-empty string text", {}
+    mats = material_text(rec, body_limit)
     descs = {judge._norm(d) for d in (rec.get("description_ja"), rec.get("description_en")) if d and d.strip()}
-    out, dropped, seen = {}, {}, set()
+    out, dropped, seen, evid = {}, {}, set(), {}
     for cat in CATS:
-        v = obj[cat]
-        if v is None:
+        item = obj[cat]
+        if item is None:
             continue
-        v = v.strip()
+        v = item["text"].strip()
+        quote = item.get("evidence")
         n = judge._norm(v)
-        if len(v) > TEXT_MAX:
+        q = norm_evidence(quote) if isinstance(quote, str) else ""
+        if len(q) < EVIDENCE_MIN or not any(q in m for m in mats):
+            dropped[cat] = "evidence not in material"
+        elif ABSENCE_RE.search(v):
+            dropped[cat] = "states what is not written (確認できません etc.)"
+        elif len(v) > TEXT_MAX:
             dropped[cat] = f"{len(v)} characters (max {TEXT_MAX})"
         elif RESIDENCE_RE.search(v):
             dropped[cat] = "mentions where a person lives (在住)"
@@ -137,13 +172,14 @@ def check_comments(obj, rec):
         else:
             seen.add(n)
             out[cat] = v
-    return out, dropped, None
+            evid[cat] = quote.strip()
+    return out, dropped, None, evid
 
 
-def validate_comments(obj, rec):
+def validate_comments(obj, rec, body_limit=judge.BODY_LIMIT):
     """-> (comments {cat: text} | None, problem | None): check_comments without the dropped detail.
     None only for a structural fault; per-cat faults just leave that cat out of the dict."""
-    comments, _dropped, problem = check_comments(obj, rec)
+    comments, _dropped, problem, _evidence = check_comments(obj, rec, body_limit)
     return (None, problem) if problem else (comments, None)
 
 
@@ -217,9 +253,9 @@ class CommentGen:
         usage = msg.get("usage", {})
         cost = judge.usage_cost(self.model, usage, batch)
         obj, problem = judge.parse_response_text(msg)
-        comments, dropped = None, {}
+        comments, dropped, evidence = None, {}, {}
         if obj is not None:
-            comments, dropped, problem = check_comments(obj, rec)
+            comments, dropped, problem, evidence = check_comments(obj, rec, self.args.body_limit)
             if problem:
                 comments = None
         note = problem or ("dropped " + json.dumps(dropped, ensure_ascii=False) if dropped else "")
@@ -230,6 +266,8 @@ class CommentGen:
         res = {"id": rec["id"], "model": self.model, "input_hash": self.key(rec),
                "comments": comments, "error": problem, "usage": usage, "cost_usd": cost,
                "cached": False, "generated_at": now_iso()}
+        if comments:
+            res["evidence"] = evidence   # kept for the human read-through; not exported (site_comments has no column)
         if dropped:
             res["dropped"] = dropped
         return res, problem
@@ -408,12 +446,12 @@ def dry_run(gen, records, batch):
         wc, tin = judge.worst_case(gen.model, SYSTEM + json.dumps(SCHEMA), user, MAX_TOKENS, batch,
                                    a.cache_ttl)
         p = judge.price_for(gen.model, tin)
-        exp = (tin * p["in"] + 250 * p["out"]) / 1e6 * (judge.BATCH_FACTOR if batch else 1.0)
+        exp = (tin * p["in"] + EXPECTED_OUTPUT_TOKENS * p["out"]) / 1e6 * (judge.BATCH_FACTOR if batch else 1.0)
         n_in += tin
         wc_sum += wc
         exp_sum += exp
     print(f"  {gen.model}{' (batch)' if batch else ''}: input ~{int(n_in)} tokens total; "
-          f"expected ${exp_sum:.4f} (assuming 250 output tokens each), worst case ${wc_sum:.4f}")
+          f"expected ${exp_sum:.4f} (assuming {EXPECTED_OUTPUT_TOKENS} output tokens each), worst case ${wc_sum:.4f}")
     cached = sum(1 for r in todo if gen.cache.get(gen.key(r)))
     print(f"already cached (would cost $0): {cached}")
     print("estimates only; no API call was made")
