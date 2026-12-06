@@ -98,6 +98,32 @@ class ValidateTests(unittest.TestCase):
         out, problem = cat_comments.validate_comments(GOOD, REC)  # yomogi ends with にゃ
         self.assertIsNone(problem)
 
+    def test_residence_is_invalid_for_every_cat_and_coexists_with_ending_check(self):
+        for cat in cat_comments.CATS:
+            out, problem = cat_comments.validate_comments(dict(GOOD, **{cat: "埼玉県在住の個人が運営している。"}), REC)
+            self.assertIsNone(out, cat)
+            self.assertIn("在住", problem)
+        out, problem = cat_comments.validate_comments(dict(GOOD, kuro="都内在住者のブログだにゃ"), REC)
+        self.assertIsNone(out)
+        out, problem = cat_comments.validate_comments(dict(GOOD, kuro="パンの一覧を載せているにゃ。"), REC)
+        self.assertIn("cat-like", problem)
+        self.assertIsNone(cat_comments.validate_comments(GOOD, REC)[1])  # yomogi's own ending is still fine
+
+    def test_no_false_positive_on_ordinary_words(self):
+        for text in ("こんにゃくの産地を紹介している。", "住所と現在の営業時間を載せている。", "存在しない駅の写真を集めている。",
+                     "居住区ごとの防災マップを公開している。", "ニャンコ先生のグッズを扱っている。"):
+            out, problem = cat_comments.validate_comments(dict(GOOD, kuro=text), REC)
+            self.assertIsNone(problem, text)
+
+    def test_system_prompt_states_the_quality_rules(self):
+        s = cat_comments.SYSTEM
+        for kw in ("住所", "開庁時間", "法人番号", "null for shiro",
+                   "PRIVACY", "在住", "employer", "e-mail address",
+                   "ONE concrete particular", "null for kuro",
+                   "never add a claim the material lacks", "長年", "一人で",
+                   "all-null answer", "never pad"):
+            self.assertIn(kw, s, kw)
+
     def test_all_null_is_no_comment_not_an_error(self):
         out, problem = cat_comments.validate_comments({"shiro": None, "kuro": None, "yomogi": None}, REC)
         self.assertIsNone(problem)
