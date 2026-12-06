@@ -381,6 +381,35 @@ class EvidenceTests(unittest.TestCase):
         self.assertIn("kuro", out)
         self.assertIn("shiro", dropped)
 
+    def test_leading_zeros_do_not_matter_but_10_is_not_2010(self):
+        for mat, text in (("公開日 2026-12-01", "12月1日に公開した。"), ("2026/12/01 更新", "12月1日に更新した。"),
+                          ("05番出口", "5番出口がある。"), ("5番出口", "05番出口がある。")):
+            nums = cat_comments.material_numbers(dict(REC, body_excerpt=mat, name=None))
+            self.assertEqual(cat_comments.missing_numbers(text, nums), [], (mat, text))
+        nums = cat_comments.material_numbers(dict(REC, body_excerpt="2010年から", name=None))
+        self.assertEqual(cat_comments.missing_numbers("10年続く", nums), ["10"])
+        self.assertEqual(cat_comments.missing_numbers("2月に開く", nums), ["2"])
+        self.assertEqual(cat_comments.missing_numbers("00は零", cat_comments.material_numbers(dict(REC, name="0"))), [])
+
+    def test_name_counts_for_numbers_and_quoted_terms_but_not_for_evidence(self):
+        rec = dict(REC, name="3min Calendar")
+        obj = O(GOOD)
+        obj["yomogi"] = {"text": "「3min Calendar」は3分で予定を見られるにゃ。", "evidence": EV["yomogi"]}
+        out, dropped, _p, _e = self.check(obj, rec)
+        self.assertIn("yomogi", out)                                           # "3" comes from the name
+        obj["yomogi"] = {"text": "「3min Calendar」は5分で予定を見られるにゃ。", "evidence": EV["yomogi"]}
+        out, dropped, _p, _e = self.check(obj, rec)
+        self.assertEqual(dropped.get("yomogi"), "number not in material")
+        obj["yomogi"] = {"text": "「3min Calendar」という名前のサイトだにゃ。", "evidence": EV["yomogi"]}
+        out, dropped, _p, _e = self.check(obj, rec)
+        self.assertIn("yomogi", out)
+        out, dropped, _p, _e = self.check(obj, dict(rec, name="別の名前"))
+        self.assertEqual(dropped["yomogi"], "number not in material")
+        # the name alone is not a quotable proof
+        obj["yomogi"] = {"text": "予定を見られるサイトだにゃ。", "evidence": "3min Calendar is a calendar app for you"}
+        out, dropped, _p, _e = self.check(obj, dict(rec, name="3min Calendar is a calendar app for you"))
+        self.assertEqual(dropped["yomogi"], "evidence not in material")
+
     def test_system_prompt_states_evidence_and_specificity_rules(self):
         s = cat_comments.SYSTEM
         for kw in ("WRITTEN FACTS ONLY", "確認できません", "EVIDENCE", "VERBATIM", "substring",

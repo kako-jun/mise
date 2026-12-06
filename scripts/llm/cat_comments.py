@@ -123,11 +123,18 @@ def norm_evidence(s):
     return re.sub(r"\s+", "", unicodedata.normalize("NFKC", s)).casefold()
 
 
-def material_text(rec, body_limit=judge.BODY_LIMIT):
-    """The strings actually handed to the model as material (render_material's fields), normalised and
-    joined with a newline-free separator that no quote can span: each field is kept separate."""
+def _fields(rec, body_limit, with_name):
     fields = [(rec.get("body_excerpt") or "")[:body_limit], rec.get("meta_description"), rec.get("title"),
               rec.get("description_ja"), rec.get("description_en")]
+    return fields + [rec.get("name")] if with_name else fields
+
+
+def material_text(rec, body_limit=judge.BODY_LIMIT, with_name=False):
+    """The strings actually handed to the model as material (render_material's fields), normalised; each
+    field is kept separate so no quote can span two. `name` is shown to the model too, but it is included
+    only for the number / quoted-term checks (with_name=True), never for evidence: the site's name alone
+    may not be the quoted proof of a line."""
+    fields = _fields(rec, body_limit, with_name)
     return [norm_evidence(defang(f)) for f in fields if isinstance(f, str) and f.strip()]
 
 
@@ -136,11 +143,16 @@ def _digits_view(s):
     return re.sub(r"(?<=\d),(?=\d)", "", unicodedata.normalize("NFKC", s))
 
 
+def _num_key(n):
+    """Leading zeros do not matter: "05" == "5", "01" == "1" ("2026-12-01" vs "12月1日"). "10" != "2010"."""
+    return n.lstrip("0") or "0"
+
+
 def material_numbers(rec, body_limit=judge.BODY_LIMIT):
-    """Every digit run in the material fields handed to the model (see material_text)."""
-    fields = [(rec.get("body_excerpt") or "")[:body_limit], rec.get("meta_description"), rec.get("title"),
-              rec.get("description_ja"), rec.get("description_en")]
-    return {n for f in fields if isinstance(f, str) for n in NUMBER_RE.findall(_digits_view(defang(f)))}
+    """Every digit run (leading zeros stripped) in the material fields handed to the model, name included
+    (see material_text)."""
+    return {_num_key(n) for f in _fields(rec, body_limit, True) if isinstance(f, str)
+            for n in NUMBER_RE.findall(_digits_view(defang(f)))}
 
 
 def missing_numbers(text, nums):
@@ -153,7 +165,7 @@ def missing_numbers(text, nums):
         after = v[m.end()] if m.end() < len(v) else ""
         if before in UNIT_CHARS and before or after in UNIT_CHARS and after:
             continue
-        if m.group() not in nums:
+        if _num_key(m.group()) not in nums:
             bad.append(m.group())
     return bad
 
@@ -218,6 +230,7 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
                               or not v["text"].strip()):
             return {}, {}, f"{cat} must be null or an object with a non-empty string text", {}
     mats = material_text(rec, body_limit)
+    mats_name = material_text(rec, body_limit, with_name=True)   # quoted-term check only
     nums = material_numbers(rec, body_limit)
     descs = {judge._norm(d) for d in (rec.get("description_ja"), rec.get("description_en")) if d and d.strip()}
     out, dropped, seen, evid, kept_q = {}, {}, set(), {}, []
@@ -235,7 +248,7 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
             dropped[cat] = "states what is not written (確認できません etc.)"
         elif missing_numbers(v, nums):
             dropped[cat] = "number not in material"
-        elif any(not any(t in m for m in mats) for t in quoted_terms(v)):
+        elif any(not any(t in m for m in mats_name) for t in quoted_terms(v)):
             dropped[cat] = "quoted term not in material"
         elif len(v) > TEXT_MAX:
             dropped[cat] = f"{len(v)} characters (max {TEXT_MAX})"
