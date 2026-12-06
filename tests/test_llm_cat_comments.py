@@ -80,6 +80,24 @@ class ValidateTests(unittest.TestCase):
         self.assertIsNone(problem)
         self.assertEqual(out, GOOD)
 
+    def test_cat_ending_only_for_yomogi(self):
+        for cat in ("kuro", "shiro"):
+            for tail in ("にゃ。", "ニャ。", "にゃん。", "だにゃ", "にゃあ。", "にゃ〜。", "にゃ！", "にゃ」。"):
+                out, problem = cat_comments.validate_comments(dict(GOOD, **{cat: "パンの一覧を更新している" + tail}), REC)
+                self.assertIsNone(out, (cat, tail))
+                self.assertIn("cat-like", problem)
+
+    def test_cat_word_mid_sentence_is_valid(self):
+        for cat in ("kuro", "shiro"):
+            for text in ("こんにゃくの産地を紹介している。", "ニャンコ先生のグッズを扱っている。", "ニヤリとする小ネタを載せている。",
+                         "ミニヤードの設計図を公開している。", "ホニャララ駅の写真を載せています。"):
+                out, problem = cat_comments.validate_comments(dict(GOOD, **{cat: text}), REC)
+                self.assertIsNone(problem, (cat, text))
+        out, problem = cat_comments.validate_comments(dict(GOOD, shiro="運営者は山田さんで、問い合わせ先も明記されています。"), REC)
+        self.assertIsNone(problem)
+        out, problem = cat_comments.validate_comments(GOOD, REC)  # yomogi ends with にゃ
+        self.assertIsNone(problem)
+
     def test_all_null_is_no_comment_not_an_error(self):
         out, problem = cat_comments.validate_comments({"shiro": None, "kuro": None, "yomogi": None}, REC)
         self.assertIsNone(problem)
