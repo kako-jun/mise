@@ -26,7 +26,7 @@ REC = {"id": "sample-1", "url": "https://example.org/", "name": "手作りパン
                        "問い合わせはメールで受け付けています。",
        "features": {}}
 
-GOOD = {"shiro": "運営者は店主の山田さんで、問い合わせ先も明記されています。",
+GOOD = {"shiro": "運営者は店主の山田さんだと明記されています。",
         "kuro": "毎朝焼くパンの一覧を自前で更新している。",
         "yomogi": "2010年から同じ場所で続いているのがすごいにゃ。"}
 
@@ -110,7 +110,7 @@ class ValidateTests(unittest.TestCase):
                          "ミニヤードの設計図を公開している。", "ホニャララ駅の写真を載せています。"):
                 out, problem = cat_comments.validate_comments(O(dict(GOOD, **{cat: text})), REC)
                 self.assertIsNone(problem, (cat, text))
-        out, problem = cat_comments.validate_comments(O(dict(GOOD, shiro="運営者は山田さんで、問い合わせ先も明記されています。")), REC)
+        out, problem = cat_comments.validate_comments(O(dict(GOOD, shiro="運営者は山田さんだと明記されています。")), REC)
         self.assertIsNone(problem)
         out, problem = cat_comments.validate_comments(O(GOOD), REC)  # yomogi ends with にゃ
         self.assertIsNone(problem)
@@ -492,6 +492,63 @@ class Round5RuleTests(unittest.TestCase):
         out, dropped, _p, _e = cat_comments.check_comments(O({"shiro": None, "kuro": "ケottke が運営している。",
                                                               "yomogi": None}, {"kuro": "店名のケottke とは別人です、と書かれている。"}), rec2)
         self.assertNotIn("kuro", dropped)
+
+    def test_katakana_stem_match(self):
+        mats = [norm for norm in ("コンピュータの歴史とwebサイトとプロジェクトの記録",)]
+        f = cat_comments.names_not_in_material
+        # paraphrases pass: long vowel mark, ウェブ <-> Web, same stem
+        self.assertEqual(f("コンピューターの歴史がある。", mats), [])
+        self.assertEqual(f("ウェブサイトの記録がある。", mats), [])
+        self.assertEqual(f("プロジェクトの記録がある。", mats), [])
+        # a name the material never has is dropped; same-looking prefix with a different 3-char stem too
+        self.assertEqual(f("アンドロメダの記録がある。", mats), ["アンドロメダ"])
+        self.assertEqual(f("プログラミングの記録がある。", mats), ["プログラミング"])
+        # mixed katakana+Latin words and Latin words keep the strict check
+        self.assertIn("ケottke", f("ケottkeの記録がある。", mats))
+        self.assertEqual(f("Kottke の記録がある。", mats), ["Kottke"])
+        # known gap: a different word sharing the 3-char stem passes
+        self.assertEqual(f("コンピュートの記録がある。", mats), [])
+
+    def test_shiro_boilerplate_contact(self):
+        rec = dict(REC, body_excerpt=REC["body_excerpt"] + "法人番号と受付時間、問い合わせ先が掲載されています。電話番号と所在地。"
+                   "無断転載を禁止し、問い合わせ先は下記です。")
+
+        def r(t, q):
+            _o, dropped, _p, _e = cat_comments.check_comments(
+                O({"shiro": t, "kuro": None, "yomogi": None}, {"shiro": q}), rec)
+            return dropped.get("shiro")
+        self.assertEqual(r("法人番号と受付時間、問い合わせ先が掲載されています。", "法人番号と受付時間、問い合わせ先が掲載されています。電話番号と所在地。"),
+                         "boilerplate contact info")
+        self.assertEqual(r("所在地と電話番号が載っています。", "法人番号と受付時間、問い合わせ先が掲載されています。電話番号と所在地。"),
+                         "boilerplate contact info")
+        # a rights word keeps the line
+        self.assertIsNone(r("無断転載を禁止し、問い合わせ先は下記だと明記されています。", "無断転載を禁止し、問い合わせ先は下記です。"))
+        # kuro is not subject to the shiro rule
+        _o, dropped, _p, _e = cat_comments.check_comments(
+            O({"shiro": None, "kuro": "法人番号と受付時間が載っている。", "yomogi": None},
+              {"kuro": "法人番号と受付時間、問い合わせ先が掲載されています。電話番号と所在地。"}), rec)
+        self.assertNotEqual(dropped.get("kuro"), "boilerplate contact info")
+
+    def test_kuro_generic_listing(self):
+        rec = dict(REC, body_excerpt=REC["body_excerpt"] + "区の行政情報を多数掲載している。各種申請や届出、入札情報。"
+                   "公園が43か所あります。「区民だより」を毎月発行。")
+        ev = "区の行政情報を多数掲載している。各種申請や届出、入札情報。"
+
+        def r(t, q=ev):
+            _o, dropped, _p, _e = cat_comments.check_comments(
+                O({"shiro": None, "kuro": t, "yomogi": None}, {"kuro": q}), rec)
+            return dropped.get("kuro")
+        self.assertEqual(r("区の行政情報を多数掲載している。"), "generic listing")
+        self.assertEqual(r("各種申請や届出、入札情報を掲載している。"), "generic listing")
+        # a number or a proper name keeps the line
+        self.assertIsNone(r("区の行政情報のほか、公園43か所を紹介している。", "各種申請や届出、入札情報。公園が43か所あります。"))
+        self.assertIsNone(r("「区民だより」を毎月発行している。", "公園が43か所あります。「区民だより」を毎月発行。"))
+        # no generic word at all: not this rule's business
+        self.assertIsNone(r("申請や届出、入札の案内がある。"))
+
+    def test_system_prompt_states_round6_rules(self):
+        for kw in ("HARD RULE", "MUST be null", "行政情報", "多数"):
+            self.assertIn(kw, cat_comments.SYSTEM, kw)
 
     def test_system_prompt_states_round5_rules(self):
         for kw in ("NO GUESSING", "感じ", "かもしれない", "NO NEGATIVE PHRASING", "ではなく", "NO INCIDENTS", "漏えい",

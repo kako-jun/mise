@@ -96,9 +96,45 @@ def names_not_in_material(text, mats):
         if not SHORT_LATIN_RE.fullmatch(w) and not any(norm_evidence(w) in f for f in mats):
             bad.append(w)
     for m in KATAKANA_RUN_RE.finditer(v):
-        if not any(m.group() in f for f in mats):
+        if not katakana_stem_ok(m.group(), mats):
             bad.append(m.group())
     return bad
+
+
+KATAKANA_STEM_LEN = 3
+KATAKANA_STEM_ALIASES = {"ウェブ": "web"}   # ウェブサイト <-> "Webサイト"
+
+
+def katakana_stem_ok(word, mats):
+    """A katakana word passes when its stem (first 3 characters, long-vowel marks ignored) is in some material
+    field (also with long-vowel marks ignored), so paraphrases (コンピューター / コンピュータ) pass while a
+    name the material never has (アンドロメダ) does not. Known gap: a different word sharing the stem passes."""
+    w = word.replace("ー", "")
+    stem = w[:KATAKANA_STEM_LEN]
+    alias = KATAKANA_STEM_ALIASES.get(stem)
+    return any(stem in f.replace("ー", "") or (alias and alias in f) for f in mats)
+
+
+SHIRO_CONTACT_RE = re.compile(r"法人番号|受付時間|開庁時間|問い合わせ先|問合せ先|電話番号|代表電話|FAX|ファクス|ファックス|所在地|住所",
+                              re.IGNORECASE)
+SHIRO_RIGHTS_RE = re.compile(r"著作権|転載|商用|個人情報|広告|非営利|免責|利用規約|ライセンス|無断")
+KURO_GENERIC_RE = re.compile(r"行政情報|各種|多数")
+QUOTED_WORD_RE = re.compile(r"[「『][^」』]+[」』]")
+
+
+def is_boilerplate_contact(text):
+    """shiro line that only lists contact / address data and says nothing about rights or safety."""
+    v = unicodedata.normalize("NFKC", text)
+    return bool(SHIRO_CONTACT_RE.search(v)) and not SHIRO_RIGHTS_RE.search(v)
+
+
+def is_generic_listing(text):
+    """kuro line with no number and no proper name (no 「」 word, no Latin word, no katakana 4+) that leans
+    on 行政情報 / 各種 / 多数. Conservative on purpose."""
+    v = unicodedata.normalize("NFKC", text)
+    if re.search(r"\d", v) or QUOTED_WORD_RE.search(v) or LATIN_RUN_RE.search(v) or KATAKANA_RUN_RE.search(v):
+        return False
+    return bool(KURO_GENERIC_RE.search(v))
 
 
 # digit runs (ASCII after NFKC) in a line must exist in the material (cheap catch for hallucinated years / counts)
@@ -114,7 +150,7 @@ GROUND RULES
 4. The three cats speak from different viewpoints, so their lines must not overlap each other. Each cat states a DIFFERENT fact from a DIFFERENT angle: if kuro uses a number, count or range (how many works, which years), yomogi must NOT use that same number or fact, and writes a different concrete (a scene from the contents, a feature, something the site itself conveys). If nothing different is left, return null for one of them rather than repeat. Bad: kuro 「43作品を収録している。」 + yomogi 「1998年から2020年の43作品だにゃ。」 (same figure twice). Good: kuro 「43作品を収録している。」 + yomogi 「ゲームごとに手描きの画面写真が付いているにゃ。」
    Per-cat viewpoints:
    - shiro (白猫, the watchful guard): speak ONLY when the site states a concrete, meaningful fact about safety or law that is specific to THIS site and bears on a reader's judgment, for example: it states that it carries no ads / is run non-commercially, whether reposting or commercial use is allowed or forbidden, how personal information is handled, a specific disclaimer, or that the operator is publicly identified. Return null for shiro when the material offers only an address (住所), phone number, opening hours (開庁時間), switchboard number or corporate number (法人番号), or only a generic boilerplate disclaimer -- those carry no information (typical of municipal / government sites: 「市役所の住所・電話番号・開庁時間が掲載されています」 is a FAILURE, write null instead). Tone: polite Japanese (です・ます調). NEVER use cat-like endings (にゃ, ニャ, にゃん). Good: 「広告なしの非営利運営で、無断転載を禁じると明記されています。」 Bad (never write this): 「広告の有無については本文から確認できません。」 (a statement about what the text lacks -- return null instead; see rule 2b)
-   - kuro (黒猫, the fastidious examiner): what the site itself publishes and how it is put together (its own articles, works, data, archives, tools; original content of its own). Include ONE concrete particular that only THIS site has: a number or count, or a distinctive named feature taken from the material. If the material has no number, count, proper name, unique feature or original content of THIS site, return null for kuro. A bare list of subject areas (「市政情報・手続き・防災・観光などを掲載している」) and a line with only a switchboard number / FAX / opening hours (「市の代表電話やファクス、開庁時間など役所の基本情報を掲載している」) are FAILURES: return null. Bad: 「市政情報や手続き、防災、観光に関する情報を掲載している。」 Good: 「市内43の公園を地図つきで紹介し、遊具の有無も載せている。」 A hollow line with no particular (「所在地と開庁時間、法人番号を掲載している」 and the like) is a FAILURE; for a public-sector site whose material is only a location / opening hours, return null. Tone: plain, short, matter-of-fact spoken Japanese (常体, ending like 〜だ / 〜している / 〜がある). NEVER use cat-like endings (にゃ, ニャ, にゃん), not even once: kuro is a cat but does NOT talk like a cat. Good: 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録している。」 Bad (never write this): 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録しているにゃ。」
+   - kuro (黒猫, the fastidious examiner): what the site itself publishes and how it is put together (its own articles, works, data, archives, tools; original content of its own). Include ONE concrete particular that only THIS site has: a number or count, or a distinctive named feature taken from the material. If the material has no number, count, proper name, unique feature or original content of THIS site, return null for kuro. A bare list of subject areas (「市政情報・手続き・防災・観光などを掲載している」) and a line with only a switchboard number / FAX / opening hours (「市の代表電話やファクス、開庁時間など役所の基本情報を掲載している」) are FAILURES: return null. Bad: 「市政情報や手続き、防災、観光に関する情報を掲載している。」 Good: 「市内43の公園を地図つきで紹介し、遊具の有無も載せている。」 A hollow line with no particular (「所在地と開庁時間、法人番号を掲載している」 and the like) is a FAILURE; for a public-sector site whose material is only a location / opening hours, return null. HARD RULE: if you cannot name a concrete number (Arabic numerals) or a proper name (a 「」-quoted title, a Latin-letter name, a katakana name) taken from the material, kuro MUST be null. Lines built on 「行政情報」「各種」「多数」「など」 with no number or proper name (「区の行政情報を多数掲載している」「各種申請や届出、入札情報、統計を掲載している」) are FAILURES: return null. Tone: plain, short, matter-of-fact spoken Japanese (常体, ending like 〜だ / 〜している / 〜がある). NEVER use cat-like endings (にゃ, ニャ, にゃん), not even once: kuro is a cat but does NOT talk like a cat. Good: 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録している。」 Bad (never write this): 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録しているにゃ。」
    - yomogi (よもぎ猫, the curious explorer): the discovery value of the contents (a niche subject, a handmade feel, a long run the site itself states, a single person's continuing work), but ONLY what the material actually says: never add a claim the material lacks (for example 「長年」, 「一人で」, a number of years, or a head-count that is not written there). Tone: Japanese with cat-like sentence endings (〜にゃ, 〜だにゃ). yomogi is the ONLY cat that ends lines with にゃ. Good: 「店主が一人で15年続けているパン屋だにゃ。」
 5. Each line is ONE sentence. AIM FOR ABOUT 40 CHARACTERS per line; 60 characters is an absolute ceiling that must never be exceeded (a line over 60 is discarded). Count the characters and keep clear of the ceiling: a shorter line is always better than one near 60. If the material gives a cat nothing factual to say from its viewpoint, return null for that cat -- never invent, never fall back to a generic line. If no cat has anything, return null for all three: an all-null answer (no comment at all) is a perfectly correct result, so never pad a line just to fill a cat.
 2b. WRITTEN FACTS ONLY. State only what the material says IS there. Never write a sentence about what is NOT written or cannot be confirmed: 「〜と書かれていない」「〜は確認できません」「〜と明記されていない」「〜の記載がありません」「〜は載っていません」「〜は見当たりません」 and the like are forbidden (they say something the site never said). If the only thing you could say is an absence, return null for that cat.
@@ -308,6 +344,10 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
             dropped[cat] = "vague"
         elif names_not_in_material(v, mats_name):
             dropped[cat] = "name not in material"
+        elif cat == "shiro" and is_boilerplate_contact(v):
+            dropped[cat] = "boilerplate contact info"
+        elif cat == "kuro" and is_generic_listing(v):
+            dropped[cat] = "generic listing"
         elif len(v) > TEXT_MAX:
             dropped[cat] = f"{len(v)} characters (max {TEXT_MAX})"
         elif RESIDENCE_RE.search(v):
