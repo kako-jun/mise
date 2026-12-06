@@ -469,6 +469,23 @@ class Round5RuleTests(unittest.TestCase):
         # the ad exemption does not shelter another negative in the same line
         self.assertEqual(self.reason("広告を掲載していないが、転載は禁止されておらず、毎朝焼いている。"), reason)
 
+    def test_negative_continuative_is_dropped_but_other_zu_words_pass(self):
+        reason = "states what is not written (せず / しないで etc.)"
+        for t in ("広告は掲載せず、Carbon Adsの広告を載せていると明記されています。",
+                  "広告を掲載していることを明記せず、市のホームページとして運営されています。",
+                  "転載を禁止せずに、毎朝焼いている。", "個人情報を公開しないで、毎朝焼いている。",
+                  "宣伝せぬ姿勢で毎朝焼いている。", "「パン」を紹介せず、毎朝焼いている。"):
+            self.assertEqual(self.reason(t), reason, t)
+        # other words ending in / containing ず, and ず-names, are not negative continuatives
+        for t in ("ずっと毎朝焼いている。", "毎朝一つずつ焼いている。", "まず毎朝パンを焼いている。",
+                  "ひとまず毎朝焼いている。", "予約ずみの分を毎朝焼いている。", "パンがずらりと並ぶ。",
+                  "思わず買いたくなるパンを毎朝焼いている。", "絶えず毎朝焼いている。", "必ず毎朝焼いている。",
+                  "ずんだ餅のパンを毎朝焼いている。", "ズボンの形のパンを毎朝焼いている。",
+                  "広告を掲載していない。", "広告なしで運営している。", "転載を禁止しており、参照リンクを求めている。"):
+            self.assertIsNone(self.reason(t), t)
+        # the 広告 exemption of ていない does not cover せず
+        self.assertEqual(self.reason("広告を掲載していないが、転載を禁止せず、毎朝焼いている。"), reason)
+
     def test_ad_solicitation_is_dropped_but_ad_free_facts_pass(self):
         for t in ("トップページにバナー広告を掲載できる。", "広告を募集中だにゃ。", "営利目的の広告掲載がある。",
                   "広告を載せられるページがある。", "バナー広告の募集をしている。", "広告掲載が可能なページがある。"):
