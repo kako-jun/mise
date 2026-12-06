@@ -23,6 +23,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import sys
 import time
 
@@ -33,7 +34,11 @@ import pipeline as llm_pipeline  # noqa: E402  (thinking_param only; pipeline.py
 ROOT = judge.ROOT
 MODEL = judge.MODELS["haiku"]     # the estimate in docs/collection/cat-comments.md is Haiku-based
 MAX_TOKENS = 800                  # 3 short lines + JSON; thinking is off, so this is nearly all answer
-CAT_ENDINGS = ("にゃ", "ニャ", "ニヤ", "にゃん")  # cat-like endings: yomogi only (docs/collection/cat-comments.md)
+# Cat-like SENTENCE ENDING (にゃ / ニャ / にゃん / ニャン, optionally にゃあ etc.), after stripping trailing
+# punctuation / brackets. Only yomogi may end a line this way (docs/collection/cat-comments.md). Mid-sentence
+# matches (こんにゃく, ニャンコ先生, ホニャララ) are fine.
+_TAIL_STRIP = " \t\u3000。.、,」』）)］]】"
+CAT_ENDING_RE = re.compile(r"(にゃ|ニャ|にゃん|ニャン)[あぁアァ]*[ー〜~!！?？…]*$")
 TEXT_MAX = 60                     # characters per cat (docs/collection/cat-comments.md: 1 件 60 字程度まで)
 CATS = ("shiro", "kuro", "yomogi")
 
@@ -44,9 +49,9 @@ GROUND RULES
 2. Facts only. Each line states a feature of the site's contents, something distinctive it offers, or an effort / track record the site itself states. NO impressions, opinions, praise or evaluations of your own ("interesting", "wonderful", "worth a look" and the like are forbidden). An evaluative word is allowed only as a faithful paraphrase of what the site says about itself.
 3. The material includes the description mise already shows for this site (existing_description_ja / existing_description_en). Do NOT repeat what it says: each line must add something it does not state. A line that merely rephrases the existing description is a failure.
 4. The three cats speak from different viewpoints, so their lines must not overlap each other:
-   - shiro (白猫, the watchful guard): what the site states about who runs it, its rules, notices, safety or legal care (for example an operator name, a contact / inquiry page, terms, an official character). Tone: polite Japanese (です・ます調). NEVER use cat-like endings (にゃ, ニャ, にゃん). Good: 「運営者の名前と問い合わせ先が明記されています。」 Bad: 「運営者が明記されているにゃ。」
-   - kuro (黒猫, the fastidious examiner): what the site itself publishes and how it is put together (its own articles, works, data, archives, tools; original content of its own). Tone: plain, short, matter-of-fact spoken Japanese (常体, ending like 〜だ / 〜している / 〜がある). NEVER use cat-like endings (にゃ, ニャ, にゃん), not even once: kuro is a cat but does NOT talk like a cat. Good: 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録している。」 Bad: 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録しているにゃ。」
-   - yomogi (よもぎ猫, the curious explorer): the discovery value of the contents (a niche subject, a handmade feel, a long run the site itself states, a single person's continuing work). Tone: Japanese with cat-like sentence endings (〜にゃ, 〜だにゃ). yomogi is the ONLY cat that ends lines with にゃ. Good: 「店主が一人で15年続けているパン屋だにゃ。」 Bad: 「店主が一人で15年続けているパン屋だ。」 (no cat ending)
+   - shiro (白猫, the watchful guard): what the site states about who runs it, its rules, notices, safety or legal care (for example an operator name, a contact / inquiry page, terms, an official character). Tone: polite Japanese (です・ます調). NEVER use cat-like endings (にゃ, ニャ, にゃん). Good: 「運営者の名前と問い合わせ先が明記されています。」
+   - kuro (黒猫, the fastidious examiner): what the site itself publishes and how it is put together (its own articles, works, data, archives, tools; original content of its own). Tone: plain, short, matter-of-fact spoken Japanese (常体, ending like 〜だ / 〜している / 〜がある). NEVER use cat-like endings (にゃ, ニャ, にゃん), not even once: kuro is a cat but does NOT talk like a cat. Good: 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録している。」 Bad (never write this): 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録しているにゃ。」
+   - yomogi (よもぎ猫, the curious explorer): the discovery value of the contents (a niche subject, a handmade feel, a long run the site itself states, a single person's continuing work). Tone: Japanese with cat-like sentence endings (〜にゃ, 〜だにゃ). yomogi is the ONLY cat that ends lines with にゃ. Good: 「店主が一人で15年続けているパン屋だにゃ。」
 5. Each line is ONE sentence of at most 60 Japanese characters. If the material gives a cat nothing factual to say from its viewpoint, return null for that cat -- never invent, never fall back to a generic line. If no cat has anything, return null for all three.
 6. Adult-oriented sites: keep every line neutral and euphemistic, exactly as factual as for any other site; never reproduce explicit words or describe adult subject matter.
 7. Output ONLY the JSON object of the schema: keys shiro / kuro / yomogi, each a string or null."""
@@ -107,8 +112,8 @@ def validate_comments(obj, rec):
         v = v.strip()
         if len(v) > TEXT_MAX:
             return None, f"{cat} is {len(v)} characters (max {TEXT_MAX})"
-        if cat != "yomogi" and any(e in v for e in CAT_ENDINGS):
-            return None, f"{cat} uses a cat-like ending (にゃ); only yomogi may"
+        if cat != "yomogi" and CAT_ENDING_RE.search(v.rstrip(_TAIL_STRIP)):
+            return None, f"{cat} ends with a cat-like ending (にゃ); only yomogi may"
         n = judge._norm(v)
         if n in descs:
             return None, f"{cat} repeats the listed description"
