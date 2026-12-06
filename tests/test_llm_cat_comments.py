@@ -22,7 +22,8 @@ REC = {"id": "sample-1", "url": "https://example.org/", "name": "手作りパン
        "title": "手作りパンの店", "meta_description": "毎朝焼くパンの紹介",
        "lang": "ja",
        "body_excerpt": "--- page: https://example.org/ ---\n店主が毎朝4時に起きて焼いています。通販はしていません。"
-                       "\n--- page: https://example.org/about ---\n2010年から同じ場所で営業。店主の名前は山田です。",
+                       "\n--- page: https://example.org/about ---\n2010年から同じ場所で営業しています。店主の名前は山田です。"
+                       "問い合わせはメールで受け付けています。",
        "features": {}}
 
 GOOD = {"shiro": "運営者は店主の山田さんで、問い合わせ先も明記されています。",
@@ -31,9 +32,9 @@ GOOD = {"shiro": "運営者は店主の山田さんで、問い合わせ先も�
 
 
 # Verbatim quotes from REC's material (body_excerpt) that support GOOD's lines.
-EV = {"shiro": "2010年から同じ場所で営業。店主の名前は山田です。",
-      "kuro": "店主が毎朝4時に起きて焼いています。",
-      "yomogi": "2010年から同じ場所で営業。"}
+EV = {"shiro": "店主の名前は山田です。問い合わせはメールで受け付けています。",
+      "kuro": "店主が毎朝4時に起きて焼いています。通販はしていません。",
+      "yomogi": "2010年から同じ場所で営業しています。店主の名前は山田です。"}
 
 
 def O(texts, ev=None):
@@ -210,13 +211,13 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn("kuro", ev)
 
     def test_width_whitespace_and_newline_differences_are_absorbed(self):
-        for quote in ("店主が毎朝４時に起きて焼いています。",         # full-width digit
-                      "店主が 毎朝4時に\n起きて焼いています。"):       # spaces / newline
+        for quote in ("店主が毎朝４時に起きて焼いています。通販はしていません。",         # full-width digit
+                      "店主が 毎朝4時に\n起きて焼いています。通販は していません。"):    # spaces / newline
             out, dropped, problem, _ = self.check(O(GOOD, {"kuro": quote}))
             self.assertIn("kuro", out, quote)
-        rec = dict(REC, body_excerpt="Open Source tools\nfor Bakers and more", meta_description=None)
+        rec = dict(REC, body_excerpt="Open Source tools\nfor Bakers and more", meta_description=None)  # 31 chars: short field, may be quoted whole
         out, dropped, _p, _e = self.check(O({"shiro": None, "kuro": "運営者の情報を載せている。", "yomogi": None},
-                                            {"kuro": "ＯＰＥＮ　ｓｏｕｒｃｅ tools for bakers"}), rec)
+                                            {"kuro": "ＯＰＥＮ　ｓｏｕｒｃｅ tools for bakers and more"}), rec)
         self.assertIn("kuro", out)
 
     def test_quote_may_not_span_two_fields(self):
@@ -244,7 +245,7 @@ class EvidenceTests(unittest.TestCase):
 
     def test_evidence_is_exempt_from_text_checks(self):
         # a quote may be over 60 chars, contain 在住 and end in にゃ: it is the site's own wording
-        body = "この店は埼玉県在住の店主が一人で営んでいる小さな店で、毎朝4時から" + "パンを焼き続けているにゃ。" + "あ" * 60
+        body = "この店は埼玉県在住の店主が一人で営んでいる小さな店で、毎朝4時から" + "パンを焼き続けているにゃ。" + "あ" * 120
         rec = dict(REC, body_excerpt=body)
         quote = body[:75]
         self.assertGreater(len(quote), cat_comments.TEXT_MAX)
@@ -254,13 +255,13 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(ev["kuro"], quote)
 
     def test_evidence_may_come_from_title_meta_or_listed_description(self):
-        rec = dict(REC, body_excerpt="x", title="全国の古いパン屋ガイド決定版", meta_description="創業五十年以上の店だけを集めた一覧")
-        for quote in ("創業五十年以上の店だけを集めた一覧", "全国の古いパン屋ガイド決定版", "A small bakery site."):
+        rec = dict(REC, body_excerpt="x", title="全国の古いパン屋を網羅したガイド決定版ページ", description_en="A small bakery site run by one person.", meta_description="創業五十年以上の店だけを集めた一覧のサイト")
+        for quote in ("創業五十年以上の店だけを集めた一覧のサイト", "全国の古いパン屋を網羅したガイド決定版ページ", "A small bakery site run by one person."):
             out, _d, _p, _e = self.check(O(GOOD, {"kuro": quote}), rec)
             self.assertIn("kuro", out, quote)
 
     def test_material_is_what_was_sent_body_beyond_the_limit_does_not_count(self):
-        rec = dict(REC, body_excerpt="あ" * 100 + "店主が毎朝4時に起きて焼いています。")
+        rec = dict(REC, body_excerpt="あ" * 100 + EV["kuro"] + "い" * 100)
         out, dropped, _p, _e = cat_comments.check_comments(O(GOOD), rec, body_limit=100)
         self.assertEqual(dropped["kuro"], "evidence not in material")
         out, dropped, _p, _e = cat_comments.check_comments(O(GOOD), rec, body_limit=1000)
@@ -276,10 +277,114 @@ class EvidenceTests(unittest.TestCase):
             self.assertIn("not written", dropped["shiro"], text)
             self.assertEqual(set(out), {"kuro", "yomogi"})
 
+    def test_length_bounds_are_20_and_150_normalised_characters(self):
+        for n, ok in ((19, False), (20, True), (21, True), (150, True), (151, False)):
+            body = "い" * 400 + ("ろ" * n) + "は" * 400      # long field, so the copy rule is not involved
+            rec = dict(REC, body_excerpt=body)
+            out, dropped, _p, _e = self.check(O(GOOD, {"kuro": "ろ" * n}), rec)
+            self.assertEqual("kuro" in out, ok, n)
+            if not ok:
+                self.assertEqual(dropped["kuro"], "evidence not in material")
+
+    def test_whole_field_copy_is_dropped_but_a_normal_quote_and_a_short_field_pass(self):
+        body = "".join(chr(0x3041 + i % 80) for i in range(140))   # 140 distinct-ish chars, quoted whole
+        rec = dict(REC, body_excerpt=body, meta_description=None, title=None)
+        out, dropped, _p, _e = self.check(O(GOOD, {"kuro": body}), rec)
+        self.assertEqual(dropped["kuro"], "evidence not in material")
+        out, dropped, _p, _e = self.check(O(GOOD, {"kuro": body[:60]}), rec)          # 60/140 < half
+        self.assertIn("kuro", out)
+        out, dropped, _p, _e = self.check(O(GOOD, {"kuro": body[:80]}), rec)          # 80/140 > half
+        self.assertIn("kuro", dropped)
+        short = dict(REC, body_excerpt="", meta_description="毎朝焼くパンの紹介と店主のこだわり集", title=None)
+        out, _d, _p, _e = self.check(O(GOOD, {"kuro": "毎朝焼くパンの紹介と店主のこだわり集"}), short)
+        self.assertNotIn("kuro", out)   # 18 chars < 20 -> too short
+        short = dict(short, meta_description="毎朝焼くパンの紹介と店主のこだわりを集めたページ")  # 25 chars <= 40: quotable whole
+        out, _d, _p, _e = self.check(O(GOOD, {"kuro": "毎朝焼くパンの紹介と店主のこだわりを集めたページ"}), short)
+        self.assertIn("kuro", out)
+
+    def test_absence_regex_covers_the_forbidden_forms_without_false_positives(self):
+        hits = ("確認できません", "確認できない", "明記されていない", "明記されていません", "明記されてはいません",
+                "載っていません", "載っていない", "見当たりません", "見当たらない", "記載がない", "記載がありません",
+                "記載されていない", "書かれていない", "書かれていません", "言及はありません")
+        for h in hits:
+            self.assertTrue(cat_comments.ABSENCE_RE.search("広告の有無は" + h + "。"), h)
+        for ok in ("営業時間を確認できる", "確認ページがある", "料金は明記されています", "広告なしと明記している",
+                   "記載された条文を載せている", "確認できる範囲を示している", "見当たる所を地図で示す"):
+            self.assertIsNone(cat_comments.ABSENCE_RE.search(ok), ok)
+
+    def test_number_not_in_material_drops_only_that_cat(self):
+        out, dropped, problem, _ = self.check(O(GOOD, {}) | {"yomogi": {"text": "1998年から続いているにゃ。", "evidence": EV["yomogi"]}})
+        self.assertEqual(dropped, {"yomogi": "number not in material"})
+        self.assertEqual(set(out), {"shiro", "kuro"})
+
+    def test_numbers_are_normalised_and_unit_numbers_exempt(self):
+        rec = dict(REC, body_excerpt=REC["body_excerpt"] + "\n全国に1,200店舗。２０２０年に開始。")
+        for text in ("1200店舗を紹介している。", "1,200店舗を紹介している。", "２０２０年から続いている。", "2020年から続いている。"):
+            self.assertEqual(cat_comments.missing_numbers(text, cat_comments.material_numbers(rec)), [], text)
+        nums = cat_comments.material_numbers(REC)
+        for text in ("2万6千件を収録している。", "約3億円の規模だ。", "1万件以上ある。"):
+            self.assertEqual(cat_comments.missing_numbers(text, nums), [], text)   # unit notation: not checked
+        self.assertEqual(cat_comments.missing_numbers("43作品と2010年", nums), ["43"])
+        # a digit run must match as a whole number, not as a substring ("10" is not in "2010")
+        self.assertEqual(cat_comments.missing_numbers("10年続いている。", nums), ["10"])
+
+    def test_rewritten_quoted_term_is_dropped_but_a_term_in_the_material_passes(self):
+        rec = dict(REC, body_excerpt=REC["body_excerpt"] + "\nすすたわりの里と呼ばれています。Open Source Bakers Club の会員。")
+        nums = None
+        for text, ok in (("「すすたわり」の里を紹介しているにゃ。", True), ("「すすわたり」の里を紹介しているにゃ。", False),
+                         ("『すすわたり』という名の里にゃ。", False), ("“Open Source Bakers Club” の会員だにゃ。", True),
+                         ('"open source bakers club"の会員だにゃ。', True), ('"Open Source Bakers Society"の会員だにゃ。', False)):
+            obj = O(GOOD)
+            obj["yomogi"] = {"text": text, "evidence": EV["yomogi"]}
+            out, dropped, problem, _ = self.check(obj, rec)
+            self.assertEqual("yomogi" in out, ok, text)
+            if not ok:
+                self.assertEqual(dropped["yomogi"], "quoted term not in material")
+                self.assertEqual(set(out), {"shiro", "kuro"})
+
+    def test_quoted_term_exemptions_ellipsis_newline_and_one_character(self):
+        self.assertEqual(cat_comments.quoted_terms("「あ」と「…の続き」と「ほげ\nふが」と「すすたわり」"), ["すすたわり"])
+        self.assertEqual(cat_comments.quoted_terms('"a..." と "Ab Cd"'), ["abcd"])
+        obj = O(GOOD)
+        obj["kuro"] = {"text": "「材料に無い…」という見出しがある。", "evidence": EV["kuro"]}
+        out, dropped, _p, _e = self.check(obj)
+        self.assertIn("kuro", out)
+
+    def test_cats_with_overlapping_evidence_drop_the_later_cat(self):
+        long_ev = "市ホームページのトップページに掲載するバナー広告を募集しています。"
+        rec = dict(REC, body_excerpt="--- page: https://example.org/ ---\n" + long_ev + "詳しくは担当課へ。" + "あ" * 80)
+        texts = {"shiro": None, "kuro": "バナー広告を募集している。", "yomogi": "広告を募集しているにゃ。"}
+        for other in (long_ev,                                   # identical
+                      long_ev[:20],                              # contained in the earlier cat's quote
+                      long_ev[:25] + "詳しくは担当課へ。"[:0] + "ほげ",   # (not in the material: dropped for that reason)
+                      ):
+            out, dropped, _p, ev = self.check(O(texts, {"kuro": long_ev, "yomogi": other}), rec)
+            self.assertIn("kuro", out)
+            self.assertNotIn("yomogi", out, other)
+        out, dropped, _p, _e = self.check(O(texts, {"kuro": long_ev, "yomogi": long_ev}), rec)
+        self.assertEqual(dropped, {"yomogi": "evidence overlaps another cat"})
+        # the earlier cat is the one kept; contained quote and shared 20-char start are also overlaps
+        out, dropped, _p, _e = self.check(O(texts, {"kuro": long_ev, "yomogi": long_ev[:22]}), rec)
+        self.assertEqual(dropped, {"yomogi": "evidence overlaps another cat"})
+        rec2 = dict(rec, body_excerpt="--- page: https://example.org/ ---\n" + long_ev + "詳しくは担当課へ。" + "あ" * 40
+                    + "\n" + long_ev[:21] + "別の続きの文章がここに入ります。" + "い" * 40)
+        out, dropped, _p, _e = self.check(O(texts, {"kuro": long_ev, "yomogi": long_ev[:21] + "別の続きの文章がここに入ります。"}), rec2)
+        self.assertEqual(dropped, {"yomogi": "evidence overlaps another cat"})
+
+    def test_different_evidence_keeps_both_cats_and_a_dropped_cat_does_not_block(self):
+        out, dropped, _p, _e = self.check(O(GOOD))
+        self.assertEqual((set(out), dropped), (set(cat_comments.CATS), {}))
+        # shiro dropped for another reason -> its evidence does not make kuro / yomogi overlap
+        obj = O(GOOD, {"kuro": EV["shiro"]})
+        obj["shiro"] = {"text": "あ" * 61, "evidence": EV["shiro"]}
+        out, dropped, _p, _e = self.check(obj)
+        self.assertIn("kuro", out)
+        self.assertIn("shiro", dropped)
+
     def test_system_prompt_states_evidence_and_specificity_rules(self):
         s = cat_comments.SYSTEM
         for kw in ("WRITTEN FACTS ONLY", "確認できません", "EVIDENCE", "VERBATIM", "substring",
-                   "市政情報・手続き・防災・観光", "代表電話"):
+                   "市政情報・手続き・防災・観光", "代表電話", "EXACTLY", "DIFFERENT passages"):
             self.assertIn(kw, s, kw)
         item = cat_comments.SCHEMA["properties"]["kuro"]["anyOf"][0]
         self.assertEqual(item["required"], ["text", "evidence"])

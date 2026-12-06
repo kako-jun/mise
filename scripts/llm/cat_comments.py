@@ -45,11 +45,22 @@ CAT_ENDING_RE = re.compile(r"(にゃ|ニャ|にゃん|ニャン)[あぁアァ]*[
 RESIDENCE_RE = re.compile(r"在住")
 TEXT_MAX = 60                     # characters per cat (docs/collection/cat-comments.md: 1 件 60 字程度まで)
 CATS = ("shiro", "kuro", "yomogi")
-EVIDENCE_MIN = 12                 # normalised characters: shorter quotes match anything (a single word proves nothing)
+EVIDENCE_MIN = 20                 # normalised characters, = the lower bound the prompt asks for: shorter quotes match common words
+EVIDENCE_MAX = 150                # normalised characters; the prompt asks for 20-80, so more is a paste, not a quote
+EVIDENCE_COPY_RATIO = 0.5         # a quote taking more than this share of its material field is a whole-field copy ...
+EVIDENCE_COPY_FIELD_MIN = 2 * EVIDENCE_MIN   # ... but only for fields longer than this (a short meta description may be quoted whole)
 EXPECTED_OUTPUT_TOKENS = 600      # dry-run expectation: 3 x (line ~40 chars + quote ~50 chars) + JSON
 # "Not written" sentences state something the material does NOT say (SYSTEM rule 2b); only facts that ARE
 # written may be stated. Matched on the line text only (never on the evidence, which is a verbatim quote).
-ABSENCE_RE = re.compile(r"確認できません|確認できない|明記されてはいません|明記されていません|書かれていません|書かれていない|記載がありません|記載はありません|記載されていません")
+ABSENCE_RE = re.compile(
+    r"確認(?:が)?でき(?:ません|ない|ず|なかった)"
+    r"|(?:明記|記載|記述|掲載|言及)(?:され)?(?:て)?(?:は)?(?:い)?(?:ません|ない|なかった)"
+    r"|(?:明記|記載|記述|掲載|言及)(?:が|は|も)(?:ありません|ない|なし|ありませんでした)"
+    r"|(?:書かれ|載っ|載せられ|記されて)(?:て)?(?:は)?(?:い)?(?:ません|ない|なかった)"
+    r"|見当たり(?:ません|ませんでした)|見当たら(?:ない|なかった)")
+# digit runs (ASCII after NFKC) in a line must exist in the material (cheap catch for hallucinated years / counts)
+NUMBER_RE = re.compile(r"\d+")
+UNIT_CHARS = "万千億"
 
 SYSTEM = """You write the speech-bubble comments of "mise", a small human-curated web directory. In mise's vertical feed, three cats each say ONE short line about what a listed site contains, so visitors can get a feel for the site's contents. You receive ONE listed site at a time, as text that a deterministic fetcher already collected from the site (its top page and possibly sub-pages, shown as "--- page: URL ---" sections). You never browse the web.
 
@@ -63,8 +74,8 @@ GROUND RULES
    - kuro (黒猫, the fastidious examiner): what the site itself publishes and how it is put together (its own articles, works, data, archives, tools; original content of its own). Include ONE concrete particular that only THIS site has: a number or count, or a distinctive named feature taken from the material. If the material has no number, count, proper name, unique feature or original content of THIS site, return null for kuro. A bare list of subject areas (「市政情報・手続き・防災・観光などを掲載している」) and a line with only a switchboard number / FAX / opening hours (「市の代表電話やファクス、開庁時間など役所の基本情報を掲載している」) are FAILURES: return null. Bad: 「市政情報や手続き、防災、観光に関する情報を掲載している。」 Good: 「市内43の公園を地図つきで紹介し、遊具の有無も載せている。」 A hollow line with no particular (「所在地と開庁時間、法人番号を掲載している」 and the like) is a FAILURE; for a public-sector site whose material is only a location / opening hours, return null. Tone: plain, short, matter-of-fact spoken Japanese (常体, ending like 〜だ / 〜している / 〜がある). NEVER use cat-like endings (にゃ, ニャ, にゃん), not even once: kuro is a cat but does NOT talk like a cat. Good: 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録している。」 Bad (never write this): 「1～12月の花や色分けで整理された図鑑で、万葉集の歌240首も収録しているにゃ。」
    - yomogi (よもぎ猫, the curious explorer): the discovery value of the contents (a niche subject, a handmade feel, a long run the site itself states, a single person's continuing work), but ONLY what the material actually says: never add a claim the material lacks (for example 「長年」, 「一人で」, a number of years, or a head-count that is not written there). Tone: Japanese with cat-like sentence endings (〜にゃ, 〜だにゃ). yomogi is the ONLY cat that ends lines with にゃ. Good: 「店主が一人で15年続けているパン屋だにゃ。」
 5. Each line is ONE sentence. AIM FOR ABOUT 40 CHARACTERS per line; 60 characters is an absolute ceiling that must never be exceeded (a line over 60 is discarded). Count the characters and keep clear of the ceiling: a shorter line is always better than one near 60. If the material gives a cat nothing factual to say from its viewpoint, return null for that cat -- never invent, never fall back to a generic line. If no cat has anything, return null for all three: an all-null answer (no comment at all) is a perfectly correct result, so never pad a line just to fill a cat.
-2b. WRITTEN FACTS ONLY. State only what the material says IS there. Never write a sentence about what is NOT written or cannot be confirmed: 「〜と書かれていない」「〜は確認できません」「〜と明記されていない」「〜の記載がありません」 and the like are forbidden (they say something the site never said). If the only thing you could say is an absence, return null for that cat.
-2c. EVIDENCE. Every non-null cat value is an object {"text": the line, "evidence": a VERBATIM quotation, copied character for character from inside <candidate>...</candidate> (title, meta_description, existing description or body_excerpt), 20 to 80 characters, that directly supports the line's fact}. Do not paraphrase, translate, join separate places, or invent the quotation: it is checked by exact substring match against the material, and a line whose evidence is not found there is discarded. The quote is not subject to the length limit or tone rules of rule 5 (it is the site's own wording). If you cannot quote support for a line, return null for that cat.
+2b. WRITTEN FACTS ONLY. State only what the material says IS there. Never write a sentence about what is NOT written or cannot be confirmed: 「〜と書かれていない」「〜は確認できません」「〜と明記されていない」「〜の記載がありません」「〜は載っていません」「〜は見当たりません」 and the like are forbidden (they say something the site never said). If the only thing you could say is an absence, return null for that cat.
+2c. EVIDENCE. Every non-null cat value is an object {"text": the line, "evidence": a VERBATIM quotation, copied character for character from inside <candidate>...</candidate> (title, meta_description, existing description or body_excerpt), 20 to 80 characters (never more than 150, and never a whole page or paragraph: quote only the phrase that proves the line), that directly supports the line's fact}. Do not paraphrase, translate, join separate places, or invent the quotation: it is checked by exact substring match against the material, and a line whose evidence is not found there is discarded. Every number (digits) in a line must also appear in the material, otherwise the line is discarded. A term you put inside 「」 『』 or \"\" must be spelled EXACTLY as in the material (never correct, reword or re-read a name), otherwise the line is discarded. Different cats must quote DIFFERENT passages: if two cats would rest on the same passage, the later one (shiro, kuro, yomogi order) is discarded, so return null for it unless it has its own passage. The quote is not subject to the length limit or tone rules of rule 5 (it is the site's own wording). If you cannot quote support for a line, return null for that cat.
 5b. PRIVACY. Never write the residence, address, employer, workplace, occupation, age, family, e-mail address or social-media account name of an individual operator (a person who is not a corporation), even when the site shows it (「埼玉県上尾市在住の個人が…」 and 「都内在住のWebプログラマ…」 are FAILURES; never use 在住 about a person). Write only what the site contains and the stance of its operation (personally run, non-profit, ad-free and the like). Public bodies, companies, and authors named as public figures may be named.
 6. Adult-oriented sites: keep every line neutral and euphemistic, exactly as factual as for any other site; never reproduce explicit words or describe adult subject matter.
 7. Output ONLY the JSON object of the schema: keys shiro / kuro / yomogi, each {"text": ..., "evidence": ...} or null."""
@@ -120,6 +131,68 @@ def material_text(rec, body_limit=judge.BODY_LIMIT):
     return [norm_evidence(defang(f)) for f in fields if isinstance(f, str) and f.strip()]
 
 
+def _digits_view(s):
+    """NFKC, thousands commas removed ("1,200" -> "1200")."""
+    return re.sub(r"(?<=\d),(?=\d)", "", unicodedata.normalize("NFKC", s))
+
+
+def material_numbers(rec, body_limit=judge.BODY_LIMIT):
+    """Every digit run in the material fields handed to the model (see material_text)."""
+    fields = [(rec.get("body_excerpt") or "")[:body_limit], rec.get("meta_description"), rec.get("title"),
+              rec.get("description_ja"), rec.get("description_en")]
+    return {n for f in fields if isinstance(f, str) for n in NUMBER_RE.findall(_digits_view(defang(f)))}
+
+
+def missing_numbers(text, nums):
+    """Digit runs of `text` absent from the material's numbers. Numbers written with 万 / 千 / 億 next to them
+    ("2万6千件") are not checked (the material may spell the same quantity differently)."""
+    v = _digits_view(text)
+    bad = []
+    for m in NUMBER_RE.finditer(v):
+        before = v[m.start() - 1] if m.start() else ""
+        after = v[m.end()] if m.end() < len(v) else ""
+        if before in UNIT_CHARS and before or after in UNIT_CHARS and after:
+            continue
+        if m.group() not in nums:
+            bad.append(m.group())
+    return bad
+
+
+# Terms the line puts in quotation marks are claimed to be the site's own words: they must be in the material.
+QUOTED_RE = re.compile(r"「([^「」]*)」|『([^『』]*)』|\"([^\"]*)\"|“([^“”]*)”")
+ELLIPSIS_RE = re.compile(r"…|⋯|\.\.\.|\n")
+QUOTED_MIN = 2                    # normalised characters; a one-character 「」 is a symbol, not a term
+EVIDENCE_PREFIX_SHARED = 20       # two cats whose evidence starts with the same 20+ characters used the same passage
+
+
+def quoted_terms(text):
+    """The terms of `text` inside 「」 『』 "" “”, as normalised strings. Not checked (skipped): terms with an
+    ellipsis / line break (an abridged quotation) and terms shorter than QUOTED_MIN."""
+    out = []
+    for m in QUOTED_RE.finditer(text):
+        raw = next(g for g in m.groups() if g is not None)
+        if ELLIPSIS_RE.search(raw):
+            continue
+        t = norm_evidence(raw)
+        if len(t) >= QUOTED_MIN:
+            out.append(t)
+    return out
+
+
+def evidence_overlap(a, b):
+    """Normalised quotes a, b come from the same passage: equal, one inside the other, or a shared 20+ char start."""
+    return a in b or b in a or (len(a) >= EVIDENCE_PREFIX_SHARED and len(b) >= EVIDENCE_PREFIX_SHARED
+                                and a[:EVIDENCE_PREFIX_SHARED] == b[:EVIDENCE_PREFIX_SHARED])
+
+
+def evidence_ok(q, mats):
+    """q (normalised) is 20-150 characters, sits inside ONE material field, and is not (most of) that field."""
+    if not EVIDENCE_MIN <= len(q) <= EVIDENCE_MAX:
+        return False
+    return any(q in m and not (len(m) > EVIDENCE_COPY_FIELD_MIN and len(q) > EVIDENCE_COPY_RATIO * len(m))
+               for m in mats)
+
+
 def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
     """-> (comments {cat: text}, dropped {cat: reason}, problem | None, evidence {cat: quote}).
 
@@ -127,7 +200,7 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
     verbatim quote from the material). Structural faults (not an object, the three keys missing / extra, a
     value that is neither null nor an object with a non-empty string `text`, including the pre-evidence
     format where the value is a bare string) make the whole site invalid: comments == {} / dropped == {}
-    and problem is set. Per-cat faults (evidence missing / shorter than EVIDENCE_MIN / not a substring of
+    and problem is set. Per-cat faults (evidence missing / outside EVIDENCE_MIN..EVIDENCE_MAX characters / a whole-field copy / not a substring of
     the material after normalisation, a sentence about what is NOT written, over TEXT_MAX characters, a cat-like ending on shiro / kuro, 在住, a repeat of the
     listed description, a repeat of a cat already kept) drop ONLY that cat: its text is not returned, the
     other cats' valid lines stay, and the reason is recorded in `dropped`. Cats are checked in CATS
@@ -145,8 +218,9 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
                               or not v["text"].strip()):
             return {}, {}, f"{cat} must be null or an object with a non-empty string text", {}
     mats = material_text(rec, body_limit)
+    nums = material_numbers(rec, body_limit)
     descs = {judge._norm(d) for d in (rec.get("description_ja"), rec.get("description_en")) if d and d.strip()}
-    out, dropped, seen, evid = {}, {}, set(), {}
+    out, dropped, seen, evid, kept_q = {}, {}, set(), {}, []
     for cat in CATS:
         item = obj[cat]
         if item is None:
@@ -155,10 +229,14 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
         quote = item.get("evidence")
         n = judge._norm(v)
         q = norm_evidence(quote) if isinstance(quote, str) else ""
-        if len(q) < EVIDENCE_MIN or not any(q in m for m in mats):
+        if not evidence_ok(q, mats):
             dropped[cat] = "evidence not in material"
         elif ABSENCE_RE.search(v):
             dropped[cat] = "states what is not written (確認できません etc.)"
+        elif missing_numbers(v, nums):
+            dropped[cat] = "number not in material"
+        elif any(not any(t in m for m in mats) for t in quoted_terms(v)):
+            dropped[cat] = "quoted term not in material"
         elif len(v) > TEXT_MAX:
             dropped[cat] = f"{len(v)} characters (max {TEXT_MAX})"
         elif RESIDENCE_RE.search(v):
@@ -169,8 +247,11 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
             dropped[cat] = "repeats the listed description"
         elif n in seen:
             dropped[cat] = "repeats another cat's line"
+        elif any(evidence_overlap(q, k) for k in kept_q):
+            dropped[cat] = "evidence overlaps another cat"
         else:
             seen.add(n)
+            kept_q.append(q)
             out[cat] = v
             evid[cat] = quote.strip()
     return out, dropped, None, evid
