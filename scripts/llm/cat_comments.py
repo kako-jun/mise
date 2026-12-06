@@ -60,6 +60,47 @@ ABSENCE_RE = re.compile(
     r"|見当たり(?:ません|ませんでした)|見当たら(?:ない|なかった)"
     r"|(?:示さ|触れられ)(?:れ)?(?:て)?(?:は)?(?:い)?(?:ません|ない|なかった)|示されず"
     r"|読み取れ(?:ません|ない)|(?:わか|分か)りません|(?:は|が)不明|不明(?:です|だ|である)")
+# Round 5 (#307): further mechanical checks on the line text (never on the evidence).
+# Sentence end of a line: optional copula / cat ending, then punctuation. Hedges are matched in predicate
+# position only, so "かもめ", "ひかも…", "感じる展示", "男らしい…" (a proper name) are not hit.
+_END = r"(?:だ|です|である|ね|よ|にゃ|ニャ|にゃん|ニャン|にゃあ)*[…。.!！?？ー〜~、,\s」』）)]*$"
+HEDGE_RE = re.compile(
+    r"な感じ|感じが(?:する|します)|感じ" + _END                          # 「〜な感じ」「〜感じだにゃ」
+    + r"|かも(?:しれ|知れ)|かも" + _END                                   # 「かもしれない」「かもにゃ」「かも。」
+    + r"|(?<=[るたいうくつぬむぶぐす])らしい" + _END                      # 「更新しているらしい」 (not 男らしい…)
+    + r"|よう(?:だ|です)(?!い)|と思われ|みたい(?:だ|です|な)|みたい" + _END + r"|ではないか(?!ら)")
+# "ではなく" / "はなく" ("広告はなく、…"): the line talks about what the site is NOT / lacks. Conservative:
+# every such line is dropped (docs/collection/cat-comments.md). Plain "広告なし" is not hit.
+NEGATION_RE = re.compile(
+    r"(?:では|は)なく|ない運営|(?:記載|掲載|明記|記述)(?:が|は)?(?:なく|なし)|(?:記載|掲載|明記|記述)されておらず")
+INCIDENT_RE = re.compile(r"漏えい|漏洩|流出|不祥事|不正アクセス|逮捕|訃報|死亡|被害")
+VAGUE_RE = re.compile(r"多様な|幅広い|さまざまな|様々な|多彩な|豊富な|充実")
+LATIN_RUN_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
+KATAKANA_RUN_RE = re.compile(r"[ァ-ヶー]{4,}")
+KATAKANA_LATIN_RE = re.compile(r"[ァ-ヶー]+[A-Za-z]+")     # one word mixing both ("ケottke")
+KATAKANA_NAME_MIN = 4
+SHORT_LATIN_RE = re.compile(r"[a-z]{1,3}[0-9]?")           # "km", "pdf", "m2": too common to be a name
+
+
+def names_not_in_material(text, mats):
+    """Latin words and katakana words (4+ chars) of `text` that no material field contains (NFKC, casefolded,
+    whitespace-free on both sides), plus words mixing katakana and Latin letters that the material lacks
+    verbatim. Hiragana / kanji are never checked."""
+    v = unicodedata.normalize("NFKC", text)
+    bad = []
+    for m in KATAKANA_LATIN_RE.finditer(v):
+        if norm_evidence(m.group()) not in "\0".join(mats):
+            bad.append(m.group())
+    for m in LATIN_RUN_RE.finditer(v):
+        w = m.group()
+        if not SHORT_LATIN_RE.fullmatch(w) and not any(norm_evidence(w) in f for f in mats):
+            bad.append(w)
+    for m in KATAKANA_RUN_RE.finditer(v):
+        if not any(m.group() in f for f in mats):
+            bad.append(m.group())
+    return bad
+
+
 # digit runs (ASCII after NFKC) in a line must exist in the material (cheap catch for hallucinated years / counts)
 NUMBER_RE = re.compile(r"\d+")
 UNIT_CHARS = "万千億"
@@ -78,6 +119,11 @@ GROUND RULES
 5. Each line is ONE sentence. AIM FOR ABOUT 40 CHARACTERS per line; 60 characters is an absolute ceiling that must never be exceeded (a line over 60 is discarded). Count the characters and keep clear of the ceiling: a shorter line is always better than one near 60. If the material gives a cat nothing factual to say from its viewpoint, return null for that cat -- never invent, never fall back to a generic line. If no cat has anything, return null for all three: an all-null answer (no comment at all) is a perfectly correct result, so never pad a line just to fill a cat.
 2b. WRITTEN FACTS ONLY. State only what the material says IS there. Never write a sentence about what is NOT written or cannot be confirmed: 「〜と書かれていない」「〜は確認できません」「〜と明記されていない」「〜の記載がありません」「〜は載っていません」「〜は見当たりません」 and the like are forbidden (they say something the site never said). If the only thing you could say is an absence, return null for that cat.
 2c. EVIDENCE. Every non-null cat value is an object {"text": the line, "evidence": a VERBATIM quotation, copied character for character from inside <candidate>...</candidate> (title, meta_description, existing description or body_excerpt), 20 to 80 characters (never more than 150, and never a whole page or paragraph: quote only the phrase that proves the line), that directly supports the line's fact}. Do not paraphrase, translate, join separate places, or invent the quotation: it is checked by exact substring match against the material, and a line whose evidence is not found there is discarded. Every number (digits) in a line must also appear in the material, otherwise the line is discarded. A term you put inside 「」 『』 or \"\" must be spelled EXACTLY as in the material (never correct, reword or re-read a name), otherwise the line is discarded. Different cats must quote DIFFERENT passages: if two cats would rest on the same passage, the later one (shiro, kuro, yomogi order) is discarded, so return null for it unless it has its own passage. The quote is not subject to the length limit or tone rules of rule 5 (it is the site's own wording). If you cannot quote support for a line, return null for that cat.
+2d. NO GUESSING. Never hedge: 「〜な感じ」「〜感じだ」「〜かも」「〜かもしれない」「〜らしい」「〜ようだ」「〜ようです」「〜と思われる」「〜みたい」「〜ではないか」 are forbidden (a line containing one is discarded). State what the material says, flatly, or return null. Bad: 「古い記録が多い感じだにゃ。」「詳しく分かるかもにゃ。」
+2e. NO NEGATIVE PHRASING. Do not explain the site by what it is NOT or lacks: 「〜はなく」「〜ではなく」「〜ない運営」「記載はなく」「掲載はなく」 are forbidden (a line containing 「はなく」「ではなく」 is discarded). Say what the site IS or has, in a positive sentence. Bad: 「広告の掲載や営利目的の記載はなく、…」「広告を掲載しない運営ではなく、市のホームページとして…」 (a plainly stated site fact such as 「広告なしと明記している」 is fine).
+2f. NO INCIDENTS. Do not feature an announcement of an incident as the site's characteristic: personal-data leaks (漏えい・流出), accidents, scandals (不祥事), unauthorized access, lawsuits, arrests, disaster damage (被害), obituaries (訃報・死亡). That cat picks a different fact or returns null. (Lines containing those words are discarded.)
+2g. NO VACUOUS GENERALITIES. Words like 「多様な」「幅広い」「さまざまな」「多彩な」「豊富な」「充実」 and verbs like 「まとめている」「を扱っている」「を掲載している」 alone say nothing: a line needs a concrete proper name, number or distinctive feature of THIS site (lines with those adjectives are discarded). Bad: 「多様な機能を持つ。」「トップページや観光・移住などの案内をまとめている。」
+2h. NAMES AND FAITHFULNESS. Copy names, Latin words and katakana words (4+ characters) exactly as spelled in the material; never retype, translate, transliterate, abbreviate or mix scripts inside one word (a Latin word or a katakana word of 4+ characters that is not in the material, or one mixing katakana and Latin letters like 「ケottke」, discards the line). Reflect the evidence's wording exactly: do not add a subject, a period (「中学時代」), a feeling or a source (「思い出が寄せられている」) that the evidence does not contain.
 5b. PRIVACY. Never write the residence, address, employer, workplace, occupation, age, family, e-mail address or social-media account name of an individual operator (a person who is not a corporation), even when the site shows it (「埼玉県上尾市在住の個人が…」 and 「都内在住のWebプログラマ…」 are FAILURES; never use 在住 about a person). Write only what the site contains and the stance of its operation (personally run, non-profit, ad-free and the like). Public bodies, companies, and authors named as public figures may be named.
 6. Adult-oriented sites: keep every line neutral and euphemistic, exactly as factual as for any other site; never reproduce explicit words or describe adult subject matter.
 7. Output ONLY the JSON object of the schema: keys shiro / kuro / yomogi, each {"text": ..., "evidence": ...} or null."""
@@ -252,6 +298,16 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
             dropped[cat] = "number not in material"
         elif any(not any(t in m for m in mats_name) for t in quoted_terms(v)):
             dropped[cat] = "quoted term not in material"
+        elif NEGATION_RE.search(v):
+            dropped[cat] = "states what is not written (はなく / ではなく etc.)"
+        elif HEDGE_RE.search(v):
+            dropped[cat] = "hedged"
+        elif INCIDENT_RE.search(v):
+            dropped[cat] = "incident"
+        elif VAGUE_RE.search(v):
+            dropped[cat] = "vague"
+        elif names_not_in_material(v, mats_name):
+            dropped[cat] = "name not in material"
         elif len(v) > TEXT_MAX:
             dropped[cat] = f"{len(v)} characters (max {TEXT_MAX})"
         elif RESIDENCE_RE.search(v):

@@ -423,6 +423,82 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(item["required"], ["text", "evidence"])
 
 
+class Round5RuleTests(unittest.TestCase):
+    """#307 round 5: hedging / negative phrasing / incidents / vague words / names missing from the material."""
+
+    def reason(self, text, rec=None, cat="kuro"):
+        """The drop reason for one line of `cat` (its evidence is a valid quote), or None if kept."""
+        obj = O({"shiro": None, "kuro": None, "yomogi": None, cat: text})
+        out, dropped, problem, _ = cat_comments.check_comments(obj, rec or REC)
+        self.assertIsNone(problem)
+        return dropped.get(cat)
+
+    def test_hedged_lines_are_dropped(self):
+        for t in ("毎朝焼くパンの記録が多い感じだにゃ。", "詳しく分かるかもにゃ。", "毎朝パンを焼いている店かも。",
+                  "毎朝パンを焼いているかもしれない。", "毎朝のパンが並ぶ感じです。", "手作りな感じのパン屋だ。",
+                  "毎朝パンを焼いているらしい。", "毎朝パンを焼いているようだ。", "毎朝パンを焼いているようです。",
+                  "毎朝パンを焼いていると思われる。", "毎朝パンを焼いているみたいだ。", "毎朝焼いているのではないか。"):
+            self.assertEqual(self.reason(t), "hedged", t)
+
+    def test_non_hedged_lookalikes_are_kept(self):
+        for t in ("かもめ食堂のパンを毎朝焼いている。", "ひかもパンを毎朝焼いている。", "鴨肉のパンを毎朝焼いている。",
+                  "毎朝焼くパンの香りを感じる展示がある。", "男らしい店主のパンを毎朝焼いている。",
+                  "毎朝焼くパンの写真がある。", "きょうだいで毎朝焼いている。"):
+            self.assertIsNone(self.reason(t), t)
+
+    def test_negative_phrasing_is_dropped_but_plain_facts_are_kept(self):
+        for t in ("広告の掲載や営利目的の記載はなく、写真の著作権は店主にある。",
+                  "広告を掲載しない運営ではなく、店のホームページとして毎朝焼いている。",
+                  "広告の記載なしで、毎朝焼いている。", "広告は掲載されておらず、毎朝焼いている。"):
+            self.assertEqual(self.reason(t), "states what is not written (はなく / ではなく etc.)", t)
+        rec = dict(REC, body_excerpt=REC["body_excerpt"] + "このサイトは完全に広告なしで運営しています。")
+        obj = O({"shiro": "広告なしと明記して運営している。", "kuro": None, "yomogi": None},
+                {"shiro": "このサイトは完全に広告なしで運営しています。"})
+        out, dropped, _p, _e = cat_comments.check_comments(obj, rec)
+        self.assertEqual((out, dropped), ({"shiro": "広告なしと明記して運営している。"}, {}))
+
+    def test_incident_lines_are_dropped(self):
+        for t in ("メールアドレスの漏えいについて重要なお知らせを掲載している。", "個人情報の流出を報告している。",
+                  "不正アクセスの経緯を載せている。", "被害の記録を毎朝まとめている。", "訃報を掲載している。"):
+            self.assertEqual(self.reason(t), "incident", t)
+        self.assertIsNone(self.reason("毎朝4時から焼くパンを並べている。"))
+
+    def test_vague_lines_are_dropped(self):
+        for t in ("多様な機能を持つ。", "幅広い内容を扱う。", "さまざまなパンを紹介している。", "多彩な品揃えだ。",
+                  "豊富な記事がある。", "内容が充実している。"):
+            self.assertEqual(self.reason(t), "vague", t)
+
+    def test_names_must_be_in_the_material(self):
+        rec = dict(REC, body_excerpt=REC["body_excerpt"] + "Jason Kottke runs kottke.org. Hacker News と NGC2403 と GreenPad "
+                   "のカタログ。パンデミックの記録。", name="手作りパンの店")
+        ev = {"kuro": "Jason Kottke runs kottke.org. Hacker News と NGC2403 と GreenPad のカタログ。"}
+
+        def r(t):
+            out, dropped, _p, _e = cat_comments.check_comments(
+                O({"shiro": None, "kuro": t, "yomogi": None}, ev), rec)
+            return dropped.get("kuro")
+        # kept: Latin / katakana names present in the material (case and width differences are absorbed)
+        for t in ("Hacker News の話題を集めている。", "ＮＧＣ２４０３のカタログがある。", "GreenPad の説明がある。",
+                  "jason kottke が運営している。", "パンデミックの記録を載せている。", "pdf 版が毎朝更新される。"):
+            self.assertIsNone(r(t), t)
+        # dropped: a name absent from the material, a katakana name absent, a katakana+Latin mixed word
+        self.assertEqual(r("Hacker Newz の話題を集めている。"), "name not in material")
+        self.assertEqual(r("NGCX のカタログがある。"), "name not in material")
+        self.assertEqual(r("ジェイソン・ケottke本人が運営している。"), "name not in material")
+        self.assertEqual(r("ケottke本人が運営している。"), "name not in material")
+        self.assertEqual(r("プログラミングの話を載せている。"), "name not in material")
+        # a mixed word spelled the same in the material is fine; hiragana / kanji are never checked
+        rec2 = dict(rec, body_excerpt=rec["body_excerpt"] + "店名のケottke とは別人です、と書かれている。")
+        out, dropped, _p, _e = cat_comments.check_comments(O({"shiro": None, "kuro": "ケottke が運営している。",
+                                                              "yomogi": None}, {"kuro": "店名のケottke とは別人です、と書かれている。"}), rec2)
+        self.assertNotIn("kuro", dropped)
+
+    def test_system_prompt_states_round5_rules(self):
+        for kw in ("NO GUESSING", "感じ", "かもしれない", "NO NEGATIVE PHRASING", "ではなく", "NO INCIDENTS", "漏えい",
+                   "NO VACUOUS", "多様な", "まとめている", "NAMES AND FAITHFULNESS", "ケottke", "evidence does not contain"):
+            self.assertIn(kw, cat_comments.SYSTEM, kw)
+
+
 def _gen(case, **over):
     tmp = tempfile.mkdtemp()
     argv = ["inputs.jsonl", "--var-dir", os.path.join(tmp, "var"),
