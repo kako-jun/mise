@@ -674,6 +674,47 @@ class Round9StaleLineTests(unittest.TestCase):
             "利用目的をお知らせした上で個人情報を集めると定めています。",
             "2024年4月1日現在の個人情報の方針を掲載しています。"), cat="shiro")
 
+    def test_shiro_reuse_policy_survives_a_link_mention(self):
+        kept = ("他サイトからのリンクは条件付きで自由に設定でき、著作物の無断複製・転用は認められないと明記されています。",
+                "転載には町の許可が必要で、リンクは自由に行えると明記しています。",
+                "二次利用は不可ですが、リンクは原則自由としています。")
+        self.check(None, kept, cat="shiro")
+        self.check("site operation", kept)   # shiro only
+        self.check("site operation", ("リンクは原則自由で、承認の連絡は不要と明記されています。",
+                                      "著作権・リンク等の専用ページがあります。"), cat="shiro")
+
+    def test_area_that_describes_the_land_passes(self):
+        self.check(None, ("村の総面積は537.29km2で、その96%を山林が占めている。",
+                          "総面積は182.38平方キロメートルで、淡路島の約30.6％を占める。",
+                          "面積は2,177.61平方kmで日本一大きな市だ。"))
+        self.check("statistics", ("面積110.36平方kmで、海岸総延長は43kmだ。",
+                                  "人口80,858人、面積は2,177.61平方kmで日本一大きな市だ。",
+                                  "1,283世帯で、面積の9割を山林が占める。"))
+
+    def test_recent_matters_that_slipped(self):
+        self.check("time-bound", (
+            "令和11年に創立150周年を迎える予定だ。", "完了報告の期限が延長された。", "あいぽっくの休館に伴う窓口移転がある。",
+            "龍源寺間歩の休場を載せている。", "町長の11月のあいさつを載せている。", "立候補予定者説明会の案内がある。",
+            "ぎんざんカートの運行変更がある。", "バスを令和8年10月1日から市内全域で運行している。",
+            "2027年鉄道カレンダー配布の案内がある。", "「LOVEラジオ2026」公開収録の案内がある。"))
+        self.check(None, (
+            "町長のあいさつに町の名の由来がある。", "平成10年4月から運行している巡回バス「ふれあい号」がある。",
+            "施設の休館日を一覧にしている。", "鉄道カレンダーの原画300点を収蔵している。", "返却期限を本ごとに調べられる。"))
+
+    def test_history_with_month_or_long_ago(self):
+        self.check(None, ("1954年4月に市制を施行した。", "明治22年4月の町村制で生まれた村だ。", "400年前から開催される祭りがある。"))
+        self.check("time-bound", ("2026年4月に協定を締結した。", "公民館で祭りが開催される。"))
+
+    def test_site_boilerplate_that_slipped(self):
+        self.check("site operation", (
+            "掲載される情報は、予告なしに変更または削除されることがあります。", "当サイトは大山町役場が管理・運営をしています。",
+            "外部サイトの内容に町は責任を負わないとしています。"), cat="shiro")
+        self.check(None, ("役場が管理する棚田の記録がある。", "投稿の掲載責任を筆者が負う同人誌の目録がある。"))
+
+    def test_population_listing_that_slipped(self):
+        self.check("statistics", ("ふるさと納税や町の人口も見られる。", "見どころや人口、財政などの資料編を掲載している。"))
+        self.check(None, ("人口問題の研究所で、人口、財政の論文を公開している。", "野鳥の数が見られる関係人口の記録がある。"))
+
     def test_incident_extension_goes_through_check_comments(self):
         r = Round5RuleTests.reason
         for t in ("不適正な表示のお詫びを載せている。", "職員の懲戒処分を公表している。", "書類の誤送付を報告している。"):
