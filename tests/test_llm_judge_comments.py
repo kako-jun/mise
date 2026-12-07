@@ -173,6 +173,14 @@ class VerdictTests(unittest.TestCase):
                                         "yomogi": None}, {"shiro": "x"})
             self.assertIsNone(got, code)
 
+    def test_prompt_units_undated_statistics_and_incidents(self):
+        s = jc.SYSTEM
+        self.assertNotIn("「面積は28.96k㎡だ」", s)
+        for kw in ("「k㎡」 itself is CORRECT", "a missing date alone is never a reason to drop",
+                   "told without that date as if it were the current figure", "accident, arrest, lawsuit, obituary",
+                   "unauthorized access", "交通事故防止の啓発"):
+            self.assertIn(kw, s, kw)
+
     def test_check_verdicts(self):
         lines = {"shiro": "x"}
         ok, problem = jc.check_verdicts({"shiro": K, "kuro": None, "yomogi": None}, lines)
@@ -360,6 +368,30 @@ class CacheAndMoneyTests(Base):
         self.assertEqual(self.run_main(die_on_poll, "--today", "2020-01-02"), 2)
         self.assertEqual(self.run_main(fake, "--batch-resume", "batch_fake"), 0)
         self.assertIn("judging as of 2020-01-02", self.stderr)
+        self.assertEqual(set(self.judged()["a"]["comments"]), {"shiro", "yomogi"})
+
+    def test_resume_with_another_today_stops_before_any_call(self):
+        self.write([row("a")], [inp("a")])
+        fake = Fake({"a": VERDICT})
+
+        def die_on_poll(method, url, body=None, raw=False):
+            if method == "GET":
+                raise SystemExit("network error")
+            return fake(method, url, body, raw)
+        self.assertEqual(self.run_main(die_on_poll, "--today", "2020-01-02"), 2)
+        os.remove(self.out)
+        with open(self.ledger, "rb") as f:
+            ledger = f.read()
+
+        def no_call(*a, **k):
+            self.fail("the API was called")
+        with self.assertRaisesRegex(SystemExit, "sent with --today 2020-01-02"):
+            self.run_main(no_call, "--batch-resume", "batch_fake", "--today", "2020-01-03")
+        self.assertFalse(os.path.exists(self.out))
+        with open(self.ledger, "rb") as f:
+            self.assertEqual(f.read(), ledger)
+        # the batch is still resumable with the date it was sent with
+        self.assertEqual(self.run_main(fake, "--batch-resume", "batch_fake", "--today", "2020-01-02"), 0)
         self.assertEqual(set(self.judged()["a"]["comments"]), {"shiro", "yomogi"})
 
     def test_budget_stop_before_any_call(self):

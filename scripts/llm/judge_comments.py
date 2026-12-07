@@ -8,7 +8,7 @@ cat_comments.py cannot tell that a line twists the material or is no longer true
 
 Today's date (--today, default the local date of the run) is part of the instructions, hence of the cache key:
 to fill in unjudged sites on a later day at $0 for the rest, pass the same --today again. --batch-resume takes
-the date from the batch's state file.
+the date from the batch's state file; a different --today with it is refused.
 
 --out has the schema of the generation results, so export_comment_sql.py reads it unchanged. A dropped cat
 leaves `comments` (and `evidence`) and gets `dropped[cat] = "judge: <code>"`. A site that could not be
@@ -45,6 +45,7 @@ INPUT
 KEEP (keep=true, code="ok") when the material really says it, the Japanese is understandable, and it is not wrong as of today. All of these are fine:
 - something that could be said of many sites; a guide to subject areas or an entrance to something; the city emblem or flower; where the place is; social-media accounts; a public-relations magazine; how the site itself works; a greeting or motto reported as such; a repeat of the description or of another cat's line
 - a statistic that states its date (「2026年11月末現在の人口は3,298人」 is correct however long ago that month is)
+- a statistic without a date, when the material gives no date for it or the date it gives is recent (a missing date alone is never a reason to drop)
 - a past fact told as past (「1998年に開館した」「2025年に祭りが開かれた」)
 - news or recruitment that is still valid today
 Good lines (keep):
@@ -56,10 +57,10 @@ The cat's tone (polite です・ます, plain 常体, or an ending in にゃ) is
 
 DROP (keep=false) with the one code that fits best:
 - unsupported: the material does not say it; a number, name or relation is mixed up (a figure of one thing given to another, a wrong subject); or the line exaggerates or reverses what the material means. An impression or evaluation that overstates the facts is unsupported too. Bad: 「日本一の桜並木だ」 when the material says 県内有数; 「届出が必要だ」 when the material says it is optional.
-- unclear: the Japanese is broken, the meaning does not come across, or a unit is garbled. Bad: 「面積は28.96k㎡だ」
+- unclear: the Japanese is broken, the meaning does not come across, or a unit is garbled. Bad: 「人口は3,298人世帯だ」「面積は28.96平方k㎡mだ」. 「k㎡」 itself is CORRECT (a normal way to write square kilometres on Japanese municipal sites).
 - meta: the writer's own narration about its input leaked into the line. Bad: 「本文から判断できる範囲で個人運営だ」「確認できる範囲では広告なしです」
-- outdated: no longer true as of TODAY'S DATE: recruitment or applications past their deadline told as open (「職員を募集中」 when the material's deadline is before today), an event that is already over told as upcoming, something that has ended told as continuing.
-- incident: an announcement of an incident (apology, scandal, data leak, improper handling, disciplinary action) presented as the site's feature. Bad: 「個人情報の漏えいのお詫びを掲載している」
+- outdated: no longer true as of TODAY'S DATE: recruitment or applications past their deadline told as open (「職員を募集中」 when the material's deadline is before today), an event that is already over told as upcoming, something that has ended told as continuing, a statistic whose date in the material is old told without that date as if it were the current figure.
+- incident: an announcement of an incident (apology, scandal, data leak, unauthorized access, improper handling, disciplinary action, accident, arrest, lawsuit, obituary) presented as the site's feature. Bad: 「個人情報の漏えいのお詫びを掲載している」. What is not such an announcement is NOT dropped for merely naming these things: accident-prevention or security awareness material (「交通事故防止の啓発ページがある」), a site whose subject is them.
 
 WHEN IN DOUBT: if the material backs the line, keep it; if it does not, drop it. Judge each line on its own.
 
@@ -242,9 +243,14 @@ def main(argv=None, http_fn=None):
         if _same_file(a.out, a.results) or _same_file(a.out, a.inputs):
             raise SystemExit("--out must not be --results or --inputs (they are only read)")
     a.cache_dir = os.path.join(a.var_dir, "judge-comment-cache")
-    if not a.today and a.batch_resume:     # the date the batch was sent with, even if resumed another day
+    if a.batch_resume:     # the date the batch was sent with, even if resumed another day
         state = judge.read_state(os.path.join(a.var_dir, JudgeGen.state_name, a.batch_resume + ".json"))
-        a.today = (state or {}).get("today")
+        sent = (state or {}).get("today")
+        if sent and a.today and a.today != sent:
+            # every key would differ: the paid results would be thrown away and the sites paid for again
+            raise SystemExit(f"batch {a.batch_resume} was sent with --today {sent}, not {a.today}; "
+                             "resume without --today (or with that date)")
+        a.today = a.today or sent
     a.today = a.today or datetime.date.today().isoformat()
     print(f"judging as of {a.today} (--today)", file=sys.stderr)
     with open(a.results, encoding="utf-8") as f:
