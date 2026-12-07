@@ -530,8 +530,8 @@ def validate_comments(obj, rec, body_limit=judge.BODY_LIMIT):
     return (None, problem) if problem else (comments, None)
 
 
-def build_params(model, user_text, max_tokens, cache_ttl):
-    params = judge.build_params(model, SYSTEM, SCHEMA, user_text, max_tokens, None, cache_ttl)
+def build_params(model, user_text, max_tokens, cache_ttl, system=SYSTEM, schema=SCHEMA):
+    params = judge.build_params(model, system, schema, user_text, max_tokens, None, cache_ttl)
     th = llm_pipeline.thinking_param(model, True)   # thinking off: the answer is three short lines
     if th:
         params["thinking"] = th
@@ -567,12 +567,14 @@ class CommentLedger(judge.Ledger):
 def ensure_ledger_ready(gen, a):
     """Start-up guard for this stage's own state. judge.Ledger.ensure_ready watches judge's state dirs
     (the given cache dir and var/llm-batches), but this stage keeps its batch state in
-    var/cat-comment-batches: if the ledger vanished while that state remains, recreating the ledger as
+    var/cat-comment-batches (and judge_comments.py in its own `state_name` dir): if the ledger vanished while that state remains, recreating the ledger as
     empty would read the spend so far as 0 USD (the unsettled-state guard in run_batch would still
     refuse a double submit, but the budgets would be blind). Refuse, like ensure_ready does."""
-    state_dir = os.path.join(a.var_dir, "cat-comment-batches")
-    if (not os.path.exists(gen.ledger.path) and not a.init_ledger
-            and os.path.isdir(state_dir) and os.listdir(state_dir)):
+    for name in dict.fromkeys((gen.state_name, CommentGen.state_name)):
+        state_dir = os.path.join(a.var_dir, name)
+        if (os.path.exists(gen.ledger.path) or a.init_ledger
+                or not os.path.isdir(state_dir) or not os.listdir(state_dir)):
+            continue
         raise judge.LedgerError(
             f"ledger {gen.ledger.path} does not exist, but {state_dir} already holds batch state. "
             "Spending so far would count as 0 USD. Merge the old ledgers first "
@@ -581,6 +583,15 @@ def ensure_ledger_ready(gen, a):
 
 
 class CommentGen:
+    """The call / cache / ledger / batch machinery. judge_comments.JudgeGen reuses it by overriding the
+    class attributes and user_text / finish / sendable / unusable."""
+    system = SYSTEM
+    schema = SCHEMA
+    max_tokens = MAX_TOKENS
+    expected_output_tokens = EXPECTED_OUTPUT_TOKENS
+    state_name = "cat-comment-batches"
+    requires_sent_key = False   # True: a batch result whose sent input is unknown is not used either
+
     def __init__(self, args):
         self.args = args
         self.model = args.model
@@ -592,7 +603,21 @@ class CommentGen:
         return render_material(rec, self.args.body_limit)
 
     def key(self, rec):
-        return judge.input_hash(self.model, SYSTEM, SCHEMA, self.user_text(rec), MAX_TOKENS, None)
+        return judge.input_hash(self.model, self.system, self.schema, self.user_text(rec), self.max_tokens, None)
+
+    def sendable(self, rec):
+        return has_material(rec)
+
+    def unusable(self, res):
+        """A well-formed answer from which nothing survived (single mode retries it once)."""
+        return not res["comments"] and bool(res.get("dropped"))
+
+    def params(self, user_text, max_tokens):
+        return build_params(self.model, user_text, max_tokens, self.args.cache_ttl, self.system, self.schema)
+
+    def worst_case(self, user_text, max_tokens, batch=False):
+        return judge.worst_case(self.model, self.system + json.dumps(self.schema), user_text, max_tokens,
+                                batch=batch, cache_ttl=self.args.cache_ttl)
 
     def finish(self, rec, msg, mode, seconds, batch=False, key=None):
         """Validate a message; record usage; returns (result, problem|None). problem is a STRUCTURAL fault
@@ -601,7 +626,7 @@ class CommentGen:
         cost = judge.usage_cost(self.model, usage, batch)
         obj, problem = judge.parse_response_text(msg)
         comments, dropped, evidence = None, {}, {}
-        if obj is not None:
+        if problem is None:     # a body of literal `null` parses fine: check_comments rejects it
             comments, dropped, problem, evidence = check_comments(obj, rec, self.args.body_limit)
             if problem:
                 comments = None
@@ -626,7 +651,7 @@ class CommentGen:
         if hit:
             return dict(hit, cached=True)
         user = self.user_text(rec)
-        max_tokens = MAX_TOKENS
+        max_tokens = self.max_tokens
         cost_total = spent = 0.0
         problem = None
         res = None
@@ -636,9 +661,8 @@ class CommentGen:
         for attempt in (1, 2):  # (doubles max_tokens after a truncation, like judge.py)
             if attempt == 2 and problem and problem.startswith("output truncated"):
                 max_tokens = min(max_tokens * 2, 16000)
-            params = build_params(self.model, user, max_tokens, self.args.cache_ttl)
-            wc, _ = judge.worst_case(self.model, SYSTEM + json.dumps(SCHEMA), user, max_tokens,
-                                     cache_ttl=self.args.cache_ttl)
+            params = self.params(user, max_tokens)
+            wc, _ = self.worst_case(user, max_tokens)
             t0 = time.time()
             with self.ledger.hold(wc, f"{self.run_id}-single-{judge.custom_id_for(rec['id'])}-{attempt}", self.model):
                 msg = http_fn("POST", judge.API, params)
@@ -646,7 +670,7 @@ class CommentGen:
                 res, problem = self.finish(rec, msg, "single", dt)
             cost_total += res["cost_usd"]
             spent += dt
-            all_dropped = problem is None and not res["comments"] and bool(res.get("dropped"))
+            all_dropped = problem is None and self.unusable(res)
             if problem is None and (not all_dropped or attempt == 2):
                 res["cost_usd"] = cost_total
                 res["seconds"] = spent
@@ -671,7 +695,7 @@ class CommentGen:
     def run_batch(self, records, resume=None, http_fn=None):
         http_fn = http_fn or judge.http
         a = self.args
-        state_dir = os.path.join(a.var_dir, "cat-comment-batches")
+        state_dir = os.path.join(a.var_dir, self.state_name)
         os.makedirs(state_dir, exist_ok=True)
         by_cid = {judge.custom_id_for(r["id"]): r for r in records}
         if len(by_cid) != len(records):
@@ -683,7 +707,7 @@ class CommentGen:
             if st0 is not None and "settled" not in st0:
                 raise SystemExit(f"batch {batch_id}: state file is in the old format (no settled mark), so it is "
                                  "unknown whether its results were already recorded; resuming could count the "
-                                 "calls twice. Check var/cat-comment-batches and the ledger, then add \"settled\": true to "
+                                 f"calls twice. Check var/{self.state_name} and the ledger, then add \"settled\": true to "
                                  "the state file (or delete it) and continue by hand.")
             if st0 and st0.get("settled"):
                 raise SystemExit(f"batch {batch_id} is already settled (results recorded, reservation released); "
@@ -698,11 +722,10 @@ class CommentGen:
             reqs, est = [], 0.0
             for rec in todo:
                 user = self.user_text(rec)
-                wc, _ = judge.worst_case(self.model, SYSTEM + json.dumps(SCHEMA), user, MAX_TOKENS, batch=True,
-                                         cache_ttl=a.cache_ttl)
+                wc, _ = self.worst_case(user, self.max_tokens, batch=True)
                 est += wc
                 reqs.append({"custom_id": judge.custom_id_for(rec["id"]),
-                             "params": build_params(self.model, user, MAX_TOKENS, a.cache_ttl)})
+                             "params": self.params(user, self.max_tokens)})
             pending = judge.unsettled_states(state_dir)
             if pending:
                 raise SystemExit(
@@ -713,9 +736,11 @@ class CommentGen:
                       "Console, then settle it with scripts/llm/ledger_release.py <tag> and delete the state file.")
             tag = f"{self.run_id}-batch-{self.model}"
             pend_path = os.path.join(state_dir, f"pending-{tag}.json")
+            keys = {r["id"]: self.key(r) for r in todo}   # what was sent, to catch edited inputs on resume
             self.ledger.reserve(est, tag, self.model)  # before submitting, so parallel runs see it
             judge.write_state(pend_path, {"model": self.model, "reserved_usd": round(est, 6), "tag": tag,
-                                          "batch_id": None, "ids": [r["id"] for r in todo], "settled": False})
+                                          "batch_id": None, "ids": [r["id"] for r in todo], "keys": keys,
+                                          "settled": False})
             try:
                 batch = http_fn("POST", judge.API + "/batches", {"requests": reqs})
             except BaseException as e:
@@ -726,7 +751,7 @@ class CommentGen:
             batch_id = batch["id"]
             judge.write_state(os.path.join(state_dir, batch_id + ".json"),
                               {"model": self.model, "reserved_usd": round(est, 6), "tag": tag,
-                               "ids": [r["id"] for r in todo], "settled": False})
+                               "ids": [r["id"] for r in todo], "keys": keys, "settled": False})
             os.remove(pend_path)
             print(f"submitted batch {batch_id} ({len(reqs)} requests, reserved ${est:.4f})", file=sys.stderr)
         # poll
@@ -766,6 +791,13 @@ class CommentGen:
                 continue
             r, problem = self.finish(rec, res["message"], "batch", per, batch=True,
                                      key=f"{batch_id}:{row['custom_id']}")
+            sent = (meta.get("keys") or {}).get(rec["id"])
+            if (sent or self.requires_sent_key) and sent != self.key(rec):
+                # billed and recorded, but it answers other (or unknown) input: neither used nor cached
+                why = ("input changed since the batch was submitted" if sent
+                       else "input of the batch unknown (no keys in its state file)")
+                out.append(dict(r, comments=None, error=why))
+                continue
             if problem is None:
                 self.cache.put(self.key(rec), r)
             out.append(r)
@@ -779,10 +811,10 @@ class CommentGen:
 # ------------------------------------------------------------------------ dry run
 def dry_run(gen, records, batch):
     a = gen.args
-    todo = [r for r in records if has_material(r)]
+    todo = [r for r in records if gen.sendable(r)]
     print(f"inputs: {len(records)}   with material: {len(todo)}   body_limit: {a.body_limit} chars   "
-          f"max_tokens: {MAX_TOKENS}")
-    print(f"system prompt: ~{judge.estimate_tokens(SYSTEM)} tokens (cache_control ephemeral, ttl {a.cache_ttl})")
+          f"max_tokens: {gen.max_tokens}")
+    print(f"system prompt: ~{judge.estimate_tokens(gen.system)} tokens (cache_control ephemeral, ttl {a.cache_ttl})")
     print(f"ledger total so far: ${gen.ledger.total():.4f} / total budget ${a.budget_total:.2f}; "
           f"run budget ${a.budget_run:.2f}")
     month = current_month()
@@ -790,15 +822,14 @@ def dry_run(gen, records, batch):
     n_in = wc_sum = exp_sum = 0.0
     for rec in todo:
         user = gen.user_text(rec)
-        wc, tin = judge.worst_case(gen.model, SYSTEM + json.dumps(SCHEMA), user, MAX_TOKENS, batch,
-                                   a.cache_ttl)
+        wc, tin = gen.worst_case(user, gen.max_tokens, batch)
         p = judge.price_for(gen.model, tin)
-        exp = (tin * p["in"] + EXPECTED_OUTPUT_TOKENS * p["out"]) / 1e6 * (judge.BATCH_FACTOR if batch else 1.0)
+        exp = (tin * p["in"] + gen.expected_output_tokens * p["out"]) / 1e6 * (judge.BATCH_FACTOR if batch else 1.0)
         n_in += tin
         wc_sum += wc
         exp_sum += exp
     print(f"  {gen.model}{' (batch)' if batch else ''}: input ~{int(n_in)} tokens total; "
-          f"expected ${exp_sum:.4f} (assuming {EXPECTED_OUTPUT_TOKENS} output tokens each), worst case ${wc_sum:.4f}")
+          f"expected ${exp_sum:.4f} (assuming {gen.expected_output_tokens} output tokens each), worst case ${wc_sum:.4f}")
     cached = sum(1 for r in todo if gen.cache.get(gen.key(r)))
     print(f"already cached (would cost $0): {cached}")
     print("estimates only; no API call was made")

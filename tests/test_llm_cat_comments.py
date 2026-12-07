@@ -818,6 +818,21 @@ class BatchRunTests(unittest.TestCase):
         self.assertEqual(fake.submits, 2)
         self.assertIsNotNone(r2["error"])
 
+    def test_batch_null_body_is_an_error_and_not_cached(self):
+        gen = _gen(self)
+        fake = FakeTransport({"sample-1": None})
+        (r,) = gen.run_batch([REC], http_fn=fake)
+        self.assertEqual((r["comments"], bool(r["error"])), (None, True))
+        gen.run_batch([REC], http_fn=fake)
+        self.assertEqual(fake.submits, 2)
+
+    def test_resume_without_keys_still_applies_for_generation(self):
+        gen = _gen(self)
+        fake = FakeTransport({"sample-1": O(GOOD)})
+        fake.reqs = [{"custom_id": "sample-1"}]
+        (r,) = gen.run_batch([REC], resume="batch_fake", http_fn=fake)
+        self.assertEqual((r["comments"], r["error"]), (GOOD, None))
+
     def test_unsettled_state_refuses_a_new_batch(self):
         gen = _gen(self)
         state_dir = os.path.join(gen.args.var_dir, "cat-comment-batches")
