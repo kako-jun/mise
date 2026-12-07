@@ -597,141 +597,41 @@ class Round5RuleTests(unittest.TestCase):
             self.assertIn(kw, cat_comments.SYSTEM, kw)
 
 
-class Round9StaleLineTests(unittest.TestCase):
-    """#307 round 9: lines that go stale or say nothing about the place (stale_or_boilerplate)."""
+class AccuracyOnlyTests(unittest.TestCase):
+    """#307 2026-12-07: dull or short-lived is fine, wrong is not. Of round 9 only the incident and
+    input-leak checks remain."""
 
-    def check(self, reason, texts, cat="kuro"):
-        for t in texts:
-            self.assertEqual(cat_comments.stale_or_boilerplate(cat, t), reason, t)
-
-    def test_statistics(self):
-        self.check("statistics", (
-            "人口2,008人、1,283世帯の数字を掲載している。", "面積は20.54k㎡で、位置も載せている。", "町の人口は3,298人だ。",
-            "総人口138,253人などを公表している。", "16,784人・9,414世帯の内訳がある。", "戸数は1,159だ。",
-            "4,233人が暮らす町だ。", "男性939人、女性1,002人の町だ。", "市の概要と人口・世帯数の統計を掲載している。",
-            "村の人口を男性・女性・世帯数まで示している。", "人口２,００８人の島だ。"))
-        self.check(None, (
-            "国立社会保障・人口問題研究所の論文を公開している。", "人口学の資料として1920年からの国勢調査を公開している。",
-            "日本の将来推計人口と世帯の研究を公開している。", "野鳥を描く関係人口創出事業の記録がある。",
-            "村の面積の9割以上が山林で、V字渓谷に集落が点在している。", "鋸山の境内は約33万平方メートルだ。",
-            "毎年秋の祭りには村外から5,000人も訪れる。"))
-
-    def test_news_and_recent_dates(self):
-        self.check("time-bound", (
-            "新着情報を日付つきで掲載している。", "お知らせを一覧で掲載している。", "地域おこし協力隊を募集している。",
-            "義援金の受付を案内している。", "申請を受付中だ。", "文化祭が開催された。", "展示会が開かれている。",
-            "広報の12月号を公開している。", "2026年12月1日現在の施設数を載せている。", "10月末時点の貯水量を示している。",
-            "令和8年度の防災訓練を紹介している。", "令和8年の大雨への対応を載せている。", "11月21日に公民館で文化祭があった。",
-            "2026年12月の献血を案内している。", "令和8年4月から窓口が変わる。", "今年度は3回の講座がある。",
-            "旧校舎の居場所が12月1日に開設される。"))
-        # no year threshold: the same shapes are stale in any year
-        self.check("time-bound", ("2031年4月1日現在の施設数を載せている。", "令和15年度の訓練を紹介している。",
-                                  "2031年12月の献血を案内している。"))
-
-    def test_history_and_founding_years_pass(self):
-        self.check(None, (
-            "1998年から続く日記を公開している。", "1997年から公開している地図帳だ。", "昭和46年設置の公文書館だ。",
-            "1933年の記述も収録している。", "昭和51年9月1日に39番目の市として誕生した。", "2016年4月に3研究所が統合して発足した。",
-            "令和4年11月にユネスコ無形文化遺産に登録された。", "令和5年に開校した学校の記録がある。",
-            "市議会だよりを平成17年から令和8年まで年ごとに掲載している。", "400年以上の歴史を持つやきものの町だ。",
-            "冬の風物詩のイルミネーションの開催場所を地図で示している。", "毎年8月に開催される踊りの由来を載せている。",
-            "公募で選ばれた町の花を紹介している。", "避難所の受付をスマートフォンで行う仕組みがある。",
-            "1～12月の花を色分けした図鑑がある。", "ヒメボタルの観測状況を毎日の天気つきで伝える。",
-            "鳥栖の名は鳥を飼い献上したことに由来する。", "ナイタイ高原牧場を日本一広い公共育成牧場として紹介している。"))
-
-    def test_ad_placement(self):
-        self.check("ad placement", (
-            "広告は市の基準で掲載されています。", "広告欄があります。", "広告主の支援を受けて広告を掲載しています。",
-            "広告収入を広報に活用しています。", "Carbon Adsの広告を載せていると明記しています。"), cat="shiro")
-        self.check(None, (
-            "広告なしの非営利運営です。", "広告を掲載していないと明記しています。", "営利目的の広告掲載はありません。",
-            "広告のないサイトだと明記しています。"), cat="shiro")
-        self.check(None, ("昭和の広告ポスター300点を収蔵している。",))
-
-    def test_site_operation(self):
-        self.check("site operation", (
-            "2024年にサイトをリニューアルした。", "ウェブアクセシビリティ方針を定めている。", "推奨ブラウザを示している。",
-            "文字サイズを3段階で変えられる。", "自動翻訳ページがある。", "10言語に翻訳できる。", "リンクは原則自由だ。",
-            "リンクする際は連絡を求めている。", "リンク設定のルールを定めている。"))
-        self.check(None, ("名古屋の行政機関のリンク集がある。", "屋内アイスリンクを紹介している。",
-                          "方言を標準語に翻訳した辞典がある。"))
-
-    def test_contact_boilerplate_for_every_cat(self):
-        for cat in ("kuro", "yomogi", "shiro"):
-            self.check("contact boilerplate", ("市の法人番号と開庁時間を掲載している。",
-                                               "市役所の住所を載せている。", "代表電話を案内している。"), cat=cat)
-        self.check(None, ("住所の旧地名を調べられる。", "遺跡の所在地を地図で示している。"))
-
-    def test_talking_about_the_material(self):
-        self.check("talks about the material", (
-            "本文から判断できる範囲で方針が示されています。", "確認できる範囲では個人運営だ。", "本文によると個人運営だ。",
-            "手作りの様子が読み取れる。", "材料によると個人運営だ。"))
-        self.check(None, ("万葉集の本文を公開している。", "地元の材料で作る菓子の作り方がある。"))
-
-    def test_shiro_rights_and_privacy_lines_stay(self):
-        self.check(None, (
-            "無断転載を禁止すると明記しています。", "個人情報保護条例に基づき扱うと明記しています。",
-            "利用目的をお知らせした上で個人情報を集めると定めています。",
-            "2024年4月1日現在の個人情報の方針を掲載しています。"), cat="shiro")
-
-    def test_shiro_reuse_policy_survives_a_link_mention(self):
-        kept = ("他サイトからのリンクは条件付きで自由に設定でき、著作物の無断複製・転用は認められないと明記されています。",
-                "転載には町の許可が必要で、リンクは自由に行えると明記しています。",
-                "二次利用は不可ですが、リンクは原則自由としています。")
-        self.check(None, kept, cat="shiro")
-        self.check("site operation", kept)   # shiro only
-        self.check("site operation", ("リンクは原則自由で、承認の連絡は不要と明記されています。",
-                                      "著作権・リンク等の専用ページがあります。"), cat="shiro")
-
-    def test_area_that_describes_the_land_passes(self):
-        self.check(None, ("村の総面積は537.29km2で、その96%を山林が占めている。",
-                          "総面積は182.38平方キロメートルで、淡路島の約30.6％を占める。",
-                          "面積は2,177.61平方kmで日本一大きな市だ。"))
-        self.check("statistics", ("面積110.36平方kmで、海岸総延長は43kmだ。",
-                                  "人口80,858人、面積は2,177.61平方kmで日本一大きな市だ。",
-                                  "1,283世帯で、面積の9割を山林が占める。"))
-
-    def test_recent_matters_that_slipped(self):
-        self.check("time-bound", (
-            "令和11年に創立150周年を迎える予定だ。", "完了報告の期限が延長された。", "あいぽっくの休館に伴う窓口移転がある。",
-            "龍源寺間歩の休場を載せている。", "町長の11月のあいさつを載せている。", "立候補予定者説明会の案内がある。",
-            "ぎんざんカートの運行変更がある。", "バスを令和8年10月1日から市内全域で運行している。",
-            "2027年鉄道カレンダー配布の案内がある。", "「LOVEラジオ2026」公開収録の案内がある。"))
-        self.check(None, (
-            "町長のあいさつに町の名の由来がある。", "平成10年4月から運行している巡回バス「ふれあい号」がある。",
-            "施設の休館日を一覧にしている。", "鉄道カレンダーの原画300点を収蔵している。", "返却期限を本ごとに調べられる。"))
-
-    def test_history_with_month_or_long_ago(self):
-        self.check(None, ("1954年4月に市制を施行した。", "明治22年4月の町村制で生まれた村だ。", "400年前から開催される祭りがある。"))
-        self.check("time-bound", ("2026年4月に協定を締結した。", "公民館で祭りが開催される。"))
-
-    def test_site_boilerplate_that_slipped(self):
-        self.check("site operation", (
-            "掲載される情報は、予告なしに変更または削除されることがあります。", "当サイトは大山町役場が管理・運営をしています。",
-            "外部サイトの内容に町は責任を負わないとしています。"), cat="shiro")
-        self.check(None, ("役場が管理する棚田の記録がある。", "投稿の掲載責任を筆者が負う同人誌の目録がある。"))
-
-    def test_population_listing_that_slipped(self):
-        self.check("statistics", ("ふるさと納税や町の人口も見られる。", "見どころや人口、財政などの資料編を掲載している。"))
-        self.check(None, ("人口問題の研究所で、人口、財政の論文を公開している。", "野鳥の数が見られる関係人口の記録がある。"))
+    reason = Round5RuleTests.reason
 
     def test_incident_extension_goes_through_check_comments(self):
-        r = Round5RuleTests.reason
         for t in ("不適正な表示のお詫びを載せている。", "職員の懲戒処分を公表している。", "書類の誤送付を報告している。"):
-            self.assertEqual(r(self, t), "incident", t)
-        self.assertIsNone(r(self, "ごみの処分の仕方を毎朝まとめている。"))
+            self.assertEqual(self.reason(t), "incident", t)
+        self.assertIsNone(self.reason("ごみの処分の仕方を毎朝まとめている。"))
 
-    def test_check_comments_drops_only_the_stale_cat(self):
-        out, dropped, problem, _ = cat_comments.check_comments(
-            O({"shiro": GOOD["shiro"], "kuro": "毎朝のパンの新着情報がある。", "yomogi": GOOD["yomogi"]}), REC)
-        self.assertIsNone(problem)
-        self.assertEqual(dropped, {"kuro": "time-bound"})
-        self.assertEqual(set(out), {"shiro", "yomogi"})
+    def test_talking_about_the_material(self):
+        for t in ("本文から判断できる範囲で方針が示されています。", "確認できる範囲では個人運営だ。", "本文によると個人運営だ。",
+                  "手作りの様子が読み取れる。", "材料によると個人運営だ。"):
+            self.assertEqual(self.reason(t), "talks about the material", t)
+        for t in ("毎朝焼くパンの本文を公開している。", "地元の材料で作る菓子の作り方がある。"):
+            self.assertIsNone(self.reason(t), t)
 
-    def test_system_prompt_states_round9_rules(self):
-        for kw in ("LINES MUST NOT GO STALE", "HOUSEKEEPING", "NEVER TALK ABOUT YOUR INPUT", "PUBLIC BODIES",
-                   "1998年から続く", "鳥栖の名は", "移住ポータルや観光情報への入口が並ぶ", "silence is better"):
+    def test_statistics_news_and_housekeeping_pass(self):
+        for t in ("毎朝のパンの新着情報がある。", "毎朝焼く職人を募集している。", "市章と広報誌を紹介している。",
+                  "毎朝のパンの自動翻訳ページがある。", "毎朝のパンのリンクは原則自由だ。", "毎朝の広告欄がある。",
+                  "毎朝の窓口の開庁時間と電話番号がある。"):
+            self.assertIsNone(self.reason(t), t)
+        quote = "2026年11月末現在の人口は3298人、世帯数は1283世帯です。"
+        rec = dict(REC, body_excerpt=REC["body_excerpt"] + quote)
+        out, dropped, _p, _e = cat_comments.check_comments(
+            O({"shiro": None, "kuro": "2026年11月末現在の人口は3,298人だ。", "yomogi": None}, {"kuro": quote}), rec)
+        self.assertEqual((set(out), dropped), ({"kuro"}, {}))
+
+    def test_system_prompt_states_the_accuracy_rules(self):
+        for kw in ("NEVER TALK ABOUT YOUR INPUT", "PUBLIC BODIES", "a statistic, is fine too",
+                   "STATISTICS CARRY THEIR DATE", "鳥栖の名は"):
             self.assertIn(kw, cat_comments.SYSTEM, kw)
+        for kw in ("MUST NOT GO STALE", "HOUSEKEEPING", "silence is better", "write ONLY what that place"):
+            self.assertNotIn(kw, cat_comments.SYSTEM, kw)
 
 
 def _gen(case, **over):
