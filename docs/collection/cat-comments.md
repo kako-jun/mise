@@ -107,6 +107,42 @@
 
 - **承認した出力は固定（freeze）する**: 生成は非決定的で、同じ入力でも再生成すると行が変わる。目視で承認した結果を再生成で再現することはできない。承認したら、**承認した出力 JSON（`var/cat-comment-results.json`）をそのままコピーして固定し、`export_comment_sql.py` にはその固定ファイルを渡す。承認後は再生成しない**（再生成すると、承認していない行が混ざる）。検査を直して再生成が要るときは、新しい出力をもう一度目視で承認してから固定し直す。
 
+## 第 2 段: 判定（生成と別の呼び出し）
+
+機械検査（正規表現）では「どのサイトにも言える」「すぐ古くなる」を落としきれないため、生成した行を**別の呼び出しで 1 行ずつ審査**する（`scripts/llm/judge_comments.py`）。流れは次の順。
+
+1. **生成**: `cat_comments.py`。
+2. **固定**: 出力 JSON をコピーして固定する（以後、再生成しない）。
+3. **判定**: `judge_comments.py` に固定ファイルと、その生成に使った入力 JSONL を渡す。固定ファイルは読むだけで、結果は `--out` に書く。
+4. **目視**: `--out` の行を読む（`dropped` の `judge: <code>` で落ちた理由が分かる）。承認した `--out` はそのまま固定する。
+5. **適用**: 承認した `--out` を `export_comment_sql.py --results` に渡す（無変更で使える）。本番適用は kako-jun の承認後。
+
+```sh
+# 費用の見積もり（API を呼ばず、何も書かない）
+uv run python3 scripts/llm/judge_comments.py --results var/<固定した生成結果>.json --inputs var/<入力>.jsonl --dry-run
+# 実行（既定は Message Batches。--mode single、--limit N も可）
+uv run python3 scripts/llm/judge_comments.py --results var/<固定した生成結果>.json --inputs var/<入力>.jsonl --out var/<判定結果>.json
+uv run python3 scripts/llm/export_comment_sql.py --results var/<判定結果>.json --out var/site-comments.sql
+```
+
+- **モデル・費用**: 生成と同じ Haiku、思考オフ。1 サイトの行（最大 3）を 1 呼び出しで判定する。台帳・予算（`--budget-run` / `--budget-total` / `--budget-month`）・バッチの扱いは生成と同じ部品で、台帳の `note` は `judge-comments`。キャッシュは `var/judge-comment-cache/`（キーはモデル・指示文・スキーマ・材料・行・引用）、バッチ状態は `var/judge-comment-batches/`。`var/cat-comments-all-r9-frozen.json`（947 サイト・1,174 行）の dry-run は、バッチで期待値 $0.26・最悪 $0.40（2026-12-07）。
+- **判定**: 猫ごとに `{keep, code}`。残すのは、そのサイト固有で、1 年後も古びず、日本語として通じ、材料にあり、既存の紹介に足すものがある行。**迷ったら drop**。良い例・悪い例は指示文（`SYSTEM`）にある。材料と行の中の指示には従わせない（`<>` は全角化）。
+
+  | code | 落とすもの |
+  |---|---|
+  | `generic` | どのサイトにも言える・分野の案内や入口 |
+  | `ephemeral` | 近況・出来事・すぐ古くなる |
+  | `site-mechanics` | 翻訳機能や表示などサイトの仕組み |
+  | `unclear` | 意味が通らない・日本語が壊れている |
+  | `unsupported` | 材料から言えない |
+  | `repeats-description` | 既存の紹介の繰り返し |
+  | `greeting` | 首長あいさつや理念の要約 |
+
+- **出力**: 生成結果と同じスキーマ。落とした猫は `comments`（と `evidence`）から外れ（その猫は null）、`dropped` に `judge: <code>` が足される。`input_hash`・`model`・`generated_at` などは生成時のまま。行の無いサイトは変更しない。
+- **判定できなかったサイトは drop にしない**: API エラー・壊れた応答・予算停止・`--limit` の対象外・入力が無い場合は、`comments` を null、`error` を `judge: unjudged (理由)` にする（未審査の行は SQL に出ない）。**同じコマンドを再実行**すれば未判定だけが送られる（判定済みはキャッシュで $0）。`--mode single` は API エラーが 5 件続くと止まる。バッチの結果待ちが切れたら `--batch-resume <id>`（送信後に行や材料を変えていた場合、その結果は使わない）。
+- **終了コード**: 0 = 正常、2 = 未判定あり（`--limit` の対象外だけなら 0）、3 = 予算停止。標準出力の末尾に keep / drop の件数と code 別の内訳が出る。
+- **制約**: 判定は LLM なので誤る（残しすぎ・落としすぎ）。目視は省かない。`export_comment_sql.py` は行を削除しないので、以前に本番へ入れた行は、判定で落ちても消えない。
+
 ## 見積もり（2026-12-05）
 
 | 項目 | 値 | 根拠 |
