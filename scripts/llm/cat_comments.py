@@ -91,7 +91,7 @@ AD_SOLICIT_RE = re.compile(
     r"|(?:募集|バナー)[^。]{0,8}?広告|バナー広告|(?<!非)営利目的の広告掲載(?!なし)")
 INCIDENT_RE = re.compile(
     r"漏えい|漏洩|流出|不祥事|不正アクセス|逮捕|訃報|死亡|被害"
-    # round 9: apologies and improper handling (not 「ごみの処分」, not a court as a subject)
+    # apologies and improper handling (not 「ごみの処分」, not a court as a subject)
     r"|お詫び|おわび|不適正|不適切な(?:表示|事務|処理|取り?扱)|懲戒|誤(?:送付|送信|交付|支給|徴収|請求|発送)|紛失"
     r"|との(?:裁判|訴訟)|裁判に係る")
 VAGUE_RE = re.compile(r"多様な|幅広い|さまざまな|様々な|多彩な|豊富な|充実")
@@ -157,119 +157,11 @@ def is_generic_listing(text):
     return bool(KURO_GENERIC_RE.search(v))
 
 
-# Round 9 (#307): the full run (1,828 mostly public-sector sites) was about half lines that go stale or say
-# nothing about the place. All checks below read the line text only, after NFKC and thousands-comma removal.
-# 1. Statistics: a population / household / area figure, or a bare "人口・世帯数" listing. A word that merely
-# contains 人口 (人口問題研究所, 人口学の資料) has no figure next to it and passes.
-STATS_RE = re.compile(
-    r"人口(?:は|が|も)?(?:約|およそ)?\d|(?:世帯数?|戸数)(?:は|が|も)?(?:約|およそ)?\d|\d[万千]?(?:余り)?世帯"
-    r"|\d人(?:が暮ら|の人口)|男性\d+人[、・と]?女性\d+")
-# An area figure alone is a statistic, unless the line says what it means for the place (96% 森林を占め, 日本一).
-AREA_RE = re.compile(r"面積(?:は|が|も)?(?:約|およそ)?\d[\d.]*(?:万)?(?:k㎡|km|平方|ha|ヘクタール)")
-AREA_FEATURE_RE = re.compile(r"占め|日本一")
-POP_LISTING_RE = re.compile(r"人口(?:・|と|や|、)?世帯|人口[・、](?:面積|財政|産業|統計)|(?:の|や)人口(?:も|が)(?:見|分か|わか|確認)|人口(?:を|の)(?:男性|男女)|(?:の|月別|地区別|年齢別)人口(?:などの|の)(?:統計|数字)")
-DEMOGRAPHY_RE = re.compile(r"研究|将来推計|人口学|人口問題")
-# 2. Time-bound. (a) news words: stale whatever date they carry.
-NEWS_RE = re.compile(
-    r"新着|お知らせ(?!した上)|告知|トピックス|注目(?:ワード|キーワード|情報)|話題(?:も|が)(?:載|掲載)|の話題(?:を|も|が)(?:載|並|掲載)"
-    r"|(?:イベント|行事|催し|募集|採用|入札)(?:の)?情報|入札(?:公告|結果|参加)"
-    r"|募集(?!費用)|公募(?!(?:で|により|によって)(?:選|決|名付))"
-    r"|受(?:け)?付(?:け)?中|受付(?:を(?:開始|案内|掲載|実施)|期間)|義援金|募金"
-    r"|最新(?:号|情報|の(?:情報|新着|お知らせ|トピックス|話題))|\d月号|今月|今年度|今年(?!も)|今季|今週"
-    r"|(?:今日|本日)の[^。]{0,10}は\d"
-    r"|年末年始|臨時(?:休|駐車|窓口|開設|閉)|通行止め|営業を終了|開催中|実施中|申請期限|締(?:め)?切"
-    r"|警報(?:が|を|の)?(?:発令|発表|など)|避難指示|出没(?:警報|情報)"
-    r"|(?:開園|開館|開業|開催|開幕|オープン|実施|運用開始)(?:する)?予定|開幕前|\d年後に"
-    r"|周年(?:の)?(?:記念)?(?:の)?(?:イベント|式典|事業|展|ロゴ|映像)|周年記念の"
-    r"|警戒レベル[^。]{0,6}引き(?:上げ|下げ)|投票の期日|出店予定|(?:開設|開館|開業|開園|開校)される"
-    r"|(?:改定|再開)(?:を(?:載せ|伝え|掲載し)|など)|台風(?:第)?\d+号[^。]{0,12}(?:支援|関連情報)"
-    r"|(?:(?:19|20)\d\d|令和\d+)年度は"
-    r"|迎える予定|期限(?:が|を|の)?延長|休館に伴|休場(?!日)|立候補予定者|運行(?:の)?変更|\d{1,2}月の(?:ご)?(?:あいさつ|挨拶)"
-    r"|令和\d+年\d{1,2}月\d{1,2}日から[^。]{0,20}運行|20\d\d[^。]{0,16}?(?:カレンダー(?:の)?配布|公開収録)の案内")
-# (b) an event being held / just held. A recurring or long-running one (毎年…開催) is a feature of the place.
-EVENT_RE = re.compile(r"開催|開かれ(?:た|てい|る予定)")
-RECURRING_RE = re.compile(
-    r"毎年|毎月|毎週|恒例|風物詩|年に[\d一二三四数]+回|年\d回|から続|以上続|以来|\d年(?:以上)?(?:も)?前から"
-    r"|(?:\d{4}|明治\d+|大正\d+|昭和\d+)年(?:に|から)")
-# (c) dated expressions. No year threshold: the SHAPE decides (現在 / 時点 / 年度 / month and day), so the same
-# rule works next year. Founding years and history ("1998年から続く", "昭和46年設置", "1933年の記述") pass.
-AS_OF_RE = re.compile(r"(?:\d+年|\d+月|\d+日|\d{1,2}/\d{1,2}|月末|年末|年度)[^。]{0,5}?(?:現在|時点)")
-DATED_RE = re.compile(
-    r"(?:(?:19|20)\d\d|(?:明治|大正|昭和|平成|令和)(?:\d+|元))年(?:度|\d{1,2}月)"   # 令和8年度, 2026年12月
-    r"|令和(?:\d+|元)(?:[・、]\d+)?年"                                              # 令和8年
-    r"|(?<![\d年])\d{1,2}月\d{1,2}日"                                               # 11月21日
-    r"|\d{1,2}月(?:の)?(?:新着|注目|献血|人口)|\d{1,2}月は[^。]{0,12}月間|\d{1,2}月時点")
-HISTORY_RE = re.compile(
-    r"誕生|制施行|制を施行|町村制|で生まれた|(?:が|に)施行|施行され|開設|設立|設置|発足|創立|創設|創刊|開業|開館|開園|開校|開通|合併|制定|建立|統合"
-    r"|(?:に|と)(?:登録|認定|指定|選定)|(?:登録|認定|指定)され|以来|沿革|歴史"
-    r"|(?:作成|制作|考案)され|から(?:続|始|公開|発行|運営|活動)|から[^。]{0,8}運行")
-# an archive running over a range of years ("平成17年から令和8年まで年ごとに掲載") is not news
-YEAR_RANGE_RE = re.compile(r"年(?:度)?(?:\d{1,2}月)?から[^。]{0,12}年(?:度)?(?:\d{1,2}月)?(?:まで|にかけて)")
-# 3. How ads are placed. The plain "no ads" fact is removed first and stays allowed; advertising as a SUBJECT
-# (a collection of old advertising posters) has none of these words next to 広告.
-AD_NONE_RE = re.compile(
-    AD_ABSENT_OK_RE.pattern
-    + r"|(?:営利目的の)?広告(?:の掲載|掲載)?(?:は)?(?:一切)?(?:なし|がない|はない|ありません|がありません)"
-    + r"|広告のない|広告を(?:載せ|掲載し|表示し)ない")
-AD_MATTER_RE = re.compile(
-    r"広告(?:欄|主|料|収入|枠|代理店|事業|バナー|掲載)|【広告】|バナー広告|アフィリエイト"
-    r"|広告(?:は|を|の掲載(?:は|を))[^。]{0,16}?(?:掲載|掲出|載せ|表示し|利用し|基準|推奨|保証)"
-    r"|(?:掲載|載せ)[^。]{0,6}?広告")
-# 4. The site's own running: renewal, accessibility, browsers, font size, translation, how to link to it.
-SITE_OPS_RE = re.compile(
-    r"リニューアル|アクセシビリティ(?:の)?(?:方針|試験|適合|への配慮)|ウェブアクセシビリティ|推奨(?:ブラウザ|環境)|閲覧環境"
-    r"|文字(?:の)?(?:サイズ|大きさ)|背景色|(?:自動|機械)翻訳|翻訳(?:機能|サービス|ページ)|外国語版"
-    r"|\d+(?:か国語|言語)(?:に|へ|の)(?:対応|訳|翻訳|自動)"
-    r"|リンク(?:は|を)?(?:原則)?(?:として)?(?:自由|フリー|断)|(?<![ァ-ヶ])リンクは(?:原則|不要|事前)"
-    r"|リンク(?:する(?:際|場合)|の際|の許可|の承認|を(?:張|貼))|(?:サイト|ホームページ|トップページ)へのリンクは"
-    r"|リンク(?:の)?設定|自由にリンク|リンクの(?:取り?)?扱|(?<![ァ-ヶ])リンク(?:用|・)バナー|リンク掲載基準|からのリンクは"
-    r"|ホームページのリンクは|著作権[・やと]リンク|アクセス(?:数|件数)|件のアクセス"
-    r"|予告(?:なしに|なく)[^。]{0,8}?(?:変更|削除|中止)|(?:役場|役所)が管理(?:・|し、)?運営"
-    r"|(?:外部|リンク先)[^。]{0,20}?責任を(?:負|持)")
-# shiro's reuse / copying policy stays even when the same sentence also says how to link (a link-only line does not).
-SHIRO_REUSE_RE = re.compile(r"無断|転載|複製|転用|二次利用")
-# 5. Contact boilerplate for every cat (shiro also has is_boilerplate_contact).
-CONTACT_RE = re.compile(
-    r"法人番号|開庁(?:時間|日)|受付時間|電話番号|代表電話|直通番号|ファクス|ファックス|FAX番号|番地(?:が|を|に)?所在地"
-    r"|(?:役所|役場|庁舎|本庁|事務所|当社|同社)の?(?:住所|所在地)|(?:住所|所在地)(?:や|と|・|、)(?:電話|連絡先|開庁|法人番号)")
-# 6. The generator talking about its own input.
+# The generator talking about its own input ("本文から判断できる範囲で"), a leak into the line.
 META_RE = re.compile(
     r"本文(?:から|によ(?:ると|れば)|の範囲|には?(?:記|書))|判断できる範囲|確認できる範囲|読み取れ(?:る|ます)"
     r"|材料(?:の(?:中|範囲)|から(?:は)?(?:読|判|確|分|わか)|によ(?:ると|れば)|には?(?:ある|記|書))"
     r"|(?:提供|与え)られた(?:本文|材料|テキスト|情報)")
-
-
-def is_time_bound(v):
-    """v is NFKC'd. News words and "as of" dates always; an event unless it recurs; another dated expression
-    unless it reads as history, a recurrence or an archive's range of years."""
-    if NEWS_RE.search(v) or AS_OF_RE.search(v):
-        return True
-    if EVENT_RE.search(v) and not RECURRING_RE.search(v):
-        return True
-    if not DATED_RE.search(v):
-        return False
-    return not (HISTORY_RE.search(v) or YEAR_RANGE_RE.search(v) or RECURRING_RE.search(v))
-
-
-def stale_or_boilerplate(cat, text):
-    """Round 9: why a line goes stale or says nothing about the place, or None. shiro's lines about rights /
-    personal data are exempt from the time check (a policy may carry its revision date)."""
-    v = _digits_view(text)
-    if META_RE.search(v):
-        return "talks about the material"
-    if (STATS_RE.search(v) or (AREA_RE.search(v) and not AREA_FEATURE_RE.search(v))
-            or (POP_LISTING_RE.search(v) and not DEMOGRAPHY_RE.search(v))):
-        return "statistics"
-    rights = cat == "shiro" and SHIRO_RIGHTS_RE.search(v) and "広告" not in v
-    if not rights and is_time_bound(v):
-        return "time-bound"
-    if AD_MATTER_RE.search(AD_NONE_RE.sub("", v)):
-        return "ad placement"
-    if SITE_OPS_RE.search(v) and not (cat == "shiro" and SHIRO_REUSE_RE.search(v)):
-        return "site operation"
-    if CONTACT_RE.search(v):
-        return "contact boilerplate"
-    return None
 
 
 # digit runs (ASCII after NFKC) in a line must exist in the material (cheap catch for hallucinated years / counts)
@@ -297,15 +189,10 @@ GROUND RULES
 2f. NO INCIDENTS. Do not feature an announcement of an incident as the site's characteristic: personal-data leaks (漏えい・流出), accidents, scandals (不祥事), unauthorized access, lawsuits, arrests, disaster damage (被害), obituaries (訃報・死亡), apologies (お詫び), improper handling (不適正) and disciplinary actions (懲戒). That cat picks a different fact or returns null. (Lines containing those words are discarded.)
 2g. NO VACUOUS GENERALITIES. Words like 「多様な」「幅広い」「さまざまな」「多彩な」「豊富な」「充実」 and verbs like 「まとめている」「を扱っている」「を掲載している」 alone say nothing: a line needs a concrete proper name, number or distinctive feature of THIS site (lines with those adjectives are discarded). Bad: 「多様な機能を持つ。」「トップページや観光・移住などの案内をまとめている。」
 2h. NAMES AND FAITHFULNESS. Copy names, Latin words and katakana words (4+ characters) exactly as spelled in the material; never retype, translate, transliterate, abbreviate or mix scripts inside one word (a Latin word or a katakana word of 4+ characters that is not in the material, or one mixing katakana and Latin letters like 「ケottke」, discards the line). Reflect the evidence's wording exactly: do not add a subject, a period (「中学時代」), a feeling or a source (「思い出が寄せられている」) that the evidence does not contain.
-2i. LINES MUST NOT GO STALE. A line stays on screen for months or years. These are discarded:
-   - statistics: population, households, area, number of houses (「人口2,008人、1,283世帯」「面積は20.54k㎡」「人口・世帯数を掲載している」; a share of the land or a "largest in Japan" such as 「村の96%を山林が占める」 is a feature, not a statistic);
-   - anything of the moment: news and notices (新着情報・お知らせ・告知・トピックス), recruitment (募集・公募), applications now open (受付中), donation drives (義援金), an event being or just held (開催), a monthly issue (12月号), and any recent date or fiscal year (「2026年12月1日現在」「令和8年度の…」「11月21日に…」).
-   History is NOT news and is welcome: when something began or how long it has run (「1998年から続く」「1997年から公開」「昭和46年設置」「1933年の記述」).
-2j. NOT THE SITE'S HOUSEKEEPING. Discarded as well: how ads are placed (「広告は市の基準で掲載」「広告欄がある」; shiro may still say the site has no ads); the site's own running (renewal, accessibility policy, recommended browsers, font size, translation, how to link to it); for every cat, corporate number, opening hours, address or phone number. shiro's rights and privacy facts (「無断転載を禁止」「個人情報保護条例に基づき扱う」) remain welcome, including a reuse / copying rule that also mentions links (「転載には許可が必要で、リンクは自由」); a line only about linking is discarded. Boilerplate such as 「予告なしに変更・削除する」「役場が管理・運営している」「外部サイトの内容に責任を負わない」 is discarded too.
-2k. NEVER TALK ABOUT YOUR INPUT: no 「本文から」「判断できる範囲」「確認できる範囲」「読み取れる」「材料」. The reader sees only the site.
-2l. PUBLIC BODIES (municipalities, prefectures, government and public institutions): write ONLY what that place or institution alone has -- a landmark, the origin of a name, its own initiative, a service with its own name, something in its collection. These are null: lists of subject areas, procedure search, entrances to relocation / tourism / furusato-nozei pages, social-media accounts and video channels, the existence of a public-relations magazine, the emblem / flower / tree / charter. If nothing else is there, return null for all three: silence is better than a filler line.
-   Good facts (add each cat's own tone): 「鳥栖の名は鳥を飼い献上したことに由来する」「ヒメボタルの観測状況を毎日の天気つきで伝える」「ナイタイ高原牧場を日本一広い公共育成牧場として紹介」
-   Bad (write null instead): 「移住ポータルや観光情報への入口が並ぶ」「市の公式アカウントや動画チャンネルも案内」「広報誌のバックナンバーが読める」「市章・市花・市木・市民憲章を紹介」「区の議会・行政・イベント情報を扱う」
+2i. NEVER TALK ABOUT YOUR INPUT: no 「本文から」「判断できる範囲」「確認できる範囲」「読み取れる」「材料」. The reader sees only the site.
+2j. PUBLIC BODIES (municipalities, prefectures, government and public institutions): when the material has something that place or institution alone has (a landmark, the origin of a name, its own initiative, a service with its own name, something in its collection), prefer it. When it has nothing of the kind, a plain line about what the site guides readers to, or a statistic, is fine too -- stated exactly as the material says. Accuracy matters, not how interesting the line is. For such a line rule 5's "generic line" and 2g's demand for a particular do not apply (the adjectives listed in 2g are still discarded, and kuro's own rules still hold).
+   Good facts (add each cat's own tone): 「鳥栖の名は鳥を飼い献上したことに由来する」「広報誌のバックナンバーを公開している」「2026年11月末現在の人口は3,298人」
+2k. STATISTICS CARRY THEIR DATE: when you state a figure that changes over time (population, households, counts) and the material says as of when it holds, include that date in the line (「2026年11月末現在の人口は…」). Never supply a date the material does not give.
 5b. PRIVACY. Never write the residence, address, employer, workplace, occupation, age, family, e-mail address or social-media account name of an individual operator (a person who is not a corporation), even when the site shows it (「埼玉県上尾市在住の個人が…」 and 「都内在住のWebプログラマ…」 are FAILURES; never use 在住 about a person). Write only what the site contains and the stance of its operation (personally run, non-profit, ad-free and the like). Public bodies, companies, and authors named as public figures may be named.
 6. Adult-oriented sites: keep every line neutral and euphemistic, exactly as factual as for any other site; never reproduce explicit words or describe adult subject matter.
 7. Output ONLY the JSON object of the schema: keys shiro / kuro / yomogi, each {"text": ..., "evidence": ...} or null."""
@@ -444,8 +331,7 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
     format where the value is a bare string) make the whole site invalid: comments == {} / dropped == {}
     and problem is set. Per-cat faults (evidence missing / outside EVIDENCE_MIN..EVIDENCE_MAX characters / a whole-field copy / not a substring of
     the material after normalisation, a sentence about what is NOT written, over TEXT_MAX characters, a cat-like ending on shiro / kuro, 在住, a repeat of the
-    listed description, a repeat of a cat already kept, a line that goes stale or is boilerplate -- see
-    stale_or_boilerplate) drop ONLY that cat: its text is not returned, the
+    listed description, a repeat of a cat already kept, a line talking about the input) drop ONLY that cat: its text is not returned, the
     other cats' valid lines stay, and the reason is recorded in `dropped`. Cats are checked in CATS
     order and `seen` holds only the kept lines, so a dropped cat never makes a later cat 'repeat' it.
     An all-null answer (or all cats dropped) gives comments == {}: 'no comment', not an error.
@@ -501,8 +387,8 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
             dropped[cat] = "boilerplate contact info"
         elif cat == "kuro" and is_generic_listing(v):
             dropped[cat] = "generic listing"
-        elif stale := stale_or_boilerplate(cat, v):
-            dropped[cat] = stale
+        elif META_RE.search(unicodedata.normalize("NFKC", v)):
+            dropped[cat] = "talks about the material"
         elif len(v) > TEXT_MAX:
             dropped[cat] = f"{len(v)} characters (max {TEXT_MAX})"
         elif RESIDENCE_RE.search(v):
@@ -591,6 +477,7 @@ class CommentGen:
     expected_output_tokens = EXPECTED_OUTPUT_TOKENS
     state_name = "cat-comment-batches"
     requires_sent_key = False   # True: a batch result whose sent input is unknown is not used either
+    state_extra = {}            # more fields for the batch state file (judge_comments records its date)
 
     def __init__(self, args):
         self.args = args
@@ -740,7 +627,7 @@ class CommentGen:
             self.ledger.reserve(est, tag, self.model)  # before submitting, so parallel runs see it
             judge.write_state(pend_path, {"model": self.model, "reserved_usd": round(est, 6), "tag": tag,
                                           "batch_id": None, "ids": [r["id"] for r in todo], "keys": keys,
-                                          "settled": False})
+                                          "settled": False, **self.state_extra})
             try:
                 batch = http_fn("POST", judge.API + "/batches", {"requests": reqs})
             except BaseException as e:
@@ -751,7 +638,8 @@ class CommentGen:
             batch_id = batch["id"]
             judge.write_state(os.path.join(state_dir, batch_id + ".json"),
                               {"model": self.model, "reserved_usd": round(est, 6), "tag": tag,
-                               "ids": [r["id"] for r in todo], "keys": keys, "settled": False})
+                               "ids": [r["id"] for r in todo], "keys": keys, "settled": False,
+                               **self.state_extra})
             os.remove(pend_path)
             print(f"submitted batch {batch_id} ({len(reqs)} requests, reserved ${est:.4f})", file=sys.stderr)
         # poll
