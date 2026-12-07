@@ -173,6 +173,18 @@ class VerdictTests(unittest.TestCase):
                                         "yomogi": None}, {"shiro": "x"})
             self.assertIsNone(got, code)
 
+    def test_prompt_names_the_error_types_missed_by_the_audit(self):
+        unsupported = jc.SYSTEM.split("- unsupported:")[1].split("- unclear:")[0]
+        for kw in ("「土木工事の入札結果や発注見通し」", "「町議会の会議録や農業委員会だより」", "「ふるさと納税の一時停止」",
+                   "「写真をクリックするとキャラクターの話が見られる」", "私的利用などを除き", "求めがあったとき",
+                   "災害の危険が生じたとき", "one of several theories",
+                   "an omission that does not change the meaning is NOT a reason to drop"):
+            self.assertIn(kw, unsupported)
+        unclear = jc.SYSTEM.split("- unclear:")[1].split("- meta:")[0]
+        for kw in ("「人口4,335人の町として人口を掲載」", "「一時間あまりの小田急線の車窓」", "「人口113,000人の市政情報」",
+                   "「貸し出しない」", "「12月号をバックナンバーまで読める」"):
+            self.assertIn(kw, unclear)
+
     def test_prompt_units_undated_statistics_and_incidents(self):
         s = jc.SYSTEM
         self.assertNotIn("「面積は28.96k㎡だ」", s)

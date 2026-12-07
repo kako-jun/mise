@@ -57,7 +57,13 @@ The cat's tone (polite です・ます, plain 常体, or an ending in にゃ) is
 
 DROP (keep=false) with the one code that fits best:
 - unsupported: the material does not say it; a number, name or relation is mixed up (a figure of one thing given to another, a wrong subject); or the line exaggerates or reverses what the material means. An impression or evaluation that overstates the facts is unsupported too. Bad: 「日本一の桜並木だ」 when the material says 県内有数; 「届出が必要だ」 when the material says it is optional.
+  Also unsupported, though each word may appear in the material:
+  * a coordination 「AやBの〜」 whose modifier or attribute holds for only one side. Bad: 「土木工事の入札結果や発注見通し」 when the 入札結果 is for repair work at a college, not civil engineering; 「町議会の会議録や農業委員会だより」 when the material has no 町議会の会議録.
+  * an inflated scope. Bad: 「ふるさと納税の一時停止」 when only one donation portal site has stopped.
+  * an invented connection. Bad: 「写真をクリックするとキャラクターの話が見られる」 when the material does not show where the click leads.
+  * a dropped condition or exception that changes the meaning. Bad: a total ban, when the material says 私的利用などを除き; an action told as always done, when the material says 求めがあったとき or 災害の危険が生じたとき; one of several theories stated as fact. The lines are short introductions: an omission that does not change the meaning is NOT a reason to drop.
 - unclear: the Japanese is broken, the meaning does not come across, or a unit is garbled. Bad: 「人口は3,298人世帯だ」「面積は28.96平方k㎡mだ」. 「k㎡」 itself is CORRECT (a normal way to write square kilometres on Japanese municipal sites).
+  Also unclear: Japanese that does not hold together. Bad: circular 「人口4,335人の町として人口を掲載」; a twisted modifier 「一時間あまりの小田急線の車窓」「人口113,000人の市政情報」; a wrong conjugation 「貸し出しない」; words that do not fit together 「12月号をバックナンバーまで読める」.
 - meta: the writer's own narration about its input leaked into the line. Bad: 「本文から判断できる範囲で個人運営だ」「確認できる範囲では広告なしです」
 - outdated: no longer true as of TODAY'S DATE: recruitment or applications past their deadline told as open (「職員を募集中」 when the material's deadline is before today), an event that is already over told as upcoming, something that has ended told as continuing, a statistic whose date in the material is old told without that date as if it were the current figure.
 - incident: an announcement of an incident (apology, scandal, data leak, unauthorized access, improper handling, disciplinary action, accident, arrest, lawsuit, obituary) presented as the site's feature. Bad: 「個人情報の漏えいのお詫びを掲載している」. What is not such an announcement is NOT dropped for merely naming these things: accident-prevention or security awareness material (「交通事故防止の啓発ページがある」), a site whose subject is them.
