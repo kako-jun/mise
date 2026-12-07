@@ -89,7 +89,11 @@ AD_ABSENT_OK_RE = re.compile(r"広告(?:を|は|の)?(?:一切)?(?:掲載|表示
 AD_SOLICIT_RE = re.compile(
     r"広告[^。]{0,12}?(?:募集|掲載(?:が)?(?:できる|できます|可能)|載せられ|載せる?ことができ)"
     r"|(?:募集|バナー)[^。]{0,8}?広告|バナー広告|(?<!非)営利目的の広告掲載(?!なし)")
-INCIDENT_RE = re.compile(r"漏えい|漏洩|流出|不祥事|不正アクセス|逮捕|訃報|死亡|被害")
+INCIDENT_RE = re.compile(
+    r"漏えい|漏洩|流出|不祥事|不正アクセス|逮捕|訃報|死亡|被害"
+    # round 9: apologies and improper handling (not 「ごみの処分」, not a court as a subject)
+    r"|お詫び|おわび|不適正|不適切な(?:表示|事務|処理|取り?扱)|懲戒|誤(?:送付|送信|交付|支給|徴収|請求|発送)|紛失"
+    r"|との(?:裁判|訴訟)|裁判に係る")
 VAGUE_RE = re.compile(r"多様な|幅広い|さまざまな|様々な|多彩な|豊富な|充実")
 LATIN_RUN_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 KATAKANA_RUN_RE = re.compile(r"[ァ-ヶー]{4,}")
@@ -153,6 +157,112 @@ def is_generic_listing(text):
     return bool(KURO_GENERIC_RE.search(v))
 
 
+# Round 9 (#307): the full run (1,828 mostly public-sector sites) was about half lines that go stale or say
+# nothing about the place. All checks below read the line text only, after NFKC and thousands-comma removal.
+# 1. Statistics: a population / household / area figure, or a bare "人口・世帯数" listing. A word that merely
+# contains 人口 (人口問題研究所, 人口学の資料) has no figure next to it and passes.
+STATS_RE = re.compile(
+    r"人口(?:は|が|も)?(?:約|およそ)?\d|(?:世帯数?|戸数)(?:は|が|も)?(?:約|およそ)?\d|\d[万千]?(?:余り)?世帯"
+    r"|\d人(?:が暮ら|の人口)|男性\d+人[、・と]?女性\d+"
+    r"|面積(?:は|が|も)?(?:約|およそ)?\d[\d.]*(?:万)?(?:k㎡|km|平方|ha|ヘクタール)")
+POP_LISTING_RE = re.compile(r"人口(?:・|と|や|、)?世帯|人口[・、]面積|人口(?:を|の)(?:男性|男女)|(?:の|月別|地区別|年齢別)人口(?:などの|の)(?:統計|数字)")
+DEMOGRAPHY_RE = re.compile(r"研究|将来推計|人口学|人口問題")
+# 2. Time-bound. (a) news words: stale whatever date they carry.
+NEWS_RE = re.compile(
+    r"新着|お知らせ(?!した上)|告知|トピックス|注目(?:ワード|キーワード|情報)|話題(?:も|が)(?:載|掲載)|の話題(?:を|も|が)(?:載|並|掲載)"
+    r"|(?:イベント|行事|催し|募集|採用|入札)(?:の)?情報|入札(?:公告|結果|参加)"
+    r"|募集(?!費用)|公募(?!(?:で|により|によって)(?:選|決|名付))"
+    r"|受(?:け)?付(?:け)?中|受付(?:を(?:開始|案内|掲載|実施)|期間)|義援金|募金"
+    r"|最新(?:号|情報|の(?:情報|新着|お知らせ|トピックス|話題))|\d月号|今月|今年度|今年(?!も)|今季|今週"
+    r"|(?:今日|本日)の[^。]{0,10}は\d"
+    r"|年末年始|臨時(?:休|駐車|窓口|開設|閉)|通行止め|営業を終了|開催中|実施中|申請期限|締(?:め)?切"
+    r"|警報(?:が|を|の)?(?:発令|発表|など)|避難指示|出没(?:警報|情報)"
+    r"|(?:開園|開館|開業|開催|開幕|オープン|実施|運用開始)(?:する)?予定|開幕前|\d年後に"
+    r"|周年(?:の)?(?:記念)?(?:の)?(?:イベント|式典|事業|展|ロゴ|映像)|周年記念の"
+    r"|警戒レベル[^。]{0,6}引き(?:上げ|下げ)|投票の期日|出店予定|(?:開設|開館|開業|開園|開校)される"
+    r"|(?:改定|再開)(?:を(?:載せ|伝え|掲載し)|など)|台風(?:第)?\d+号[^。]{0,12}(?:支援|関連情報)"
+    r"|(?:(?:19|20)\d\d|令和\d+)年度は")
+# (b) an event being held / just held. A recurring or long-running one (毎年…開催) is a feature of the place.
+EVENT_RE = re.compile(r"開催|開かれ(?:た|てい|る予定)")
+RECURRING_RE = re.compile(
+    r"毎年|毎月|毎週|恒例|風物詩|年に[\d一二三四数]+回|年\d回|から続|以上続|以来"
+    r"|(?:\d{4}|明治\d+|大正\d+|昭和\d+)年(?:に|から)")
+# (c) dated expressions. No year threshold: the SHAPE decides (現在 / 時点 / 年度 / month and day), so the same
+# rule works next year. Founding years and history ("1998年から続く", "昭和46年設置", "1933年の記述") pass.
+AS_OF_RE = re.compile(r"(?:\d+年|\d+月|\d+日|\d{1,2}/\d{1,2}|月末|年末|年度)[^。]{0,5}?(?:現在|時点)")
+DATED_RE = re.compile(
+    r"(?:(?:19|20)\d\d|(?:明治|大正|昭和|平成|令和)(?:\d+|元))年(?:度|\d{1,2}月)"   # 令和8年度, 2026年12月
+    r"|令和(?:\d+|元)(?:[・、]\d+)?年"                                              # 令和8年
+    r"|(?<![\d年])\d{1,2}月\d{1,2}日"                                               # 11月21日
+    r"|\d{1,2}月(?:の)?(?:新着|注目|献血|人口)|\d{1,2}月は[^。]{0,12}月間|\d{1,2}月時点")
+HISTORY_RE = re.compile(
+    r"誕生|制施行|(?:が|に)施行|施行され|開設|設立|設置|発足|創立|創設|創刊|開業|開館|開園|開校|開通|合併|制定|建立|統合"
+    r"|(?:に|と)(?:登録|認定|指定|選定)|(?:登録|認定|指定)され|以来|沿革|歴史"
+    r"|(?:作成|制作|考案)され|から(?:続|始|公開|発行|運営|活動)|から[^。]{0,8}運行")
+# an archive running over a range of years ("平成17年から令和8年まで年ごとに掲載") is not news
+YEAR_RANGE_RE = re.compile(r"年(?:度)?(?:\d{1,2}月)?から[^。]{0,12}年(?:度)?(?:\d{1,2}月)?(?:まで|にかけて)")
+# 3. How ads are placed. The plain "no ads" fact is removed first and stays allowed; advertising as a SUBJECT
+# (a collection of old advertising posters) has none of these words next to 広告.
+AD_NONE_RE = re.compile(
+    AD_ABSENT_OK_RE.pattern
+    + r"|(?:営利目的の)?広告(?:の掲載|掲載)?(?:は)?(?:一切)?(?:なし|がない|はない|ありません|がありません)"
+    + r"|広告のない|広告を(?:載せ|掲載し|表示し)ない")
+AD_MATTER_RE = re.compile(
+    r"広告(?:欄|主|料|収入|枠|代理店|事業|バナー|掲載)|【広告】|バナー広告|アフィリエイト"
+    r"|広告(?:は|を|の掲載(?:は|を))[^。]{0,16}?(?:掲載|掲出|載せ|表示し|利用し|基準|推奨|保証)"
+    r"|(?:掲載|載せ)[^。]{0,6}?広告")
+# 4. The site's own running: renewal, accessibility, browsers, font size, translation, how to link to it.
+SITE_OPS_RE = re.compile(
+    r"リニューアル|アクセシビリティ(?:の)?(?:方針|試験|適合|への配慮)|ウェブアクセシビリティ|推奨(?:ブラウザ|環境)|閲覧環境"
+    r"|文字(?:の)?(?:サイズ|大きさ)|背景色|(?:自動|機械)翻訳|翻訳(?:機能|サービス|ページ)|外国語版"
+    r"|\d+(?:か国語|言語)(?:に|へ|の)(?:対応|訳|翻訳|自動)"
+    r"|リンク(?:は|を)?(?:原則)?(?:として)?(?:自由|フリー|断)|(?<![ァ-ヶ])リンクは(?:原則|不要|事前)"
+    r"|リンク(?:する(?:際|場合)|の際|の許可|の承認|を(?:張|貼))|(?:サイト|ホームページ|トップページ)へのリンクは"
+    r"|リンク(?:の)?設定|自由にリンク|リンクの(?:取り?)?扱|(?<![ァ-ヶ])リンク(?:用|・)バナー|リンク掲載基準|からのリンクは"
+    r"|ホームページのリンクは|著作権[・やと]リンク|アクセス(?:数|件数)|件のアクセス")
+# 5. Contact boilerplate for every cat (shiro also has is_boilerplate_contact).
+CONTACT_RE = re.compile(
+    r"法人番号|開庁(?:時間|日)|受付時間|電話番号|代表電話|直通番号|ファクス|ファックス|FAX番号|番地(?:が|を|に)?所在地"
+    r"|(?:役所|役場|庁舎|本庁|事務所|当社|同社)の?(?:住所|所在地)|(?:住所|所在地)(?:や|と|・|、)(?:電話|連絡先|開庁|法人番号)")
+# 6. The generator talking about its own input.
+META_RE = re.compile(
+    r"本文(?:から|によ(?:ると|れば)|の範囲|には?(?:記|書))|判断できる範囲|確認できる範囲|読み取れ(?:る|ます)"
+    r"|材料(?:の(?:中|範囲)|から(?:は)?(?:読|判|確|分|わか)|によ(?:ると|れば)|には?(?:ある|記|書))"
+    r"|(?:提供|与え)られた(?:本文|材料|テキスト|情報)")
+
+
+def is_time_bound(v):
+    """v is NFKC'd. News words and "as of" dates always; an event unless it recurs; another dated expression
+    unless it reads as history, a recurrence or an archive's range of years."""
+    if NEWS_RE.search(v) or AS_OF_RE.search(v):
+        return True
+    if EVENT_RE.search(v) and not RECURRING_RE.search(v):
+        return True
+    if not DATED_RE.search(v):
+        return False
+    return not (HISTORY_RE.search(v) or YEAR_RANGE_RE.search(v) or RECURRING_RE.search(v))
+
+
+def stale_or_boilerplate(cat, text):
+    """Round 9: why a line goes stale or says nothing about the place, or None. shiro's lines about rights /
+    personal data are exempt from the time check (a policy may carry its revision date)."""
+    v = _digits_view(text)
+    if META_RE.search(v):
+        return "talks about the material"
+    if STATS_RE.search(v) or (POP_LISTING_RE.search(v) and not DEMOGRAPHY_RE.search(v)):
+        return "statistics"
+    rights = cat == "shiro" and SHIRO_RIGHTS_RE.search(v) and "広告" not in v
+    if not rights and is_time_bound(v):
+        return "time-bound"
+    if AD_MATTER_RE.search(AD_NONE_RE.sub("", v)):
+        return "ad placement"
+    if SITE_OPS_RE.search(v):
+        return "site operation"
+    if CONTACT_RE.search(v):
+        return "contact boilerplate"
+    return None
+
+
 # digit runs (ASCII after NFKC) in a line must exist in the material (cheap catch for hallucinated years / counts)
 NUMBER_RE = re.compile(r"\d+")
 UNIT_CHARS = "万千億"
@@ -173,11 +283,20 @@ GROUND RULES
 2c. EVIDENCE. Every non-null cat value is an object {"text": the line, "evidence": a VERBATIM quotation, copied character for character from inside <candidate>...</candidate> (title, meta_description, existing description or body_excerpt), 20 to 80 characters (never more than 150, and never a whole page or paragraph: quote only the phrase that proves the line), that directly supports the line's fact}. Do not paraphrase, translate, join separate places, or invent the quotation: it is checked by exact substring match against the material, and a line whose evidence is not found there is discarded. Every number (digits) in a line must also appear in the material, otherwise the line is discarded. A term you put inside 「」 『』 or \"\" must be spelled EXACTLY as in the material (never correct, reword or re-read a name), otherwise the line is discarded. Different cats must quote DIFFERENT passages: if two cats would rest on the same passage, the later one (shiro, kuro, yomogi order) is discarded, so return null for it unless it has its own passage. The quote is not subject to the length limit or tone rules of rule 5 (it is the site's own wording). If you cannot quote support for a line, return null for that cat.
 2d. NO GUESSING. Never hedge: 「〜な感じ」「〜感じだ」「〜かも」「〜かもしれない」「〜らしい」「〜ようだ」「〜ようです」「〜と思われる」「〜みたい」「〜ではないか」 are forbidden (a line containing one is discarded). State what the material says, flatly, or return null. Bad: 「古い記録が多い感じだにゃ。」「詳しく分かるかもにゃ。」
 2d-2. NO "INTRODUCES IT AS" IMPRESSIONS. Do not pass an impression through a report phrase: 「〜だと紹介している」「〜と紹介している」「〜と謳っている」 carrying a word of impression (力強さ・美しさ・魅力・素晴らしい・楽しい) is forbidden even though the site said it. Bad: 「書の力強さを伝える作品だと紹介している。」 State the concrete content (what the work is, how many, what it shows) instead, or return null.
-2e. NO NEGATIVE PHRASING. Do not explain the site by what it is NOT or lacks: 「〜はなく」「〜ではなく」「〜ない運営」「記載はなく」「掲載はなく」 are forbidden (a line containing 「はなく」「ではなく」 is discarded). Say what the site IS or has, in a positive sentence. The verb forms are forbidden too: 「〜されておらず」「〜しておらず」「〜ていない」「〜されていない」 (a line containing one is discarded; 「広告を掲載していない」 alone is the one allowed fact). The negative continuative is forbidden too: 「〜せず」「〜せずに」「〜しないで」「〜せぬ」 (「広告は掲載せず、…」「広告を掲載していることを明記せず、…」 -- a line containing one is discarded; write the positive fact instead, e.g. 「広告なしの運営」「Carbon Ads の広告を載せていると明記している」). Bad: 「無断転載は禁止されておらず、…」 -- write the positive rule instead (「転載時は参照リンクを付けるよう求めている」). Bad: 「広告の掲載や営利目的の記載はなく、…」「広告を掲載しない運営ではなく、市のホームページとして…」 (a plainly stated site fact such as 「広告なしと明記している」 is fine).
+2e. NO NEGATIVE PHRASING. Do not explain the site by what it is NOT or lacks: 「〜はなく」「〜ではなく」「〜ない運営」「記載はなく」「掲載はなく」 are forbidden (a line containing 「はなく」「ではなく」 is discarded). Say what the site IS or has, in a positive sentence. The verb forms are forbidden too: 「〜されておらず」「〜しておらず」「〜ていない」「〜されていない」 (a line containing one is discarded; 「広告を掲載していない」 alone is the one allowed fact). The negative continuative is forbidden too: 「〜せず」「〜せずに」「〜しないで」「〜せぬ」 (「広告は掲載せず、…」「広告を掲載していることを明記せず、…」 -- a line containing one is discarded; write the positive fact instead, e.g. 「広告なしの運営」). Bad: 「無断転載は禁止されておらず、…」 -- write the positive rule instead (「転載時は参照リンクを付けるよう求めている」). Bad: 「広告の掲載や営利目的の記載はなく、…」「広告を掲載しない運営ではなく、市のホームページとして…」 (a plainly stated site fact such as 「広告なしと明記している」 is fine).
 2e-2. NO AD SOLICITATION. Never present a call for advertisers as the site's feature (「バナー広告を募集中」「広告を掲載できる」「営利目的の広告掲載」): that is the site's own need, not its contents (discarded). A site that is about advertising itself is the only exception, and then say what it offers concretely.
-2f. NO INCIDENTS. Do not feature an announcement of an incident as the site's characteristic: personal-data leaks (漏えい・流出), accidents, scandals (不祥事), unauthorized access, lawsuits, arrests, disaster damage (被害), obituaries (訃報・死亡). That cat picks a different fact or returns null. (Lines containing those words are discarded.)
+2f. NO INCIDENTS. Do not feature an announcement of an incident as the site's characteristic: personal-data leaks (漏えい・流出), accidents, scandals (不祥事), unauthorized access, lawsuits, arrests, disaster damage (被害), obituaries (訃報・死亡), apologies (お詫び), improper handling (不適正) and disciplinary actions (懲戒). That cat picks a different fact or returns null. (Lines containing those words are discarded.)
 2g. NO VACUOUS GENERALITIES. Words like 「多様な」「幅広い」「さまざまな」「多彩な」「豊富な」「充実」 and verbs like 「まとめている」「を扱っている」「を掲載している」 alone say nothing: a line needs a concrete proper name, number or distinctive feature of THIS site (lines with those adjectives are discarded). Bad: 「多様な機能を持つ。」「トップページや観光・移住などの案内をまとめている。」
 2h. NAMES AND FAITHFULNESS. Copy names, Latin words and katakana words (4+ characters) exactly as spelled in the material; never retype, translate, transliterate, abbreviate or mix scripts inside one word (a Latin word or a katakana word of 4+ characters that is not in the material, or one mixing katakana and Latin letters like 「ケottke」, discards the line). Reflect the evidence's wording exactly: do not add a subject, a period (「中学時代」), a feeling or a source (「思い出が寄せられている」) that the evidence does not contain.
+2i. LINES MUST NOT GO STALE. A line stays on screen for months or years. These are discarded:
+   - statistics: population, households, area, number of houses (「人口2,008人、1,283世帯」「面積は20.54k㎡」「人口・世帯数を掲載している」);
+   - anything of the moment: news and notices (新着情報・お知らせ・告知・トピックス), recruitment (募集・公募), applications now open (受付中), donation drives (義援金), an event being or just held (開催), a monthly issue (12月号), and any recent date or fiscal year (「2026年12月1日現在」「令和8年度の…」「11月21日に…」).
+   History is NOT news and is welcome: when something began or how long it has run (「1998年から続く」「1997年から公開」「昭和46年設置」「1933年の記述」).
+2j. NOT THE SITE'S HOUSEKEEPING. Discarded as well: how ads are placed (「広告は市の基準で掲載」「広告欄がある」; shiro may still say the site has no ads); the site's own running (renewal, accessibility policy, recommended browsers, font size, translation, how to link to it); for every cat, corporate number, opening hours, address or phone number. shiro's rights and privacy facts (「無断転載を禁止」「個人情報保護条例に基づき扱う」) remain welcome.
+2k. NEVER TALK ABOUT YOUR INPUT: no 「本文から」「判断できる範囲」「確認できる範囲」「読み取れる」「材料」. The reader sees only the site.
+2l. PUBLIC BODIES (municipalities, prefectures, government and public institutions): write ONLY what that place or institution alone has -- a landmark, the origin of a name, its own initiative, a service with its own name, something in its collection. These are null: lists of subject areas, procedure search, entrances to relocation / tourism / furusato-nozei pages, social-media accounts and video channels, the existence of a public-relations magazine, the emblem / flower / tree / charter. If nothing else is there, return null for all three: silence is better than a filler line.
+   Good facts (add each cat's own tone): 「鳥栖の名は鳥を飼い献上したことに由来する」「ヒメボタルの観測状況を毎日の天気つきで伝える」「ナイタイ高原牧場を日本一広い公共育成牧場として紹介」
+   Bad (write null instead): 「移住ポータルや観光情報への入口が並ぶ」「市の公式アカウントや動画チャンネルも案内」「広報誌のバックナンバーが読める」「市章・市花・市木・市民憲章を紹介」「区の議会・行政・イベント情報を扱う」
 5b. PRIVACY. Never write the residence, address, employer, workplace, occupation, age, family, e-mail address or social-media account name of an individual operator (a person who is not a corporation), even when the site shows it (「埼玉県上尾市在住の個人が…」 and 「都内在住のWebプログラマ…」 are FAILURES; never use 在住 about a person). Write only what the site contains and the stance of its operation (personally run, non-profit, ad-free and the like). Public bodies, companies, and authors named as public figures may be named.
 6. Adult-oriented sites: keep every line neutral and euphemistic, exactly as factual as for any other site; never reproduce explicit words or describe adult subject matter.
 7. Output ONLY the JSON object of the schema: keys shiro / kuro / yomogi, each {"text": ..., "evidence": ...} or null."""
@@ -316,7 +435,8 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
     format where the value is a bare string) make the whole site invalid: comments == {} / dropped == {}
     and problem is set. Per-cat faults (evidence missing / outside EVIDENCE_MIN..EVIDENCE_MAX characters / a whole-field copy / not a substring of
     the material after normalisation, a sentence about what is NOT written, over TEXT_MAX characters, a cat-like ending on shiro / kuro, 在住, a repeat of the
-    listed description, a repeat of a cat already kept) drop ONLY that cat: its text is not returned, the
+    listed description, a repeat of a cat already kept, a line that goes stale or is boilerplate -- see
+    stale_or_boilerplate) drop ONLY that cat: its text is not returned, the
     other cats' valid lines stay, and the reason is recorded in `dropped`. Cats are checked in CATS
     order and `seen` holds only the kept lines, so a dropped cat never makes a later cat 'repeat' it.
     An all-null answer (or all cats dropped) gives comments == {}: 'no comment', not an error.
@@ -372,6 +492,8 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
             dropped[cat] = "boilerplate contact info"
         elif cat == "kuro" and is_generic_listing(v):
             dropped[cat] = "generic listing"
+        elif stale := stale_or_boilerplate(cat, v):
+            dropped[cat] = stale
         elif len(v) > TEXT_MAX:
             dropped[cat] = f"{len(v)} characters (max {TEXT_MAX})"
         elif RESIDENCE_RE.search(v):

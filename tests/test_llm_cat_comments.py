@@ -597,6 +597,102 @@ class Round5RuleTests(unittest.TestCase):
             self.assertIn(kw, cat_comments.SYSTEM, kw)
 
 
+class Round9StaleLineTests(unittest.TestCase):
+    """#307 round 9: lines that go stale or say nothing about the place (stale_or_boilerplate)."""
+
+    def check(self, reason, texts, cat="kuro"):
+        for t in texts:
+            self.assertEqual(cat_comments.stale_or_boilerplate(cat, t), reason, t)
+
+    def test_statistics(self):
+        self.check("statistics", (
+            "人口2,008人、1,283世帯の数字を掲載している。", "面積は20.54k㎡で、位置も載せている。", "町の人口は3,298人だ。",
+            "総人口138,253人などを公表している。", "16,784人・9,414世帯の内訳がある。", "戸数は1,159だ。",
+            "4,233人が暮らす町だ。", "男性939人、女性1,002人の町だ。", "市の概要と人口・世帯数の統計を掲載している。",
+            "村の人口を男性・女性・世帯数まで示している。", "人口２,００８人の島だ。"))
+        self.check(None, (
+            "国立社会保障・人口問題研究所の論文を公開している。", "人口学の資料として1920年からの国勢調査を公開している。",
+            "日本の将来推計人口と世帯の研究を公開している。", "野鳥を描く関係人口創出事業の記録がある。",
+            "村の面積の9割以上が山林で、V字渓谷に集落が点在している。", "鋸山の境内は約33万平方メートルだ。",
+            "毎年秋の祭りには村外から5,000人も訪れる。"))
+
+    def test_news_and_recent_dates(self):
+        self.check("time-bound", (
+            "新着情報を日付つきで掲載している。", "お知らせを一覧で掲載している。", "地域おこし協力隊を募集している。",
+            "義援金の受付を案内している。", "申請を受付中だ。", "文化祭が開催された。", "展示会が開かれている。",
+            "広報の12月号を公開している。", "2026年12月1日現在の施設数を載せている。", "10月末時点の貯水量を示している。",
+            "令和8年度の防災訓練を紹介している。", "令和8年の大雨への対応を載せている。", "11月21日に公民館で文化祭があった。",
+            "2026年12月の献血を案内している。", "令和8年4月から窓口が変わる。", "今年度は3回の講座がある。",
+            "旧校舎の居場所が12月1日に開設される。"))
+        # no year threshold: the same shapes are stale in any year
+        self.check("time-bound", ("2031年4月1日現在の施設数を載せている。", "令和15年度の訓練を紹介している。",
+                                  "2031年12月の献血を案内している。"))
+
+    def test_history_and_founding_years_pass(self):
+        self.check(None, (
+            "1998年から続く日記を公開している。", "1997年から公開している地図帳だ。", "昭和46年設置の公文書館だ。",
+            "1933年の記述も収録している。", "昭和51年9月1日に39番目の市として誕生した。", "2016年4月に3研究所が統合して発足した。",
+            "令和4年11月にユネスコ無形文化遺産に登録された。", "令和5年に開校した学校の記録がある。",
+            "市議会だよりを平成17年から令和8年まで年ごとに掲載している。", "400年以上の歴史を持つやきものの町だ。",
+            "冬の風物詩のイルミネーションの開催場所を地図で示している。", "毎年8月に開催される踊りの由来を載せている。",
+            "公募で選ばれた町の花を紹介している。", "避難所の受付をスマートフォンで行う仕組みがある。",
+            "1～12月の花を色分けした図鑑がある。", "ヒメボタルの観測状況を毎日の天気つきで伝える。",
+            "鳥栖の名は鳥を飼い献上したことに由来する。", "ナイタイ高原牧場を日本一広い公共育成牧場として紹介している。"))
+
+    def test_ad_placement(self):
+        self.check("ad placement", (
+            "広告は市の基準で掲載されています。", "広告欄があります。", "広告主の支援を受けて広告を掲載しています。",
+            "広告収入を広報に活用しています。", "Carbon Adsの広告を載せていると明記しています。"), cat="shiro")
+        self.check(None, (
+            "広告なしの非営利運営です。", "広告を掲載していないと明記しています。", "営利目的の広告掲載はありません。",
+            "広告のないサイトだと明記しています。"), cat="shiro")
+        self.check(None, ("昭和の広告ポスター300点を収蔵している。",))
+
+    def test_site_operation(self):
+        self.check("site operation", (
+            "2024年にサイトをリニューアルした。", "ウェブアクセシビリティ方針を定めている。", "推奨ブラウザを示している。",
+            "文字サイズを3段階で変えられる。", "自動翻訳ページがある。", "10言語に翻訳できる。", "リンクは原則自由だ。",
+            "リンクする際は連絡を求めている。", "リンク設定のルールを定めている。"))
+        self.check(None, ("名古屋の行政機関のリンク集がある。", "屋内アイスリンクを紹介している。",
+                          "方言を標準語に翻訳した辞典がある。"))
+
+    def test_contact_boilerplate_for_every_cat(self):
+        for cat in ("kuro", "yomogi", "shiro"):
+            self.check("contact boilerplate", ("市の法人番号と開庁時間を掲載している。",
+                                               "市役所の住所を載せている。", "代表電話を案内している。"), cat=cat)
+        self.check(None, ("住所の旧地名を調べられる。", "遺跡の所在地を地図で示している。"))
+
+    def test_talking_about_the_material(self):
+        self.check("talks about the material", (
+            "本文から判断できる範囲で方針が示されています。", "確認できる範囲では個人運営だ。", "本文によると個人運営だ。",
+            "手作りの様子が読み取れる。", "材料によると個人運営だ。"))
+        self.check(None, ("万葉集の本文を公開している。", "地元の材料で作る菓子の作り方がある。"))
+
+    def test_shiro_rights_and_privacy_lines_stay(self):
+        self.check(None, (
+            "無断転載を禁止すると明記しています。", "個人情報保護条例に基づき扱うと明記しています。",
+            "利用目的をお知らせした上で個人情報を集めると定めています。",
+            "2024年4月1日現在の個人情報の方針を掲載しています。"), cat="shiro")
+
+    def test_incident_extension_goes_through_check_comments(self):
+        r = Round5RuleTests.reason
+        for t in ("不適正な表示のお詫びを載せている。", "職員の懲戒処分を公表している。", "書類の誤送付を報告している。"):
+            self.assertEqual(r(self, t), "incident", t)
+        self.assertIsNone(r(self, "ごみの処分の仕方を毎朝まとめている。"))
+
+    def test_check_comments_drops_only_the_stale_cat(self):
+        out, dropped, problem, _ = cat_comments.check_comments(
+            O({"shiro": GOOD["shiro"], "kuro": "毎朝のパンの新着情報がある。", "yomogi": GOOD["yomogi"]}), REC)
+        self.assertIsNone(problem)
+        self.assertEqual(dropped, {"kuro": "time-bound"})
+        self.assertEqual(set(out), {"shiro", "yomogi"})
+
+    def test_system_prompt_states_round9_rules(self):
+        for kw in ("LINES MUST NOT GO STALE", "HOUSEKEEPING", "NEVER TALK ABOUT YOUR INPUT", "PUBLIC BODIES",
+                   "1998年から続く", "鳥栖の名は", "移住ポータルや観光情報への入口が並ぶ", "silence is better"):
+            self.assertIn(kw, cat_comments.SYSTEM, kw)
+
+
 def _gen(case, **over):
     tmp = tempfile.mkdtemp()
     argv = ["inputs.jsonl", "--var-dir", os.path.join(tmp, "var"),
