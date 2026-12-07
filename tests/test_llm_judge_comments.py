@@ -158,6 +158,14 @@ class ApplyTests(Base):
 
 
 class VerdictTests(unittest.TestCase):
+    def test_impression_and_duplicate_codes(self):
+        for code in ("impression", "duplicate"):
+            self.assertIn(code, jc.SCHEMA["properties"]["kuro"]["anyOf"][0]["properties"]["code"]["enum"])
+            self.assertIn(f"- {code}:", jc.SYSTEM)
+            got, problem = jc.check_verdicts({"shiro": {"keep": False, "code": code}, "kuro": None,
+                                              "yomogi": None}, {"shiro": "x"})
+            self.assertEqual((got["shiro"], problem), ({"keep": False, "code": code}, None))
+
     def test_check_verdicts(self):
         lines = {"shiro": "x"}
         ok, problem = jc.check_verdicts({"shiro": K, "kuro": None, "yomogi": None}, lines)
@@ -249,6 +257,43 @@ class FailureTests(Base):
         got = self.judged()
         self.assertIn("no input record", got["b"]["error"])
         self.assertIn("beyond --limit", got["c"]["error"])
+
+    def test_resume_without_sent_keys_is_not_applied_nor_cached(self):
+        for how in ("no state file", "state without keys"):
+            with self.subTest(how=how):
+                var = os.path.join(self.tmp, how.replace(" ", "-"))
+                state = os.path.join(var, "judge-comment-batches", "batch_fake.json")
+                self.write([row("a")], [inp("a")])
+                fake = Fake({"a": VERDICT})
+
+                def die_on_poll(method, url, body=None, raw=False):
+                    if method == "GET":
+                        raise SystemExit("network error")
+                    return fake(method, url, body, raw)
+                self.run_main(die_on_poll, "--var-dir", var)
+                if how == "no state file":
+                    os.remove(state)
+                else:
+                    st = judge.read_state(state)
+                    del st["keys"]
+                    judge.write_state(state, st)
+                self.write([row("a", dict(LINES, shiro="まだ審査していない行です。"))], [inp("a")])
+                self.assertEqual(self.run_main(fake, "--var-dir", var, "--batch-resume", "batch_fake"), 2)
+                self.assert_unjudged(self.judged()["a"])
+                self.assertIn("unjudged (batch input mismatch): 1 site(s)", self.stdout)
+                self.assertFalse(os.path.exists(os.path.join(var, "judge-comment-cache")))
+
+    def test_null_body_is_a_broken_answer_and_not_cached(self):
+        for mode in ("batch", "single"):
+            with self.subTest(mode=mode):
+                var = os.path.join(self.tmp, "null-" + mode)
+                self.write([row("a")], [inp("a")])
+                self.assertEqual(self.run_main(Fake({"a": "null"}), "--mode", mode, "--var-dir", var), 2)
+                self.assert_unjudged(self.judged()["a"])
+                self.assertIn("unjudged (broken answer): 1 site(s)", self.stdout)
+                again = Fake({"a": VERDICT})
+                self.assertEqual(self.run_main(again, "--mode", mode, "--var-dir", var), 0)
+                self.assertEqual(again.posts, ["a"])
 
     def test_resume_with_edited_lines_is_not_applied(self):
         self.write([row("a")], [inp("a")])

@@ -27,7 +27,7 @@ import judge  # noqa: E402
 
 CATS = cat_comments.CATS
 DROP_CODES = ("generic", "ephemeral", "site-mechanics", "unclear", "unsupported", "repeats-description",
-              "greeting")
+              "greeting", "impression", "duplicate")
 KEEP_CODE = "ok"
 MAX_CONSECUTIVE_API_ERRORS = 5     # single mode: a bad key / empty credit must not be retried for every site
 
@@ -58,8 +58,10 @@ DROP (keep=false) with the one code that fits best:
 - unsupported: the material does not say it, or the line changes what the material says.
 - repeats-description: only rephrases existing_description_ja / existing_description_en.
 - greeting: summarises a mayor's / head's greeting, a motto, a philosophy or a vision. 「町長のあいさつで未来を見据えた行政と語る」
+- impression: an impression or evaluation instead of a fact, even when passed on as what the site says. 「男性的な力強さだと紹介」「長く続く運営だ」 (a stated year such as 「1998年から続く」 is a fact, not an impression)
+- duplicate: states the same fact as an earlier line of this site that you keep, even in other words. Lines are listed in order: keep the earlier one, drop the later one.
 
-WHEN IN DOUBT, DROP. Saying nothing is better than a weak line. Judge each line on its own.
+WHEN IN DOUBT, DROP. Saying nothing is better than a weak line. Apart from duplicate, judge each line on its own.
 
 Output ONLY the JSON object of the schema: keys shiro / kuro / yomogi; for a cat that has a line in <lines>, {"keep": boolean, "code": ...}; for a cat without a line, null."""
 
@@ -103,6 +105,7 @@ class JudgeGen(cat_comments.CommentGen):
     max_tokens = 400
     expected_output_tokens = 60
     state_name = "judge-comment-batches"
+    requires_sent_key = True   # a verdict on unknown lines must never reach the current ones
 
     def __init__(self, args):
         super().__init__(args)
@@ -130,7 +133,7 @@ class JudgeGen(cat_comments.CommentGen):
         cost = judge.usage_cost(self.model, usage, batch)
         obj, problem = judge.parse_response_text(msg)
         verdicts = None
-        if obj is not None:
+        if problem is None:     # a body of literal `null` parses fine: check_verdicts rejects it
             verdicts, problem = check_verdicts(obj, rec["lines"])
         self.ledger.record_call(self.run_id, rec["id"], self.model, mode, usage, cost, seconds,
                                 note="judge-comments" + (f": {problem}" if problem else ""), key=key)
@@ -283,6 +286,7 @@ def main(argv=None, http_fn=None):
             err = res.get("error") or ""
             unjudged[rec["id"]] = stopped or ("API error" if err.startswith("API error") or err in
                                               ("errored", "expired", "canceled") else
+                                              "batch input mismatch" if err.startswith("input ") else
                                               "broken answer" if err else "no answer")
             if err:
                 print(f"{rec['id']}: unjudged: {err}", file=sys.stderr)

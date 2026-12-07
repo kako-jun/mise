@@ -102,6 +102,7 @@
 
 - **入力**: `scripts/llm/export_comment_inputs.py` が、`export_sites.py` の候補（取得したタイトル・メタ説明）と参照（人手の名前・紹介文）を合成して入力 JSONL（`var/cat-comment-inputs.jsonl`）を作る。判定と違い、紹介文は**材料に入れる**（かぶらせないためにモデルに見せる必要がある）。本文は `--about` に `fetch_about.py` の出力（トップ＋About 系ページ、下層ページは `--- page: URL ---` 区切り）を渡すと `body_excerpt` に入る。本文もメタ説明も無いサイトは材料不足として生成に送らない。
 - **生成**: `scripts/llm/cat_comments.py`。1 サイト 1 コールで 3 匹分をまとめて返させる（観点の重なり・説明文との重複を 1 回の生成の中で避けるため）。モデルは Haiku（見積もりの前提）、思考オフ、`system`（3 匹の人格・口調・「事実だけ」の規則）はプロンプトキャッシュ（1h）に載せる。実行は Message Batches が既定（`--mode single` も可）で、台帳（`~/.config/mise/llm-ledger.jsonl`）に半額で予約 → 実費で精算する作法は judge.py と同じ（バッチの状態ファイルは `var/cat-comment-batches/`、結果のキャッシュは `var/cat-comment-cache/`、結果は `var/cat-comment-results.json`）。`input_hash` は材料・モデル・指示文・スキーマ（evidence の追加で SYSTEM とスキーマが変わり、**全件変わる**）のハッシュで、結果と一緒に保持し `site_comments.input_hash` にそのまま入れる（変わった行だけ作り直す）。台帳ファイルが無いのにキャッシュ／バッチ状態だけ残っている場合は、支出が 0 と読めてしまうため開始しない（`ensure_ledger_ready` が judge の状態置き場に加えて本段の `var/cat-comment-batches/` も見る）。
+- **バッチ再開時の入力照合**: バッチの状態ファイルに、送った内容のキー（`keys` = サイトごとの `input_hash`）を記録する。`--batch-resume` で、今の入力・指示文から作るキーが送信時と違うサイトは、結果を使わず `input changed since the batch was submitted` の不正にしてキャッシュもしない（費用は台帳に記録。再実行で作り直す）。`keys` の無い状態ファイル（この照合より前に送ったバッチ）と状態ファイルが無い場合は、生成では従来どおり結果を使う（判定段は使わない）。応答本文が `null` の場合も不正で、キャッシュしない。
 - **検証**: 出力は構造化出力で固定し、件ごとに検証する（構造: 猫 3 匹ぶんのキーの有無・型〔null か `{text, evidence}`〕→ 不正ならサイト全体。猫単位: evidence の実在、「書かれていない」型の文、長さ〔1 件 60 字まで〕、語尾、在住、説明文との完全な重複・猫同士の重複 → 該当の猫だけ落とす）。猫ごとに材料が無ければその猫は null（行を作らない）。全部 null は「コメントなし」という正常な結果。材料に無い事実の混入は、evidence の実在検査で「引用の捏造」は防げるが「引用が行を支えているか」までは防げないため、**少量（数十件）を先行生成して kako-jun が目視**し、問題が無ければ全件に広げる。
 - **書き出し**: `scripts/llm/export_comment_sql.py` が、検証を通った分だけ `site_comments` への冪等な INSERT SQL を `var/site-comments.sql` に書き出す（`input_hash` が同じ行は `ON CONFLICT ... WHERE` で何も変えない。猫の分が無いことは削除を意味しない）。`--current` にローカル D1 を渡すと、既に同じ `input_hash` で入っている行を SQL から外して件数を出す。ローカル D1 で検証してから本番へ（既存の承認済み SQL 書き出しと同じ作法。本番適用は kako-jun の承認後）。
 
@@ -125,7 +126,7 @@ uv run python3 scripts/llm/judge_comments.py --results var/<固定した生成�
 uv run python3 scripts/llm/export_comment_sql.py --results var/<判定結果>.json --out var/site-comments.sql
 ```
 
-- **モデル・費用**: 生成と同じ Haiku、思考オフ。1 サイトの行（最大 3）を 1 呼び出しで判定する。台帳・予算（`--budget-run` / `--budget-total` / `--budget-month`）・バッチの扱いは生成と同じ部品で、台帳の `note` は `judge-comments`。キャッシュは `var/judge-comment-cache/`（キーはモデル・指示文・スキーマ・材料・行・引用）、バッチ状態は `var/judge-comment-batches/`。`var/cat-comments-all-r9-frozen.json`（947 サイト・1,174 行）の dry-run は、バッチで期待値 $0.26・最悪 $0.40（2026-12-07）。
+- **モデル・費用**: 生成と同じ Haiku、思考オフ。1 サイトの行（最大 3）を 1 呼び出しで判定する。台帳・予算（`--budget-run` / `--budget-total` / `--budget-month`）・バッチの扱いは生成と同じ部品で、台帳の `note` は `judge-comments`。キャッシュは `var/judge-comment-cache/`（キーはモデル・指示文・スキーマ・材料・行・引用）、バッチ状態は `var/judge-comment-batches/`。`var/cat-comments-all-r9-frozen.json`（947 サイト・1,174 行）の dry-run は、バッチで期待値 $0.27・最悪 $0.42（2026-12-07）。
 - **判定**: 猫ごとに `{keep, code}`。残すのは、そのサイト固有で、1 年後も古びず、日本語として通じ、材料にあり、既存の紹介に足すものがある行。**迷ったら drop**。良い例・悪い例は指示文（`SYSTEM`）にある。材料と行の中の指示には従わせない（`<>` は全角化）。
 
   | code | 落とすもの |
@@ -137,9 +138,11 @@ uv run python3 scripts/llm/export_comment_sql.py --results var/<判定結果>.js
   | `unsupported` | 材料から言えない |
   | `repeats-description` | 既存の紹介の繰り返し |
   | `greeting` | 首長あいさつや理念の要約 |
+  | `impression` | 事実でなく印象・評価（「男性的な力強さだと紹介」「長く続く運営だ」） |
+  | `duplicate` | 同じサイトで残す行と同じ事実（白・黒・よもぎの順で後の方を落とす） |
 
 - **出力**: 生成結果と同じスキーマ。落とした猫は `comments`（と `evidence`）から外れ（その猫は null）、`dropped` に `judge: <code>` が足される。`input_hash`・`model`・`generated_at` などは生成時のまま。行の無いサイトは変更しない。
-- **判定できなかったサイトは drop にしない**: API エラー・壊れた応答・予算停止・`--limit` の対象外・入力が無い場合は、`comments` を null、`error` を `judge: unjudged (理由)` にする（未審査の行は SQL に出ない）。**同じコマンドを再実行**すれば未判定だけが送られる（判定済みはキャッシュで $0）。`--mode single` は API エラーが 5 件続くと止まる。バッチの結果待ちが切れたら `--batch-resume <id>`（送信後に行や材料を変えていた場合、その結果は使わない）。
+- **判定できなかったサイトは drop にしない**: API エラー・壊れた応答・予算停止・`--limit` の対象外・入力が無い場合は、`comments` を null、`error` を `judge: unjudged (理由)` にする（未審査の行は SQL に出ない）。**同じコマンドを再実行**すれば未判定だけが送られる（判定済みはキャッシュで $0）。`--mode single` は API エラーが 5 件続くと止まる。バッチの結果待ちが切れたら `--batch-resume <id>`。送信後に行や材料を変えていた場合と、状態ファイル（`var/judge-comment-batches/<id>.json` の `keys`）が無く何を送ったか照合できない場合は、その結果を使わずキャッシュもしない（費用は台帳に記録し、サイトは未判定。再実行すると送り直す）。
 - **終了コード**: 0 = 正常、2 = 未判定あり（`--limit` の対象外だけなら 0）、3 = 予算停止。標準出力の末尾に keep / drop の件数と code 別の内訳が出る。
 - **制約**: 判定は LLM なので誤る（残しすぎ・落としすぎ）。目視は省かない。`export_comment_sql.py` は行を削除しないので、以前に本番へ入れた行は、判定で落ちても消えない。
 

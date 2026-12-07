@@ -590,6 +590,7 @@ class CommentGen:
     max_tokens = MAX_TOKENS
     expected_output_tokens = EXPECTED_OUTPUT_TOKENS
     state_name = "cat-comment-batches"
+    requires_sent_key = False   # True: a batch result whose sent input is unknown is not used either
 
     def __init__(self, args):
         self.args = args
@@ -625,7 +626,7 @@ class CommentGen:
         cost = judge.usage_cost(self.model, usage, batch)
         obj, problem = judge.parse_response_text(msg)
         comments, dropped, evidence = None, {}, {}
-        if obj is not None:
+        if problem is None:     # a body of literal `null` parses fine: check_comments rejects it
             comments, dropped, problem, evidence = check_comments(obj, rec, self.args.body_limit)
             if problem:
                 comments = None
@@ -791,8 +792,11 @@ class CommentGen:
             r, problem = self.finish(rec, res["message"], "batch", per, batch=True,
                                      key=f"{batch_id}:{row['custom_id']}")
             sent = (meta.get("keys") or {}).get(rec["id"])
-            if sent and sent != self.key(rec):   # billed and recorded, but it answers other input
-                out.append(dict(r, comments=None, error="input changed since the batch was submitted"))
+            if (sent or self.requires_sent_key) and sent != self.key(rec):
+                # billed and recorded, but it answers other (or unknown) input: neither used nor cached
+                why = ("input changed since the batch was submitted" if sent
+                       else "input of the batch unknown (no keys in its state file)")
+                out.append(dict(r, comments=None, error=why))
                 continue
             if problem is None:
                 self.cache.put(self.key(rec), r)
