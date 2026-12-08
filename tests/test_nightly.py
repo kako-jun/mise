@@ -239,7 +239,9 @@ class Run(Env):
         「本番に触れない」ことの保証にはならない。
         """
         self.seed()
-        self.assertEqual(self.run_night('--favicon-limit', '5'), 0)
+        with mock.patch.dict(os.environ):
+            os.environ.pop('UV', None)   # uv run は UV に絶対パスを入れるので、実行環境に依らないよう外す
+            self.assertEqual(self.run_night('--favicon-limit', '5'), 0)
         calls = [c for c in self.calls if 'nightly_media.py' in ' '.join(c)]
         self.assertEqual(len(calls), 1)   # favicon 段の 1 回だけ（media 段は本番反映モードでないので動かない）
         def norm(cmd):   # python/python3 と ROOT パスの差だけを吸収し、それ以外は完全一致で見る（余分な引数が入れば落ちる）
@@ -250,6 +252,13 @@ class Run(Env):
                     '--favicon-limit', '5', '--thumbnail-limit', '0']   # --thumbnail-limit 0 = favicon 段はサムネイルを取らない
         self.assertEqual(norm(calls[0]), expected)
         self.assertEqual(self.wrangler_calls(), [])   # nightly 本体が直接 wrangler を呼ばないことだけの確認（子プロセス内は範囲外）
+
+    def test_favicon_stage_launches_uv_from_env(self):
+        self.seed()
+        with mock.patch.dict(os.environ, {'UV': '/opt/example/bin/uv'}):
+            self.assertEqual(self.run_night('--favicon-limit', '5'), 0)
+        calls = [c for c in self.calls if 'nightly_media.py' in ' '.join(c)]
+        self.assertEqual([c[0] for c in calls], ['/opt/example/bin/uv'])
 
     def test_favicon_failure_does_not_fail_the_night(self):
         self.seed()
