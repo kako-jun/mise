@@ -31,7 +31,7 @@ import cat_comments  # noqa: E402
 import judge  # noqa: E402
 
 CATS = cat_comments.CATS
-DROP_CODES = ("unsupported", "unclear", "meta", "outdated", "incident")
+DROP_CODES = ("unsupported", "unclear", "meta", "outdated", "incident", "alert")
 KEEP_CODE = "ok"
 MAX_CONSECUTIVE_API_ERRORS = 5     # single mode: a bad key / empty credit must not be retried for every site
 
@@ -47,7 +47,7 @@ KEEP (keep=true, code="ok") when the material really says it, the Japanese is un
 - a statistic that states its date (「2026年11月末現在の人口は3,298人」 is correct however long ago that month is)
 - a statistic without a date, when the material gives no date for it or the date it gives is recent (a missing date alone is never a reason to drop)
 - a past fact told as past (「1998年に開館した」「2025年に祭りが開かれた」)
-- news or recruitment that is still valid today
+- news or recruitment that is still valid today (except a situation in force right now: see alert)
 Good lines (keep):
  「市章は市の頭文字を図案化したものです」
  「公式SNSと広報誌のバックナンバーを案内している」
@@ -67,6 +67,7 @@ DROP (keep=false) with the one code that fits best:
 - meta: the writer's own narration about its input leaked into the line. Bad: 「本文から判断できる範囲で個人運営だ」「確認できる範囲では広告なしです」
 - outdated: no longer true as of TODAY'S DATE: recruitment or applications past their deadline told as open (「職員を募集中」 when the material's deadline is before today), an event that is already over told as upcoming, something that has ended told as continuing, a statistic whose date in the material is old told without that date as if it were the current figure.
 - incident: an announcement of an incident (apology, scandal, data leak, unauthorized access, improper handling, disciplinary action, accident, arrest, lawsuit, obituary) presented as the site's feature. Bad: 「個人情報の漏えいのお詫びを掲載している」. What is not such an announcement is NOT dropped for merely naming these things: accident-prevention or security awareness material (「交通事故防止の啓発ページがある」), a site whose subject is them.
+- alert: an emergency or restriction in force right now, even if the material says so and it is true today, because lines are not refreshed and it becomes false disaster information once lifted: a warning / advisory / evacuation order that has been issued, an ongoing disaster, the current volcanic alert level, a particular road section or facility closed or restricted, a water or power outage, an epidemic alert. Bad: 「噴火警戒レベルを2に引き上げた注意情報が載っている」「石廊崎漁港からオーシャンパーク間の全面通行止めが告知されている」「レベル4大雨警報の発令など、緊急情報が表紙に出ている」. NOT dropped: lines about the kinds of information or how it is delivered (「防災情報や通行止め情報を掲載している」「ハザードマップや避難所を載せている」「警報をメールで配信している」), records and history of past disasters (「1792年の噴火の記録を展示している」), names of places or views (「噴火湾の絶景が見える駅」), regular closing days.
 
 WHEN IN DOUBT: if the material backs the line, keep it; if it does not, drop it. Judge each line on its own.
 

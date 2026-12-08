@@ -161,7 +161,7 @@ class ApplyTests(Base):
 class VerdictTests(unittest.TestCase):
     def test_drop_codes_are_the_accuracy_ones(self):
         enum = jc.SCHEMA["properties"]["kuro"]["anyOf"][0]["properties"]["code"]["enum"]
-        self.assertEqual(enum, ["ok", "unsupported", "unclear", "meta", "outdated", "incident"])
+        self.assertEqual(enum, ["ok", "unsupported", "unclear", "meta", "outdated", "incident", "alert"])
         for code in jc.DROP_CODES:
             self.assertIn(f"- {code}:", jc.SYSTEM)
             got, problem = jc.check_verdicts({"shiro": {"keep": False, "code": code}, "kuro": None,
@@ -192,6 +192,12 @@ class VerdictTests(unittest.TestCase):
                    "told without that date as if it were the current figure", "accident, arrest, lawsuit, obituary",
                    "unauthorized access", "交通事故防止の啓発"):
             self.assertIn(kw, s, kw)
+
+    def test_prompt_states_the_alert_rule(self):
+        alert = jc.SYSTEM.split("- alert:")[1].split("WHEN IN DOUBT")[0]
+        for kw in ("噴火警戒レベルを2に", "全面通行止め", "大雨警報の発令", "NOT dropped", "警報をメールで配信している",
+                   "1792年の噴火の記録", "噴火湾の絶景"):
+            self.assertIn(kw, alert, kw)
 
     def test_check_verdicts(self):
         lines = {"shiro": "x"}

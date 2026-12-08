@@ -634,6 +634,35 @@ class AccuracyOnlyTests(unittest.TestCase):
             self.assertNotIn(kw, cat_comments.SYSTEM, kw)
 
 
+class ActiveAlertTests(unittest.TestCase):
+    """#307 2026-12-08: a situation in force now becomes false disaster information once lifted."""
+
+    def test_current_alerts_are_dropped(self):
+        for t in ("北海道駒ヶ岳の噴火警戒レベルを2に引き上げた注意情報が載っている",
+                  "石廊崎漁港からオーシャンパーク間の全面通行止めがトップで告知されている",
+                  "レベル4大雨警報の発令など、災害時の緊急情報が表紙に出ている",
+                  "噴火警戒レベル３の情報がある。", "大雨警報が発表されている。", "大雨注意報などを時刻つきで載せている。",
+                  "避難指示を発令中だ。", "市内で断水が発生している。", "停電中の地区を知らせている。",
+                  "インフルエンザが流行中だ。", "国道8号の通行止めを載せている。", "冬季は閉鎖中だにゃ。",
+                  "資料館は臨時休館している。"):
+            self.assertTrue(cat_comments.is_active_alert(t), t)
+
+    def test_kinds_of_information_and_history_pass(self):
+        for t in ("防災情報や通行止め情報を掲載している", "ハザードマップや避難所を載せている",
+                  "警報をメールで配信している", "噴火湾の絶景が見える駅", "1792年の噴火の記録を展示",
+                  "大雨警報や洪水警報をメールで配信している。", "噴火警戒レベル1から5の意味を解説している。",
+                  "避難指示の発令基準を載せている。", "1986年の噴火で避難指示が出された。",
+                  "停電時の備えを紹介している。", "道路の通行止め情報がある。", "施設の休館日を載せている。",
+                  "インフルエンザ警報の発令や解除の経過が並んでいる。"):
+            self.assertFalse(cat_comments.is_active_alert(t), t)
+
+    def test_goes_through_check_comments_and_prompt(self):
+        reason = Round5RuleTests.reason
+        self.assertEqual(reason(self, "毎朝焼く店は臨時休業している。"), "current alert")
+        self.assertIsNone(reason(self, "毎朝の通行止め情報を載せている。"))
+        self.assertIn("NO SITUATION IN FORCE NOW", cat_comments.SYSTEM)
+
+
 def _gen(case, **over):
     tmp = tempfile.mkdtemp()
     argv = ["inputs.jsonl", "--var-dir", os.path.join(tmp, "var"),
