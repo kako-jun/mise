@@ -29,6 +29,9 @@ class API:
         self.llm, self.batches, self.sent = FakeLLM(), {}, []
         self.held = lambda stage, urls: False
         self.omit = set()          # urls left out of a multi-item triage answer
+        self.lost = set()          # (stage, url) left out of every answer, single-item ones included
+        self.down = None           # 'status' / 'results': that call raises self.error
+        self.error = SystemExit('API error 529 on GET batches: overloaded')
 
     def submit(self, requests):
         params = requests[0]['params']
@@ -40,15 +43,21 @@ class API:
         return {'id': bid}
 
     def status(self, batch_id):
+        if self.down == 'status':
+            raise self.error
         stage, urls, _cid, _params = self.batches[batch_id]
         return {'id': batch_id, 'processing_status': 'in_progress' if self.held(stage, urls) else 'ended'}
 
     def results(self, batch_id, batch):
         stage, urls, cid, params = self.batches[batch_id]
+        if self.down == 'results':
+            raise self.error
         msg = self.llm(params)
-        if stage == 'triage' and len(urls) > 1 and self.omit:
+        omit = self.omit if stage == 'triage' and len(urls) > 1 else set()
+        omit = omit | {u for s, u in self.lost if s == stage}
+        if omit:
             body = json.loads(msg['content'][0]['text'])
-            body['r'] = [it for it, u in zip(body['r'], urls) if u not in self.omit]
+            body['r'] = [it for it, u in zip(body['r'], urls) if u not in omit]
             msg['content'][0]['text'] = json.dumps(body)
         return [{'custom_id': cid, 'result': {'type': 'succeeded', 'message': msg}}]
 
@@ -74,6 +83,8 @@ class Base(unittest.TestCase):
         """31 minutes pass: the rows and the judge's claim marks keep their relation."""
         self.d1.db.execute("UPDATE url_progress SET updated_at=datetime(updated_at,'-31 minutes')")
         self.d1.db.execute("UPDATE discovery_cursors SET cursor_value=datetime(cursor_value,'-31 minutes') WHERE source='judge-claim'")
+        self.d1.db.execute("UPDATE url_candidates SET updated_at=datetime(updated_at,'-31 minutes')")
+        self.d1.db.execute("UPDATE llm_batches SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ',created_at,'-31 minutes')")
 
     def count(self, state):
         return self.d1.one('SELECT COUNT(*) FROM url_progress WHERE state=? AND identity_key LIKE ?', (state, '%.example.jp/'))[0]
@@ -149,9 +160,9 @@ class ResumeTests(Base):
         self.api.held = lambda stage, urls: stage == 'describe'
         self.run_judge()
         self.assertEqual((self.state('spam1'), self.count('reviewing')), ('rejected', 4))
-        before = dict(self.d1.one("SELECT * FROM url_candidates WHERE identity_key='spam1.example.jp/'"))
         self.api.held = lambda stage, urls: False
         self.age()
+        before = dict(self.d1.one("SELECT * FROM url_candidates WHERE identity_key='spam1.example.jp/'"))
         s = self.run_judge()
         self.assertEqual((self.count('approved'), s['judged'], len(self.api.sent)), (4, 4, 2))
         self.assertEqual(dict(self.d1.one("SELECT * FROM url_candidates WHERE identity_key='spam1.example.jp/'")), before)
@@ -322,6 +333,98 @@ class SwitchedOffTests(Base):
         self.assertEqual(self.d1.one("SELECT COUNT(*) FROM discovery_cursors WHERE source='judge-claim'")[0], 0)
 
 
+class FailedRowTests(Base):
+    """A row that failed once must really ask again, and its new request is the one that gets read."""
+
+    def attempts(self, host):
+        return js.attempts_of(self.d1.one('SELECT notes FROM url_candidates WHERE identity_key=?', (f'{host}.example.jp/',))[0])
+
+    def asked(self, stage, host):
+        return sum(1 for s, u in self.api.sent if s == stage and url(host) in u)
+
+    def test_new_request_of_a_failed_row_is_read_instead_of_its_parent_chunk(self):
+        self.add('a', 'b', 'c', 'd', 'e')
+        self.api.lost = {('describe', url('b'))}
+        self.run_judge()
+        self.assertEqual((self.state('b'), self.attempts('b'), self.count('approved')), ('fetched', 1, 4))
+        self.api.lost = set()
+        self.api.held = lambda stage, urls: True
+        self.age()
+        with days_later(3):
+            self.run_judge()                                        # b alone, sent with that day's prompt
+        newest = list(self.api.batches.values())[-1]
+        self.assertIn(f'Today is {REAL_TODAY + datetime.timedelta(days=3)}.', newest[3]['system'][0]['text'])
+        self.assertEqual(self.asked('triage', 'b'), 2)
+        self.api.held = lambda stage, urls: False
+        self.d1.db.execute("UPDATE llm_batches SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+3 days') WHERE status='submitted'")
+        self.d1.db.execute("UPDATE url_progress SET updated_at=datetime(updated_at,'-31 minutes')")
+        with days_later(3):
+            self.run_judge()
+        self.assertEqual(self.state('b'), 'approved')
+        self.assertEqual((self.asked('triage', 'b'), self.asked('describe', 'b')), (2, 3))   # its describe was asked anew
+
+    def test_every_attempt_of_a_failing_row_sends_new_requests(self):
+        self.add('a', 'b', 'c', 'd', 'e')
+        self.api.lost = {('triage', url('b'))}
+        sent = []
+        for _ in range(3):
+            before = self.asked('triage', 'b')
+            self.run_judge()
+            sent.append(self.asked('triage', 'b') - before)
+            self.age()
+        self.assertEqual((self.state('b'), self.attempts('b')), ('failed', 3))
+        self.assertEqual(sent, [2, 2, 2])                           # a request and its one retry, every time
+
+
+class UnreachableSweepTests(Base):
+    def off_for_two_days(self):
+        self.add('a', 'b', 'c', 'd', 'e')
+        self.api.held = lambda stage, urls: True
+        self.run_judge()
+        self.api.held = lambda stage, urls: False
+        self.age()
+        self.d1.db.execute("UPDATE llm_batches SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-48 hours')")
+
+    def statuses(self):
+        return sorted(r[0] for r in self.d1.db.execute('SELECT status FROM llm_batches'))
+
+    def test_a_temporary_api_failure_keeps_the_paid_batch_for_the_next_run(self):
+        for down in ('status', 'results'):
+            with self.subTest(down):
+                self.setUp()
+                self.off_for_two_days()
+                self.api.down = down
+                self.run_judge()
+                self.assertEqual((self.statuses(), len(self.api.sent), self.count('reviewing')), (['submitted'], 1, 5))
+                self.api.down = None
+                self.age()
+                self.run_judge()
+                self.assertEqual(self.count('approved'), 5)
+                self.assertEqual(len(self.sent('triage')), 1)
+
+    def test_gone_or_past_retention_is_closed_and_counted(self):
+        for error, hours in ((SystemExit('API error 404 on GET batches: not_found_error'), 48), (None, 31 * 24)):
+            with self.subTest(hours=hours):
+                self.setUp()
+                self.off_for_two_days()
+                self.d1.db.execute(f"UPDATE llm_batches SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-{hours} hours')")
+                self.api.down, self.api.error = 'status', error or self.api.error
+                self.run_judge()
+                self.assertIn('expired', self.statuses())
+                self.assertEqual(self.d1.one("SELECT COUNT(*) FROM llm_ledger WHERE kind='release'")[0], 0)
+
+    def test_released_then_succeeded_is_billed_not_stuck(self):
+        self.add('a', 'b', 'c', 'd', 'e')
+        self.api.held = lambda stage, urls: True
+        self.run_judge()
+        self.d1.db.execute("UPDATE llm_ledger SET kind='release', cost_usd=0")   # switched off before the row was closed
+        self.api.held = lambda stage, urls: False
+        self.age()
+        self.run_judge()
+        self.assertEqual(self.count('approved'), 5)
+        self.assertEqual(self.d1.one("SELECT COUNT(*) FROM llm_ledger WHERE kind='release'")[0], 0)
+
+
 class PreflightTests(Base):
     def stale_state(self):
         """Production shape of #393: one chunk really waiting, other rows claimed although nothing was sent."""
@@ -336,6 +439,12 @@ class PreflightTests(Base):
         code, _s, _e = eo.run_pipeline(self.d1, stages=('judge',), apply=True, rounds=1, out=out.append, llm=self.api.llm,
                                        batch_api=self.api, bookmark_fn=lambda c: 'bm')
         return code, '\n'.join(map(str, out))
+
+    def test_a_run_that_does_not_start_leaves_the_ledger_alone(self):
+        self.stale_state()
+        self.d1.db.execute("INSERT INTO llm_ledger(id,ts,kind,cost_usd) VALUES('old', strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 hours'), 'reserve', 0.5)")
+        self.assertEqual(self.go()[0], 1)
+        self.assertEqual(self.d1.one("SELECT kind FROM llm_ledger WHERE id='old'")[0], 'reserve')
 
     def test_unsent_old_claims_still_stop_the_run_but_sent_ones_do_not(self):
         self.stale_state()

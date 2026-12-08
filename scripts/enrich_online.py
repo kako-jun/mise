@@ -227,17 +227,10 @@ def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=Non
     odd = client.query("SELECT COUNT(*) AS n FROM url_progress p JOIN url_candidates c USING(identity_key) WHERE p.state='approved' "
                        "AND COALESCE(c.review_state,'')<>'approved'")[0]['n']
     out(f'pre-flight: url_progress.state=approved なのに review_state が approved でない行 = {odd}(掲載段は選ばない)')
-    if llm_active and apply:
-        n_orphan, usd = settle_orphan_reserves(client)
-        if n_orphan:
-            out(f'pre-flight: {STALE_RESERVE_HOURS} 時間より古い reserve 行 {n_orphan} 件(${usd:.4f})を支払い済みとして確定した(送ったか不明なため)')
-    if llm_active:
+    if llm_active and not apply:
         n_res = stale_reserves(client)
         if n_res:
-            msg = f'pre-flight: {STALE_RESERVE_HOURS} 時間より古い reserve 行が {n_res} 件ある(費用台帳が未解消)'
-            if apply:
-                raise Stop(LEDGER_EXIT, msg + '。確定できなかった。docs/operations/enrich.md「残った reserve 行」を確認')
-            out('WARNING ' + msg + '。--apply の開始時に支払い済みとして確定する')
+            out(f'WARNING pre-flight: {STALE_RESERVE_HOURS} 時間より古い reserve 行が {n_res} 件ある。--apply の開始時に支払い済みとして確定する')
     bad = stale_reviewing(client) if judge_active else []   # 判定段を含む実行のときだけ
     if bad:
         msg = (f'pre-flight: 判定を持たない古い reviewing が {len(bad)}+ 件ある(旧データを LLM に送ってしまうため開始しない)。'
@@ -271,6 +264,14 @@ def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=Non
             out(f'pre-flight: Time Travel bookmark = {bookmark_fn(client)}')
         except Exception as e:  # 取れなくても続ける(判断は実行する人)
             out(f'WARNING pre-flight: Time Travel bookmark を取得できなかった({type(e).__name__}: {str(e)[:120]})。復元点なしで続行')
+        if llm_active:   # 書き込みは、前提チェックを通り bookmark を取った後
+            n_orphan, usd = settle_orphan_reserves(client)
+            if n_orphan:
+                out(f'pre-flight: {STALE_RESERVE_HOURS} 時間より古い reserve 行 {n_orphan} 件(${usd:.4f})を支払い済みとして確定した(送ったか不明なため)')
+            n_res = stale_reserves(client)
+            if n_res:
+                raise Stop(LEDGER_EXIT, f'pre-flight: {STALE_RESERVE_HOURS} 時間より古い reserve 行 {n_res} 件を確定できなかった。'
+                           'docs/operations/enrich.md「残った reserve 行」を確認')
         if judge_active:
             n_dead = release_dead_claims(client)
             if n_dead:
