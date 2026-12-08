@@ -126,7 +126,8 @@ class Ledger:
         try:
             self.client.query(
                 "UPDATE llm_ledger SET kind='call', input_tokens=?, output_tokens=?, cache_creation_input_tokens=?, "
-                "cache_read_input_tokens=?, cost_usd=?, note=? WHERE id=? AND kind='reserve'",
+                # 'release' too: released as never finishing, switched off before the batch row was closed, then it did finish
+                "cache_read_input_tokens=?, cost_usd=?, note=? WHERE id=? AND kind IN ('reserve','release')",
                 [usage.get("input_tokens", 0) or 0, usage.get("output_tokens", 0) or 0,
                  usage.get("cache_creation_input_tokens", 0) or 0, usage.get("cache_read_input_tokens", 0) or 0,
                  round(cost, 6), note[:200], rid])
@@ -135,6 +136,15 @@ class Ledger:
         self._verify(rid, "call")
         with self._lock:
             self.spent += cost
+
+    def assume_spent(self, rid, note=""):
+        """A request that may or may not have been sent (the runner was switched off, no answer): count the reserved
+        worst case as spent, so the ledger never says less than the bill."""
+        try:
+            self.client.query("UPDATE llm_ledger SET kind='call', note=? WHERE id=? AND kind='reserve'", [note[:200], rid])
+        except Exception as e:  # noqa: BLE001
+            raise LedgerSettleError(f"settle of ledger row {rid} failed ({type(e).__name__}); reservation kept") from e
+        self._verify(rid, "call")
 
     def release(self, rid, note=""):
         """Only for an explicit API refusal (nothing billed). A failure here keeps the reservation (conservative)."""
@@ -162,6 +172,11 @@ def candidate_from_row(r):
     return {"id": r["identity_key"], "url": r.get("final_url") or r.get("url"), "title": r.get("title"),
             "meta_description": r.get("description"), "lang": r.get("lang"), "body_excerpt": r.get("text_head") or "",
             "features": feats}
+
+
+# When the row's last attempt failed (UTC, the llm_batches.created_at format): failure_statements writes notes and
+# updated_at together. Answers to requests made before then have been used up.
+FAILED_AT_SQL = "CASE WHEN c.notes LIKE 'judge_attempts=%' THEN strftime('%Y-%m-%dT%H:%M:%SZ', c.updated_at) END AS failed_at"
 
 
 def attempts_of(notes):
@@ -244,6 +259,16 @@ def group_text(chunk):
     return "\n".join(parts)
 
 
+PROMPT_DATE_RE = re.compile(r"Today is \d{4}-\d{2}-\d{2}\.")
+
+
+def system_for(ctx, stage, chunk):
+    """The system prompt states today's date (judge.build_system), so the same request hashes differently the next day.
+    A resumed chunk keeps the date it was first sent with, so its requests are found again (#393)."""
+    day = chunk[0][0].get("sent_date")   # set on the candidates of that chunk only
+    return PROMPT_DATE_RE.sub(f"Today is {day}.", ctx.systems[stage]) if day else ctx.systems[stage]
+
+
 def build_request(ctx, stage, model, chunk, max_tokens, note=None, cache_ttl=None):
     out = {"format": {"type": "json_schema", "schema": ctx.schemas[stage]}}
     if stage == "triage":
@@ -252,20 +277,24 @@ def build_request(ctx, stage, model, chunk, max_tokens, note=None, cache_ttl=Non
     if cache_ttl == "1h":
         cc["ttl"] = "1h"
     return {"model": model, "max_tokens": max_tokens,
-            "system": [{"type": "text", "text": ctx.systems[stage], "cache_control": cc}],
+            "system": [{"type": "text", "text": system_for(ctx, stage, chunk), "cache_control": cc}],
             "messages": [{"role": "user", "content": ((note + "\n\n") if note else "") + group_text(chunk)}], "output_config": out}
+
+
+def default_max_tokens(stage, n):
+    return min(16000, llm_pipeline.PER_ITEM_TOKENS[stage] * n + llm_pipeline.THINKING_BUFFER[stage])
 
 
 def batch_call(ctx, stage, model, chunk, max_tokens=None, note=None, fresh=False):
     """Message Batches version of call() (#284): reserve (half price) -> submit -> collect, via batch_stage.
     The system prompt carries a 1h prompt cache: a batch may run for up to an hour, so the 5m cache would mostly be
     cold by the time later requests of the same batch execute, while the same system text is shared by every request.
-    Returns (msg|None, problem|None); problem == BATCH_PENDING when the batch has not ended (the caller leaves the
-    rows claimed and moves on; a later run collects the same llm_batches row instead of submitting again).
+    Returns (msg|None, problem|None); problem == BATCH_PENDING when there is no answer yet: the batch has not ended, or
+    nothing was sent (a submit cap). The caller tells the two apart by llm_batches (batch_stage.open_keys).
     Raises BudgetExceeded / LedgerSettleError (same contract as call()).
     fresh=True is forwarded to batch_stage (a validation retry whose params are unchanged: the collected answer it
     rejected is superseded and a new request submitted, as in deliberate_stage.ask; see run_stage)."""
-    mt = max_tokens or min(16000, llm_pipeline.PER_ITEM_TOKENS[stage] * len(chunk) + llm_pipeline.THINKING_BUFFER[stage])
+    mt = max_tokens or default_max_tokens(stage, len(chunk))
     params = build_request(ctx, stage, model, chunk, mt, note, cache_ttl="1h")
     try:
         wc, _ = judge.worst_case(model, ctx.systems[stage] + json.dumps(ctx.schemas[stage]), (note or "") + group_text(chunk), mt,
@@ -278,7 +307,8 @@ def batch_call(ctx, stage, model, chunk, max_tokens=None, note=None, fresh=False
         ctx.batch_session = batch_stage.BatchSession(ctx.ledger.client, ctx.ledger, ctx.batch_api, ctx.log)
     try:
         msg, problem = ctx.batch_session.call(stage=stage, identity_keys=[c["id"] for c, _ in chunk], params=params, model=model,
-                                              worst_usd=wc, note=f"{stage}x{len(chunk)}", fresh=fresh)
+                                              worst_usd=wc, note=f"{stage}x{len(chunk)}", fresh=fresh,
+                                              not_before=max((c.get("failed_at") or "" for c, _ in chunk), default=""))
     except batch_stage.BatchRefused as e:
         ctx.stop = batch_stage.stop_reason_for_refusal(e)[:200]   # a local config error is not an 'API refused' (#284 review N2)
         raise BudgetExceeded(ctx.stop) from None
@@ -385,7 +415,10 @@ def run_stage(ctx, stage, model, work, note=None):
             # would be handed straight back and the retry would be a no-op -- the synchronous path always made a
             # new call here. Changed params need no fresh flag: their hash differs and nothing is reused anyway.
             # The retry itself stays exactly one per item (this loop), so the attempt bound is unchanged.
-            fresh = not (p and (p.startswith("quality:") or "truncated" in p))
+            # Only a 1-item request has unchanged params. The retry of one item of a larger chunk differs from the
+            # original request, so a collected row under its hash IS the retry's answer: superseding it on re-entry
+            # would resend it every run and the chunk would never finish (#393).
+            fresh = len(work) == 1 and not (p and (p.startswith("quality:") or "truncated" in p))
             try:
                 m2, p2 = call(ctx, stage, model, [pair], mt, note2, fresh=fresh)
             except BudgetExceeded as e:
@@ -435,9 +468,11 @@ def no_headroom(ledger, what):
     return f"monthly cap {ledger.cap:.2f} USD: no room left for {what}"
 
 
-def judge_chunk(ctx, cands):
-    """-> [(full output|None, model, problem)] for the chunk (triage, then describe for the passes)."""
-    if not ctx.stop and not has_headroom(ctx.ledger, [stage_worst(ctx, "triage", TRIAGE_MODEL, cands),
+def judge_chunk(ctx, cands, resume=False):
+    """-> [(full output|None, model, problem)] for the chunk (triage, then describe for the passes).
+    resume: the triage of this chunk is already paid for, so it is collected even without room for a whole new unit
+    (any further submit still has to pass the atomic reservation against the month cap)."""
+    if not resume and not ctx.stop and not has_headroom(ctx.ledger, [stage_worst(ctx, "triage", TRIAGE_MODEL, cands),
                                                       stage_worst(ctx, "describe", DESCRIBE_MODEL, cands)], batch=ctx.batch_api is not None):
         ctx.stop = no_headroom(ctx.ledger, "triage + describe")
     if ctx.stop:
@@ -485,6 +520,15 @@ CLAIM_SQL = ("UPDATE url_progress SET state='reviewing', updated_at=datetime('no
              "(state='fetched' OR (state='reviewing' AND updated_at < datetime('now','-" + str(CLAIM_MINUTES) + " minutes') "
              "AND NOT EXISTS (SELECT 1 FROM url_candidates c WHERE c.identity_key=url_progress.identity_key AND c.review_state IS NOT NULL "
              "AND c.review_state<>''))) RETURNING identity_key")
+
+
+# Written in the same transaction as the claim: cursor_value = the claim's own updated_at. It is what tells a claim this
+# stage made (and a switched-off runner left behind) from a 'reviewing' row of other origin, which is never released
+# automatically (#393). Any later change of the row changes updated_at and voids the mark.
+CLAIM_MARK_SOURCE = "judge-claim"
+CLAIM_MARK_SQL = ("INSERT INTO discovery_cursors (source,cursor_key,cursor_value,updated_at) SELECT '" + CLAIM_MARK_SOURCE + "', identity_key, "
+                  "updated_at, datetime('now') FROM url_progress WHERE identity_key=? AND state='reviewing' AND updated_at >= datetime('now','-5 seconds') "
+                  "ON CONFLICT(source,cursor_key) DO UPDATE SET cursor_value=excluded.cursor_value, updated_at=excluded.updated_at")
 
 
 def judged_statements(row, cand, out, model, stamp, ctx):
@@ -564,7 +608,7 @@ def claim(client, rows):
     won = set()
     for i in range(0, len(rows), 50):
         part = rows[i:i + 50]
-        for res in client.batch([(CLAIM_SQL, [r["identity_key"]]) for r in part]):
+        for res in client.batch([s for r in part for s in ((CLAIM_SQL, [r["identity_key"]]), (CLAIM_MARK_SQL, [r["identity_key"]]))]):
             won.update(x["identity_key"] for x in res)
     return [r for r in rows if r["identity_key"] in won]
 
@@ -945,6 +989,66 @@ def _leaf_usable(row, ctx):
     return not quality.check_categories(cats, ctx.leaf_ids)
 
 
+# ------------------------------------------------------------------ resume (batch path)
+RESUME_DAYS = 30
+RESUME_SQL = ("SELECT identity_keys, input_hash, created_at FROM llm_batches WHERE stage='triage' AND status IN ('submitted','submit_unknown','collected') "
+              f"AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-{RESUME_DAYS} days') AND EXISTS (SELECT 1 FROM json_each(llm_batches.identity_keys) k "
+              "CROSS JOIN url_progress p ON p.identity_key=k.value WHERE p.state IN ('fetched','reviewing')) ORDER BY created_at DESC, custom_id")
+
+
+def _find_sent_date(ctx, members, sent_hash, created_at):
+    """The prompt date with which the triage request of these members hashes to sent_hash, or None.
+    The prompt carries the runner's local date, created_at is D1's UTC: one day either side."""
+    cands = [candidate_from_row(r) for r in members]
+    utc = datetime.date.fromisoformat(created_at[:10])
+    for delta in (0, 1, -1):
+        day = (utc + datetime.timedelta(days=delta)).isoformat()
+        chunk = [(dict(c, sent_date=day), None) for c in cands]
+        params = build_request(ctx, "triage", TRIAGE_MODEL, chunk, default_max_tokens("triage", len(chunk)), cache_ttl="1h")
+        if batch_stage.params_hash(params) == sent_hash:
+            return day
+    return None
+
+
+def resume_chunks(ctx, client, cols, limit):
+    """The chunks that were already sent and still have unjudged rows, rebuilt with the SAME members in the same order
+    (answers are matched by position), so their requests are found by hash and collected instead of sent again (#393).
+    -> ([(members, writable, prompt date)], keys of every such chunk). writable = the members this run may claim and
+    write from this request: unjudged, 'fetched' or 'reviewing' past CLAIM_MINUTES, and the request was made after
+    their last failed attempt (an older answer is used up: the row asks again). A row is written by one chunk only.
+    Chunks with a request in flight come first; `limit` bounds the rows."""
+    found = [(batch_stage.BatchSession._row_keys(b), b["input_hash"], b["created_at"]) for b in client.query(RESUME_SQL)]
+    if not found:
+        return [], set()
+    in_flight = batch_stage.open_keys(client)
+    found.sort(key=lambda f: (len(f[0]) < 2, not in_flight.intersection(f[0])))   # a 1-item retry never hides its parent chunk
+    wanted = sorted({k for keys, _h, _at in found for k in keys})
+    rows = {}
+    for i in range(0, len(wanted), 90):
+        part = wanted[i:i + 90]
+        for r in client.query(
+                f"SELECT {cols}, {FAILED_AT_SQL}, p.state AS progress_state, (p.updated_at < datetime('now','-{CLAIM_MINUTES} minutes')) AS claim_old "
+                f"FROM url_progress p JOIN url_candidates c ON c.identity_key=p.identity_key WHERE p.identity_key IN ({','.join('?' * len(part))})", part):
+            rows[r["identity_key"]] = r
+    out, seen, taken, total = [], set(), set(), 0
+    for keys, sent_hash, created_at in found:
+        if not keys or any(k not in rows for k in keys):
+            continue
+        members = [rows[k] for k in keys]
+        writable = [r for r in members if r["identity_key"] not in taken and not r.get("review_state")
+                    and (r["progress_state"] == "fetched" or (r["progress_state"] == "reviewing" and r["claim_old"]))
+                    and created_at > (r["failed_at"] or "")]
+        day = _find_sent_date(ctx, members, sent_hash, created_at)
+        if not day:
+            continue   # the page or the prompt changed since: nothing to reuse
+        seen.update(keys)
+        if writable and total < limit:
+            out.append((members, writable, day))
+            taken.update(r["identity_key"] for r in writable)
+            total += len(writable)
+    return out, seen
+
+
 # ------------------------------------------------------------------ run
 def movable_rows(client, base, limit, page=500):
     """Rows that move without the LLM (#308): a stored review_state, or an empty page. Paged until `limit` such rows are found, so rows
@@ -968,21 +1072,21 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
     synchronous call is used (tests, and the default-llm contract of this stage)."""
     stats = {"selected": 0, "judged": 0, "approved": 0, "candidate": 0, "rejected": 0, "failed": 0, "retry_later": 0,
              "moved_without_llm": 0, "quality_held": 0, "quality_retries": 0, "empty_rejected": 0, "write_failed": 0, "lost_claim": 0, "cost_usd": 0.0, "budget_stopped": False,
-             "batch_pending": 0, "batch_submits": 0, "stopped": None, "dry_run": not apply}
+             "batch_pending": 0, "batch_submits": 0, "batch_unsent": 0, "batch_deferred": 0, "stopped": None, "dry_run": not apply}
     cols = ", ".join(("p." if c in ("identity_key", "url") else "c.") + c for c in SELECT_COLUMNS)
     # review_state/notes and the policy inputs of an already judged row come from the same row
     cols += ", c.categories, c.spam_verdict, c.spam_kind, c.confidence, c.description_ja, c.description_en, c.site_kind, c.freshness, c.exempt"
     order, extra = "p.identity_key", ""
     if priority is not None:
         order, extra = priority.order(client, "p.identity_key")
-    base = (f"SELECT {cols}{{extra}} FROM url_progress p JOIN url_candidates c ON c.identity_key=p.identity_key "
+    base = (f"SELECT {cols}, {{failed}}{{extra}} FROM url_progress p JOIN url_candidates c ON c.identity_key=p.identity_key "
             f"WHERE (p.state='fetched' OR (p.state='reviewing' AND p.updated_at < datetime('now','-{CLAIM_MINUTES} minutes') "
             "AND (c.review_state IS NULL OR c.review_state='')))")
     if apply and not llm_enabled:
-        rows = movable_rows(client, base.format(extra=""), int(limit))
+        rows = movable_rows(client, base.format(extra="", failed=FAILED_AT_SQL), int(limit))
         priority = None
     else:
-        rows = client.query(base.format(extra=extra) + " ORDER BY " + order + " LIMIT ?", [int(limit)])
+        rows = client.query(base.format(extra=extra, failed=FAILED_AT_SQL) + " ORDER BY " + order + " LIMIT ?", [int(limit)])
     if priority is not None:
         priority.report(rows, log, "judge")
     stats["selected"] = len(rows)
@@ -1054,16 +1158,24 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
             fatal.append(e)
             return False
 
-    def do_chunk(chunk):
+    def do_chunk(chunk, members=None, day=None):
+        """members / day: set for a resumed chunk (the rows and prompt date of the original request; `chunk` is the part
+        to claim and write)."""
         if ctx.stop or ctx.consecutive_failures >= 3:
             return
         if not beat():
             return
         claimed = []
         try:
+            if members is None and ctx.batch_session is not None and (
+                    ctx.batch_session.submits >= batch_stage.MAX_SUBMITS_PER_RUN or
+                    batch_stage.open_batch_count(client) >= batch_stage.MAX_OPEN_BATCHES):
+                with ctx.lock:
+                    stats["batch_deferred"] += len(chunk)   # nothing could be sent: do not claim
+                return
             claimed = claim(client, chunk)
             if claimed:
-                _judge_and_write(claimed)
+                _judge_and_write(claimed, members, day)
         except LedgerSettleError:
             raise
         except Exception as e:  # noqa: BLE001 - a D1 error around reserve/claim/read-back: give the claim back, stop, report
@@ -1071,24 +1183,41 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
             log(f"judge: stopping on {type(e).__name__}; rows given back")
             best_effort([s for r in claimed for s in unclaim_statements(r)])
 
-    def _judge_and_write(chunk):
-        cands = [candidate_from_row(r) for r in chunk]
+    def _judge_and_write(chunk, members, day):
+        sent = members or chunk
+        cands = [candidate_from_row(r) for r in sent]
+        claimed_keys = {r["identity_key"] for r in chunk}
+        for r, c in zip(sent, cands):
+            if day:
+                c["sent_date"] = day
+            if r["identity_key"] in claimed_keys:   # only the rows being written decide which answers are used up
+                c["failed_at"] = r.get("failed_at")
         try:
-            results = judge_chunk(ctx, cands)
+            results = judge_chunk(ctx, cands, resume=members is not None)
         except LedgerSettleError as e:
             ctx.stop = ctx.stop or "ledger error"
             fatal.append(e)
             best_effort([s for r in chunk for s in unclaim_statements(r)])
             return
         stmts, kinds, stamp = [], [], now_iso()
-        out_by_key = {r["identity_key"]: res[0] for r, res in zip(chunk, results) if res[0] is not None}
-        for r, c, (out, model, problem) in zip(chunk, cands, results):
+        mine = {r["identity_key"] for r in chunk}
+        picked = [(r, c, res) for r, c, res in zip(sent, cands, results) if r["identity_key"] in mine]
+        chunk = [r for r, _c, _res in picked]
+        out_by_key = {r["identity_key"]: res[0] for r, _c, res in picked if res[0] is not None}
+        # BATCH_PENDING keeps the claim only while a request of this chunk is really in flight; with nothing sent
+        # (open-batch / per-run cap, an old overlapping batch) the claim would stay for ever (#393)
+        in_flight = any(res[2] == BATCH_PENDING for _r, _c, res in picked) and bool(
+            batch_stage.open_keys(client).intersection(r["identity_key"] for r in sent))
+        for r, c, (out, model, problem) in picked:
             if out is not None:
                 s, ps = judged_statements(r, c, out, model, stamp, ctx)
                 kinds.append(("judged", ps))
-            elif problem == BATCH_PENDING:
+            elif problem == BATCH_PENDING and in_flight:
                 s = []          # the batch has not ended: keep the 'reviewing' claim, write nothing, count no attempt.
-                kinds.append(("pending", None))   # a later run re-claims the row (CLAIM_MINUTES) and collects the batch by input_hash
+                kinds.append(("pending", None))   # a later run rebuilds the chunk (resume_chunks) and collects the batch
+            elif problem == BATCH_PENDING:
+                s = unclaim_statements(r)
+                kinds.append(("unsent", None))
             elif problem == STOP:
                 s = unclaim_statements(r)
                 kinds.append(("stopped", None))
@@ -1099,7 +1228,7 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
         with ctx.lock:
             if any(k == "judged" for k, _ in kinds):
                 ctx.consecutive_failures = 0
-            elif any(k not in ("stopped", "pending") for k, _ in kinds):
+            elif any(k not in ("stopped", "pending", "unsent") for k, _ in kinds):
                 ctx.consecutive_failures += 1
         if not beat():
             # lease lost: the cost is already settled, so keep the result with the claim-guarded writes (a row somebody else moved is not
@@ -1116,7 +1245,7 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
                     continue   # nothing was written for it and its batch is still running: the claim simply stays
                 count("write_failed")
                 # only rows that were really judged (or failed on their own) count an attempt; rows left undone by a stop do not
-                best_effort(unclaim_statements(r) if kind == "stopped" else failure_statements(r, "write failed")[0])
+                best_effort(unclaim_statements(r) if kind in ("stopped", "unsent") else failure_statements(r, "write failed")[0])
             return
         want = {r["identity_key"]: {"judged": ps, "failed": "failed", "candidate": "candidate", "pending": "reviewing"}.get(k, "fetched")
                 for r, (k, ps) in zip(chunk, kinds)}
@@ -1124,6 +1253,8 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
         for r, (kind, ps) in zip(chunk, kinds):
             if kind == "pending":
                 count("batch_pending")
+            elif kind == "unsent":
+                count("batch_unsent")
             elif have.get(r["identity_key"]) != want[r["identity_key"]] and kind != "stopped":
                 count("lost_claim")      # someone else moved the row: not ours to count
             elif kind == "judged":
@@ -1136,14 +1267,28 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
             elif kind == "retry":
                 count("retry_later")
 
-    chunks = [todo[i:i + GROUP] for i in range(0, len(todo), GROUP)]
+    resumed = []
+    if batch_api is not None and llm_enabled:
+        # one session, swept before the workers start: batches that ended while the runner was off are collected first
+        ctx.batch_session = batch_stage.BatchSession(client, ledger, batch_api, log)
+        ctx.batch_session.sweep_once()
+        resumed, sent_keys = resume_chunks(ctx, client, cols, int(limit))
+        n = sum(len(w) for _m, w, _d in resumed)
+        picked_keys = {r["identity_key"] for r in rows}
+        stats["selected"] += sum(1 for _m, w, _d in resumed for r in w if r["identity_key"] not in picked_keys)
+        writable = {r["identity_key"] for _m, w, _d in resumed for r in w}
+        # a failed 'fetched' row of an old chunk is not resumed: it stays here and goes into a new chunk
+        rest = [r for r in todo if r["identity_key"] not in writable
+                and (r["identity_key"] not in sent_keys or attempts_of(r.get("notes")))]
+        todo = rest[:max(0, int(limit) - n)]
+    jobs = [(w, m, d) for m, w, d in resumed] + [(todo[i:i + GROUP], None, None) for i in range(0, len(todo), GROUP)]
     if concurrency > 1:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(concurrency, 4)) as ex:
-            for f in [ex.submit(do_chunk, c) for c in chunks]:
+            for f in [ex.submit(do_chunk, *job) for job in jobs]:
                 f.result()
     else:
-        for c in chunks:
-            do_chunk(c)
+        for job in jobs:
+            do_chunk(*job)
     stats["cost_usd"] = round(ledger.spent, 6)
     stats["quality_retries"] = ctx.quality_retries
     if ctx.batch_session is not None:

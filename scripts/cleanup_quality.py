@@ -649,7 +649,7 @@ def run_planner(kind, st, plan, out, ledger, asker, code_box):
         plan()
     except js.LedgerSettleError as e:
         out(f'停止(exit {eo.LEDGER_EXIT}・再試行しない): 費用台帳を確定できなかった。予約(reserve)はそのまま残っている: {e}。'
-            'docs/operations/enrich.md「残った reserve 行の解消」を人が確認するまで再実行しない')
+            'docs/operations/enrich.md「残った reserve 行」を人が確認するまで再実行しない')
         code_box[0] = eo.LEDGER_EXIT
 
 
@@ -1455,7 +1455,7 @@ def new_stats(apply):
 def preflight(client, apply, out, allow_no_bookmark):
     """--apply の前提: 古い reserve 行が無い・Time Travel の bookmark を先に表示(取れなければ中止)。-> 中止する終了コード | None。"""
     if apply and eo.stale_reserves(client):
-        out(f'停止(exit {eo.LEDGER_EXIT}): {eo.STALE_RESERVE_HOURS} 時間より古い reserve 行がある(費用台帳が未解消)。docs/operations/enrich.md「残った reserve 行の解消」を先に')
+        out(f'停止(exit {eo.LEDGER_EXIT}): {eo.STALE_RESERVE_HOURS} 時間より古い reserve 行がある(費用台帳が未解消)。docs/operations/enrich.md「残った reserve 行」を先に')
         return eo.LEDGER_EXIT
     if apply:      # 書く前(LLM に払う前)に復元点を取る。取れなければ中止(--allow-no-bookmark のときだけ続行)
         try:
@@ -1525,7 +1525,7 @@ def clean_one(client, kind, *, limit, apply, restart, out, llm, lease, budget_mo
         raise
     except js.LedgerSettleError as e:
         out(f'停止(exit {eo.LEDGER_EXIT}・再試行しない): 費用台帳を確定できなかった。予約(reserve)はそのまま残っている: {e}。'
-            'docs/operations/enrich.md「残った reserve 行の解消」を人が確認するまで再実行しない')
+            'docs/operations/enrich.md「残った reserve 行」を人が確認するまで再実行しない')
         code = eo.LEDGER_EXIT
     st['cost_usd'] = round(ledger.spent, 6)
     if asker.stop and code == 0:

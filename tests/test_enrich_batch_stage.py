@@ -523,7 +523,8 @@ class SubmitUnknownAndRefusedTests(Base):
         self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
         self.assertEqual(len(self.api.submits), 2)
         self.assertEqual([r['status'] for r in self.d1.batch_rows()], ['expired', 'submitted'])
-        self.assertEqual(sorted(r['kind'] for r in self.d1.ledger_rows()), ['release', 'reserve'])
+        self.assertEqual(sorted(r['kind'] for r in self.d1.ledger_rows()), ['call', 'reserve'])   # may have been billed: counted
+        self.assertEqual(sorted(r['cost_usd'] for r in self.d1.ledger_rows()), [WORST, WORST])
 
     def test_crash_between_submit_success_and_id_update_leaves_submit_unknown(self):
         """#284 review S3: the row is INSERTed as submit_unknown and only becomes 'submitted' together with the

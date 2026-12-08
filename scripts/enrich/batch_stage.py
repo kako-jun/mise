@@ -24,14 +24,16 @@ is not ended yet yields the problem BATCH_PENDING:
 the caller leaves its rows claimed ('reviewing' / the deliberation lease) and moves on to other rows; a later run
 re-enters the same call, finds the llm_batches row and collects it then. Resend condition: the API reports the request
 expired / canceled, or a row stays 'submitted' / 'submit_unknown' for more than EXPIRY_HOURS (the API's own limit is 24h,
-+1h grace) -- then the reservation is released, the row is marked 'expired' and the request may be submitted again.
++1h grace) -- then the row is marked 'expired' and the request may be submitted again. The reservation of a request that
+may or may not have been billed ('submit_unknown', or a sweep that cannot learn the outcome) is counted as spent, never
+released (#393: a runner that is switched off must not make the ledger say less than the bill).
 
 Orphan sweep: an unfinished row whose params are never built again (the chunk moved on, the row left the queue) would
 otherwise sit open forever -- its reservation is excluded from the runner's stale-reserve guard, so nothing would ever
 free it and open rows could pile up to MAX_OPEN_BATCHES and jam the stage for good. Every BatchSession therefore sweeps
-llm_batches ONCE, on its first call: every open row older than EXPIRY_HOURS is expired (reservation released), whether
-or not any later call would have re-entered its hash. The sweep is what guarantees the 25h release happens even when
-the same request is never asked for again.
+llm_batches ONCE (the judge stage: when it starts; otherwise on the first call): every open row older than EXPIRY_HOURS
+is collected or expired, whether or not any later call would have re-entered its hash. The sweep is what guarantees a row
+is closed even when the same request is never asked for again.
 """
 import hashlib
 import json
@@ -51,6 +53,7 @@ BATCH_EXPIRED = "batch:expired"          # internal marker: the request may be s
 MAX_OPEN_BATCHES = 20                    # distinct unfinished batch ids in D1, across runs (bounds API queue + reserved money)
 MAX_SUBMITS_PER_RUN = 100                # new batches ONE STAGE RUN may submit in total (counted in D1 by llm_batches.run, see _submit)
 EXPIRY_HOURS = 25                        # API batches end within 24h; +1h grace before a stuck row is treated as expired
+RETENTION_DAYS = 29                      # the API keeps results this long: after that an unreachable batch is given up
 OPEN_STATUSES = ("submitted", "submit_unknown")
 D1_NOW = "strftime('%Y-%m-%dT%H:%M:%SZ','now')"
 
@@ -105,6 +108,12 @@ def params_hash(params):
     return hashlib.sha256(json.dumps(params, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def open_keys(client):
+    """identity_keys carried by an unfinished judge-stage (triage / describe) request: the rows really in flight."""
+    rows = client.query("SELECT identity_keys FROM llm_batches WHERE stage IN ('triage','describe') AND status IN ('submitted','submit_unknown')")
+    return {k for r in rows for k in BatchSession._row_keys(r)}
+
+
 def open_batch_count(client):
     rows = client.query("SELECT COUNT(DISTINCT batch_id) AS n FROM llm_batches WHERE status IN ('submitted','submit_unknown')")
     return int(rows[0]["n"]) if rows else 0
@@ -126,6 +135,7 @@ class BatchSession:
         self.client, self.ledger, self.api, self.log = client, ledger, api, log
         self.submits = 0
         self._swept = False
+        self._unreachable = False   # the last _poll could not ask the API (as opposed to: asked, nothing to collect yet)
 
     # -- bookkeeping rows
     def _insert(self, row):
@@ -143,10 +153,12 @@ class BatchSession:
         self.client.query(f"UPDATE llm_batches SET status=?, error=?, result_json=?, updated_at={D1_NOW} WHERE batch_id=? AND custom_id=?",
                           [status, (error or "")[:200] or None, result_json, row["batch_id"], row["custom_id"]])
 
-    def _pending_row(self, input_hash):
+    def _pending_row(self, input_hash, not_before=""):
         rows = self.client.query(
             "SELECT * FROM llm_batches WHERE input_hash=? AND status IN ('submitted','submit_unknown','collected') "
             "ORDER BY created_at DESC LIMIT 1", [input_hash])
+        if rows and rows[0]["status"] == "collected" and rows[0]["created_at"] <= not_before:
+            return None   # an answer from before the caller's last failed attempt is used up: ask again
         return rows[0] if rows else None
 
     @staticmethod
@@ -172,18 +184,28 @@ class BatchSession:
         return None
 
     def sweep_stale(self):
-        """Expire EVERY open row older than EXPIRY_HOURS (reservation released), not only the one a call re-enters.
-        -> the number expired. A release that fails raises LedgerSettleError (exit 5), like any other expiry."""
+        """Close EVERY open row older than EXPIRY_HOURS, not only the one a call re-enters. A batch that has ended
+        meanwhile (the runner was off for a day) is collected and settled; the rest is expired, except a row the API
+        could not be asked about (overload, auth, network): that stays open for a later run, so a paid result is not
+        thrown away and sent again (up to RETENTION_DAYS). -> the number closed. A settle / release that fails raises
+        LedgerSettleError (exit 5)."""
         rows = self.client.query(
             "SELECT * FROM llm_batches WHERE status IN ('submitted','submit_unknown') "
             f"AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{EXPIRY_HOURS} hours') ORDER BY created_at")
+        closed = 0
         for r in rows:
-            self._expire(r, f"open for over {EXPIRY_HOURS}h; swept without a re-entering call")
-        if rows:
-            self.log(f"batch: swept {len(rows)} stale open batch row(s) older than {EXPIRY_HOURS}h")
-        return len(rows)
+            if self._poll(r, "swept")[1] == BATCH_PENDING:   # still open after a look
+                if self._unreachable and not self.client.query(
+                        "SELECT 1 AS x FROM llm_batches WHERE batch_id=? AND custom_id=? AND created_at < "
+                        f"strftime('%Y-%m-%dT%H:%M:%SZ','now','-{RETENTION_DAYS} days')", [r["batch_id"], r["custom_id"]]):
+                    continue
+                self._expire(r, f"open for over {EXPIRY_HOURS}h; swept, outcome unknown", spent=True)
+            closed += 1
+        if closed:
+            self.log(f"batch: swept {closed} stale open batch row(s) older than {EXPIRY_HOURS}h")
+        return closed
 
-    def _sweep_once(self):
+    def sweep_once(self):
         if not self._swept:
             self._swept = True
             self.sweep_stale()
@@ -194,12 +216,28 @@ class BatchSession:
                                  [row["batch_id"], row["custom_id"]])
         return bool(rows)
 
-    def _expire(self, row, why):
-        """Not billed (expired / canceled / never collectable): release the reservation and free the request for a resend.
-        A release that fails raises LedgerSettleError (the reservation stays; exit 5) -- never silently dropped."""
-        if row.get("ledger_id"):
-            self.ledger.release(row["ledger_id"], f"batch {why}")
+    def _close_reservation(self, row, note, spent=False):
+        """Release (not billed) or count as spent (unknown). A reservation already resolved -- the runner was switched
+        off between the ledger write and the batch row update -- is left as it is, so the row can still be closed."""
+        rid = row.get("ledger_id")
+        if not rid:
+            return
+        cur = self.client.query("SELECT kind FROM llm_ledger WHERE id=?", [rid])
+        if cur and cur[0]["kind"] != "reserve":
+            return
+        (self.ledger.assume_spent if spent else self.ledger.release)(rid, note)
+
+    def _expire(self, row, why, spent=False):
+        """Close the request and free it for a resend. spent=False: not billed, the reservation is released.
+        A ledger write that fails raises LedgerSettleError (the reservation stays; exit 5) -- never silently dropped."""
+        self._close_reservation(row, f"batch {why}", spent)
         self._mark(row, "expired", why)
+
+    def _was_resent(self, input_hash, not_before=""):
+        """A superseded row exists: the collected row under this hash already IS the retry's answer (#393: collected in
+        a later run, it would otherwise be superseded and resent on every run and the row would never finish)."""
+        return bool(self.client.query("SELECT 1 AS x FROM llm_batches WHERE input_hash=? AND status='superseded' AND created_at > ? LIMIT 1",
+                                      [input_hash, not_before]))
 
     def _supersede(self, row):
         """A collected row replaced by a fresh retry (#284 review S1): the answer was collected and its ledger row is
@@ -209,18 +247,20 @@ class BatchSession:
                    result_json=row.get("result_json"))
 
     # -- one request, submit or collect
-    def call(self, *, stage, identity_keys, params, model, worst_usd, note, fresh=False):
+    def call(self, *, stage, identity_keys, params, model, worst_usd, note, fresh=False, not_before=""):
         """-> (msg | None, problem | None). problem == BATCH_PENDING when the batch has not ended yet.
         fresh=True (a caller's validation retry: deliberate_stage.ask and judge_stage's run_stage retry alike): a
         COLLECTED answer for the same params is not reused -- it is superseded and a new request is submitted,
         matching the synchronous path where a retry is a new call. An OPEN row is never superseded (it may still
         be billed): it is polled as usual, so the no-double-submit / no-double-billing guard of the normal path
-        is unchanged."""
+        is unchanged.
+        not_before (llm_batches.created_at format): the caller's last failed attempt; a collected answer to a request
+        made before it is not reused."""
         ih = params_hash(params)
-        self._sweep_once()             # orphan rows are freed even if nobody ever re-enters their hash again
+        self.sweep_once()              # orphan rows are freed even if nobody ever re-enters their hash again
         for _attempt in range(2):      # at most one resend per call (after an expiry)
-            row = self._pending_row(ih)
-            if row is not None and fresh and row["status"] == "collected":
+            row = self._pending_row(ih, not_before)
+            if row is not None and fresh and row["status"] == "collected" and not self._was_resent(ih, not_before):
                 self._supersede(row)   # the caller rejected this answer and asks again: close it and submit anew below
                 row = None
             if row is not None:
@@ -299,15 +339,17 @@ class BatchSession:
 
     def _poll(self, row, note):
         """Collect / check one llm_batches row. -> (msg | None, problem | None | BATCH_PENDING | BATCH_EXPIRED)."""
+        self._unreachable = False
         if row["batch_id"].startswith("local:") or row["status"] == "submit_unknown":
             if self._stuck(row):
-                self._expire(row, "submit result unknown for over 24h; treated as expired")
+                self._expire(row, "submit result unknown for over 24h; counted as spent", spent=True)
                 return None, BATCH_EXPIRED
             return None, BATCH_PENDING
         try:
             batch = self.api.status(row["batch_id"])
         except (Exception, SystemExit) as e:  # noqa: BLE001 - a status check is a read; a failure now (API error SystemExit included) is retried next run
             self.log(f"batch: status of {row['batch_id']} failed ({type(e).__name__}: {str(e)[:120]}); left submitted")
+            self._unreachable = "API error 404" not in str(e)   # 404: the API did answer, the batch is gone
             return None, BATCH_PENDING
         status = batch.get("processing_status")
         if status != "ended":
@@ -319,6 +361,7 @@ class BatchSession:
             results = self.api.results(row["batch_id"], batch)
         except (Exception, SystemExit) as e:  # noqa: BLE001 - ended but unreadable now (API error SystemExit included): collect next run
             self.log(f"batch: results of {row['batch_id']} failed ({type(e).__name__}: {str(e)[:120]}); left submitted")
+            self._unreachable = "API error 404" not in str(e)
             return None, BATCH_PENDING
         mine = next((r for r in results if r.get("custom_id") == row["custom_id"]), None)
         if mine is None:
@@ -340,11 +383,10 @@ class BatchSession:
         if rtype == "errored":   # errored: not billed
             err = res.get("error") or {}
             msg = f"batch errored: {err.get('type', 'error')}: {err.get('message', '')}"[:200]
-            if row.get("ledger_id"):
-                self.ledger.release(row["ledger_id"], msg)
+            self._close_reservation(row, msg)
             self._mark(row, "failed", msg)
             return None, msg
         # An unknown or missing result type (#284 review N5): what the API billed for it is unknowable, so the
-        # safe side is to release NOTHING and leave the row open (pending) -- the 25h sweep frees it eventually.
+        # safe side is to release NOTHING and leave the row open (pending) -- the 25h sweep counts it as spent.
         self.log(f"batch: {row['batch_id']} returned an unexpected result type ({rtype!r}); left submitted, reservation kept")
         return None, BATCH_PENDING

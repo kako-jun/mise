@@ -498,13 +498,16 @@ class Guards(Runner):
         with self.assertRaises(do.LeaseLost):
             hb2.now()               # third in a row
 
-    def test_preflight_refuses_old_reserve_exit_5(self):
-        self.d1.db.execute("INSERT INTO llm_ledger(id,ts,kind,cost_usd) VALUES('r', strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 hours'), 'reserve', 0.5)")
-        code, _, _ = self.go()
-        self.assertEqual(code, 5)
+    def test_old_reserve_is_counted_as_spent_and_the_run_goes_on(self):
+        self.d1.db.execute("INSERT INTO llm_ledger(id,ts,kind,cost_usd) VALUES('old', strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 hours'), 'reserve', 0.5)")
+        self.d1.db.execute("INSERT INTO llm_ledger(id,ts,kind,cost_usd) VALUES('new', strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'reserve', 0.25)")
+        rows = lambda: [tuple(r) for r in self.d1.db.execute('SELECT id,kind,cost_usd FROM llm_ledger ORDER BY id')]
+        before = rows()
+        self.assertEqual(self.go(apply=False, llm=None)[0], 0)
+        self.assertEqual(rows(), before)                                   # a dry run only warns
+        self.assertEqual(self.go()[0], 0)
+        self.assertEqual(rows(), [('new', 'reserve', 0.25), ('old', 'call', 0.5)])   # never released; a fresh one is in flight
         self.assertEqual(self.lease_rows(), [])
-        self.d1.db.execute("UPDATE llm_ledger SET ts=strftime('%Y-%m-%dT%H:%M:%SZ','now')")   # a fresh (in-flight) reserve is fine
-        self.assertEqual(self.go(stages=('publish',))[0], 0)
 
     def test_publish_batch_failure_guard(self):
         for i in range(eo.PUBLISH_MAX_ERRORS):

@@ -10,7 +10,7 @@
 既定は --dry-run(読むだけ。1 回だけ回し、各段の対象件数を出す)。--apply で書く。--rounds 0 は「残りが無くなるか停止条件まで」。
 終了コード: 0 正常(残り無し・予算切れ・--max-seconds・--rounds 到達・日次の掲載上限) / 1 検証不一致・整合チェック違反・異常ガード・
             前提チェック不合格・判定段が止まった・判定の費用ガード / 2 リースが取れない・引数不正 / 3 レート制限(429) /
-            4 実行中にリースを失った / 5 費用台帳を確定できない(人の対応が必要。スケジューラは再試行しない) /
+            4 実行中にリースを失った / 5 費用台帳を確定できない(スケジューラは直後に再試行しない) /
 6 LLM が使えない(API の残高不足・利用上限、または月の予算上限)。LLM を使う段(判定・合議・再資格化)だけを止め、取得・掲載と
 LLM 無しの移動は最後まで実行した正常終了。次の実行がまた LLM を試すので、再開に人の操作は要らない(間隔を空けて再実行する)。
 """
@@ -46,7 +46,7 @@ JUDGE_GUARD_WINDOW = 100        # 判定の費用ガード: 直近 JUDGE_GUARD_H
 JUDGE_GUARD_HOURS = 6           # 窓の長さ。この時間たつと窓が空になり自然に再開する
 DELIB_GUARD_MIN_ROWS = 10      # 合議段の異常ガード: 選んだ行がこれ以上で、猫の失敗(会議中に落ちた行のうち失敗が原因のもの)が半分を超えたら止める
 DELIB_GUARD_FAIL_RATIO = 0.5
-STALE_RESERVE_HOURS = 6         # これより古い llm_ledger の reserve 行が残っていれば開始しない(exit 5)
+STALE_RESERVE_HOURS = 6         # これより古い llm_ledger の reserve 行(未完了バッチに紐づかないもの)は、--apply の開始時に支払い済みとして確定する
 HEARTBEAT_MAX_FAILS = 3         # heartbeat の更新が(リース喪失ではなく)D1 の一時エラーで連続この回数失敗したらリース喪失扱い
 MAX_PUBLISH_PER_DAY = 5000      # 既定。直近 24 時間に作られた sites(D1 から数える)がこの件数に達したら掲載しない(正常終了。残りは翌日以降)。--max-publish-per-day で変更
 STALE_REVIEWING_MINUTES = 30    # docs/operations/enrich.md の前提チェックと同じ
@@ -114,22 +114,36 @@ def judge_unapproved_window(client):
     return int(r['n']) >= JUDGE_GUARD_WINDOW and int(r['ok']) == 0
 
 
-def stale_reserves(client):
-    """古い reserve の件数。ただし Message Batches の未完了バッチに紐づく reserve は数えない(#284: バッチは最長 24 時間
-    かかり、その間 reserve が残るのは正常。バッチ側の期限切れ処理が 25 時間で解放する)。llm_batches が無い D1
-    (migration 0044 未適用)では従来の数え方に落とす。"""
+def _with_batches(client, sql, without):
+    """llm_batches を参照する SQL を実行する。表が無い D1(migration 0044 未適用)だけ without に落とす。
+    それ以外のエラーはそのまま上げる(#284 レビュー N6: SQL の不具合まで「未適用」と誤認して握らない)。"""
     try:
-        return int(client.query("SELECT COUNT(*) AS n FROM llm_ledger WHERE kind='reserve' "
-                                f"AND ts < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{int(STALE_RESERVE_HOURS)} hours') "
-                                "AND NOT EXISTS (SELECT 1 FROM llm_batches b WHERE b.ledger_id=llm_ledger.id "
-                                "AND b.status IN ('submitted','submit_unknown'))")[0]['n'])
+        return client.query(sql)
     except Exception as e:
-        # フォールバックは「llm_batches が無い」エラーだけに限る(#284 レビュー N6: SQL の不具合まで「未適用」と
-        # 誤認して握ると、本物の障害が見えなくなる)。それ以外のエラーはそのまま上げる。
         if 'no such table' not in str(e) or 'llm_batches' not in str(e):
             raise
-        return int(client.query("SELECT COUNT(*) AS n FROM llm_ledger WHERE kind='reserve' "
-                                f"AND ts < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{int(STALE_RESERVE_HOURS)} hours')")[0]['n'])
+        return client.query(without)
+
+
+STALE_RESERVE_WHERE = f"kind='reserve' AND ts < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{int(STALE_RESERVE_HOURS)} hours') "
+NOT_IN_OPEN_BATCH = ("AND NOT EXISTS (SELECT 1 FROM llm_batches b WHERE b.ledger_id=llm_ledger.id "
+                     "AND b.status IN ('submitted','submit_unknown'))")
+
+
+def stale_reserves(client):
+    """古い reserve の件数。ただし Message Batches の未完了バッチに紐づく reserve は数えない(#284: バッチは最長 24 時間
+    かかり、その間 reserve が残るのは正常。バッチ側の期限切れ処理が 25 時間で閉じる)。"""
+    head = "SELECT COUNT(*) AS n FROM llm_ledger WHERE " + STALE_RESERVE_WHERE
+    return int(_with_batches(client, head + NOT_IN_OPEN_BATCH, head)[0]['n'])
+
+
+def settle_orphan_reserves(client):
+    """stale_reserves が数える行(予約の直後に電源が切れた等)を、送ったか分からないので予約額のまま支払い済み(call)にする(#393)。
+    解放しないので台帳は実際の請求より少なくならない。-> (件数, 合計 USD)"""
+    head = ("UPDATE llm_ledger SET kind='call', note=substr('auto: stale reserve counted as spent; ' || COALESCE(note,''),1,200) "
+            "WHERE " + STALE_RESERVE_WHERE)
+    rows = _with_batches(client, head + NOT_IN_OPEN_BATCH + " RETURNING cost_usd", head + "RETURNING cost_usd")
+    return len(rows), sum(float(r['cost_usd']) for r in rows)
 
 
 def progress_counts(client):
@@ -145,13 +159,36 @@ def month_spent(client):
     return float(rows[0]['usd']) if rows else 0.0
 
 
+OLD_UNJUDGED_REVIEWING = (f"p.state='reviewing' AND p.updated_at < datetime('now','-{STALE_REVIEWING_MINUTES} minutes') "
+                          "AND (c.review_state IS NULL OR c.review_state='') ")
+NEVER_SENT = ("AND p.identity_key NOT IN (SELECT k.value FROM llm_batches b, json_each(b.identity_keys) k "
+              "WHERE b.stage IN ('triage','describe')) ")
+JUDGE_CLAIM_MARK = (f"EXISTS (SELECT 1 FROM discovery_cursors m WHERE m.source='{judge_stage.CLAIM_MARK_SOURCE}' "
+                    "AND m.cursor_key=p.identity_key AND m.cursor_value=p.updated_at) ")
+
+
 def stale_reviewing(client):
     """docs/operations/enrich.md の前提: reviewing かつ review_state が空(旧 export の写像が作った行)。判定段自身が作る reviewing も
-    review_state は空だが updated_at が新しいので、30 分以内に更新された行は数えない(それより古いものが残っていれば止まる)。"""
-    return [r['identity_key'] for r in client.query(
-        "SELECT p.identity_key FROM url_progress p JOIN url_candidates c USING(identity_key) WHERE p.state='reviewing' "
-        f"AND p.updated_at < datetime('now','-{STALE_REVIEWING_MINUTES} minutes') AND (c.review_state IS NULL OR c.review_state='') "
-        "ORDER BY p.identity_key LIMIT 50")]
+    review_state は空なので、30 分以内の行、判定段が送った記録(llm_batches)のある行(バッチ結果待ち。次の実行が回収する)、
+    判定段の claim の印がある行(送る前に電源が切れた跡。release_dead_claims が戻す)は数えない(#393)。
+    残るのは出どころの分からない古い reviewing で、あれば止まる。"""
+    head = ("SELECT p.identity_key FROM url_progress p JOIN url_candidates c USING(identity_key) WHERE " + OLD_UNJUDGED_REVIEWING
+            + "AND NOT " + JUDGE_CLAIM_MARK)
+    tail = "ORDER BY p.identity_key LIMIT 50"
+    return [r['identity_key'] for r in _with_batches(client, head + NEVER_SENT + tail, head + tail)]
+
+
+def release_dead_claims(client):
+    """判定段の claim の印があり、一度も送られていない古い reviewing を fetched に戻す(リースを持つ実行だけが呼ぶ)。
+    戻した後、reviewing でなくなった行の印を消す。-> 戻した件数"""
+    head = ("UPDATE url_progress AS p SET state='fetched', updated_at=datetime('now') WHERE " + JUDGE_CLAIM_MARK
+            + f"AND p.state='reviewing' AND p.updated_at < datetime('now','-{STALE_REVIEWING_MINUTES} minutes') "
+            "AND p.identity_key IN (SELECT identity_key FROM url_candidates WHERE review_state IS NULL OR review_state='') ")
+    tail = "RETURNING identity_key"
+    n = len(_with_batches(client, head + NEVER_SENT + tail, head + tail))
+    client.query(f"DELETE FROM discovery_cursors WHERE source='{judge_stage.CLAIM_MARK_SOURCE}' AND NOT EXISTS "
+                 "(SELECT 1 FROM url_progress p WHERE p.identity_key=discovery_cursors.cursor_key AND p.state='reviewing')")
+    return n
 
 
 def time_travel_bookmark(client):
@@ -190,14 +227,10 @@ def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=Non
     odd = client.query("SELECT COUNT(*) AS n FROM url_progress p JOIN url_candidates c USING(identity_key) WHERE p.state='approved' "
                        "AND COALESCE(c.review_state,'')<>'approved'")[0]['n']
     out(f'pre-flight: url_progress.state=approved なのに review_state が approved でない行 = {odd}(掲載段は選ばない)')
-    if llm_active:
+    if llm_active and not apply:
         n_res = stale_reserves(client)
         if n_res:
-            msg = (f'pre-flight: {STALE_RESERVE_HOURS} 時間より古い reserve 行が {n_res} 件ある(費用台帳が未解消)。'
-                   'docs/operations/enrich.md「残った reserve 行の解消」を人が済ませるまで開始しない')
-            if apply:
-                raise Stop(LEDGER_EXIT, msg)
-            out('WARNING ' + msg)
+            out(f'WARNING pre-flight: {STALE_RESERVE_HOURS} 時間より古い reserve 行が {n_res} 件ある。--apply の開始時に支払い済みとして確定する')
     bad = stale_reviewing(client) if judge_active else []   # 判定段を含む実行のときだけ
     if bad:
         msg = (f'pre-flight: 判定を持たない古い reviewing が {len(bad)}+ 件ある(旧データを LLM に送ってしまうため開始しない)。'
@@ -231,6 +264,19 @@ def preflight(client, apply, bookmark_fn, out, judge_active=True, llm_active=Non
             out(f'pre-flight: Time Travel bookmark = {bookmark_fn(client)}')
         except Exception as e:  # 取れなくても続ける(判断は実行する人)
             out(f'WARNING pre-flight: Time Travel bookmark を取得できなかった({type(e).__name__}: {str(e)[:120]})。復元点なしで続行')
+        if llm_active:   # 書き込みは、前提チェックを通り bookmark を取った後
+            n_orphan, usd = settle_orphan_reserves(client)
+            if n_orphan:
+                out(f'pre-flight: {STALE_RESERVE_HOURS} 時間より古い reserve 行 {n_orphan} 件(${usd:.4f})を支払い済みとして確定した(送ったか不明なため)')
+            n_res = stale_reserves(client)
+            if n_res:
+                raise Stop(LEDGER_EXIT, f'pre-flight: {STALE_RESERVE_HOURS} 時間より古い reserve 行 {n_res} 件を確定できなかった。'
+                           'docs/operations/enrich.md「残った reserve 行」を確認')
+        if judge_active:
+            n_dead = release_dead_claims(client)
+            if n_dead:
+                out(f'pre-flight: 送る前に中断した判定段の claim {n_dead} 件を fetched に戻した')
+                counts = progress_counts(client)
     return counts
 
 
@@ -439,8 +485,8 @@ def run_pipeline(client, *, stages=STAGES, limits=None, rounds=0, max_seconds=No
         out(f'lease lost: {e}')
         code = do.LEASE_LOST_EXIT
     except judge_stage.LedgerSettleError as e:
-        out(f'停止(exit {LEDGER_EXIT}・再試行しない): 費用台帳を確定できなかった。予約(reserve)はそのまま残っている: {e}。'
-            'docs/operations/enrich.md「残った reserve 行の解消」を人が確認するまで再実行しない')
+        out(f'停止(exit {LEDGER_EXIT}・直後に再試行しない): 費用台帳を確定できなかった。予約(reserve)はそのまま残っている: {e}。'
+            'docs/operations/enrich.md「残った reserve 行」')
         code = LEDGER_EXIT
     except Stop as e:
         out(f'停止(exit {e.code}): {e.message}')
