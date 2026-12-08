@@ -105,6 +105,12 @@ def params_hash(params):
     return hashlib.sha256(json.dumps(params, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def open_keys(client):
+    """identity_keys carried by an unfinished judge-stage (triage / describe) request: the rows really in flight."""
+    rows = client.query("SELECT identity_keys FROM llm_batches WHERE stage IN ('triage','describe') AND status IN ('submitted','submit_unknown')")
+    return {k for r in rows for k in BatchSession._row_keys(r)}
+
+
 def open_batch_count(client):
     rows = client.query("SELECT COUNT(DISTINCT batch_id) AS n FROM llm_batches WHERE status IN ('submitted','submit_unknown')")
     return int(rows[0]["n"]) if rows else 0
@@ -172,18 +178,20 @@ class BatchSession:
         return None
 
     def sweep_stale(self):
-        """Expire EVERY open row older than EXPIRY_HOURS (reservation released), not only the one a call re-enters.
-        -> the number expired. A release that fails raises LedgerSettleError (exit 5), like any other expiry."""
+        """Close EVERY open row older than EXPIRY_HOURS, not only the one a call re-enters. A batch that has ended
+        meanwhile (the runner was off for a day) is collected and settled; only the rest is expired (reservation
+        released). -> the number closed. A settle / release that fails raises LedgerSettleError (exit 5)."""
         rows = self.client.query(
             "SELECT * FROM llm_batches WHERE status IN ('submitted','submit_unknown') "
             f"AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{EXPIRY_HOURS} hours') ORDER BY created_at")
         for r in rows:
-            self._expire(r, f"open for over {EXPIRY_HOURS}h; swept without a re-entering call")
+            if self._poll(r, "swept")[1] == BATCH_PENDING:   # still open after a look: not collectable any more
+                self._expire(r, f"open for over {EXPIRY_HOURS}h; swept without a re-entering call")
         if rows:
             self.log(f"batch: swept {len(rows)} stale open batch row(s) older than {EXPIRY_HOURS}h")
         return len(rows)
 
-    def _sweep_once(self):
+    def sweep_once(self):
         if not self._swept:
             self._swept = True
             self.sweep_stale()
@@ -201,6 +209,11 @@ class BatchSession:
             self.ledger.release(row["ledger_id"], f"batch {why}")
         self._mark(row, "expired", why)
 
+    def _was_resent(self, input_hash):
+        """A superseded row exists: the collected row under this hash already IS the retry's answer (#393: collected in
+        a later run, it would otherwise be superseded and resent on every run and the row would never finish)."""
+        return bool(self.client.query("SELECT 1 AS x FROM llm_batches WHERE input_hash=? AND status='superseded' LIMIT 1", [input_hash]))
+
     def _supersede(self, row):
         """A collected row replaced by a fresh retry (#284 review S1): the answer was collected and its ledger row is
         already settled, so nothing is released -- the row is only closed as 'superseded' (result_json kept for audit)
@@ -217,10 +230,10 @@ class BatchSession:
         be billed): it is polled as usual, so the no-double-submit / no-double-billing guard of the normal path
         is unchanged."""
         ih = params_hash(params)
-        self._sweep_once()             # orphan rows are freed even if nobody ever re-enters their hash again
+        self.sweep_once()              # orphan rows are freed even if nobody ever re-enters their hash again
         for _attempt in range(2):      # at most one resend per call (after an expiry)
             row = self._pending_row(ih)
-            if row is not None and fresh and row["status"] == "collected":
+            if row is not None and fresh and row["status"] == "collected" and not self._was_resent(ih):
                 self._supersede(row)   # the caller rejected this answer and asks again: close it and submit anew below
                 row = None
             if row is not None:

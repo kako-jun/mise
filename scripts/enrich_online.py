@@ -147,11 +147,20 @@ def month_spent(client):
 
 def stale_reviewing(client):
     """docs/operations/enrich.md の前提: reviewing かつ review_state が空(旧 export の写像が作った行)。判定段自身が作る reviewing も
-    review_state は空だが updated_at が新しいので、30 分以内に更新された行は数えない(それより古いものが残っていれば止まる)。"""
-    return [r['identity_key'] for r in client.query(
-        "SELECT p.identity_key FROM url_progress p JOIN url_candidates c USING(identity_key) WHERE p.state='reviewing' "
-        f"AND p.updated_at < datetime('now','-{STALE_REVIEWING_MINUTES} minutes') AND (c.review_state IS NULL OR c.review_state='') "
-        "ORDER BY p.identity_key LIMIT 50")]
+    review_state は空なので、30 分以内に更新された行と、判定段が Message Batches で送った記録(llm_batches)のある行は数えない
+    (#393: バッチ結果待ちの claim は正当で、次の実行が回収する)。一度も送られていない古い reviewing が残っていれば止まる。"""
+    head = ("SELECT p.identity_key FROM url_progress p JOIN url_candidates c USING(identity_key) WHERE p.state='reviewing' "
+            f"AND p.updated_at < datetime('now','-{STALE_REVIEWING_MINUTES} minutes') AND (c.review_state IS NULL OR c.review_state='') ")
+    sent = ("AND p.identity_key NOT IN (SELECT k.value FROM llm_batches b, json_each(b.identity_keys) k "
+            "WHERE b.stage IN ('triage','describe')) ")
+    tail = "ORDER BY p.identity_key LIMIT 50"
+    try:
+        rows = client.query(head + sent + tail)
+    except Exception as e:
+        if 'no such table' not in str(e) or 'llm_batches' not in str(e):   # migration 0044 未適用だけ従来の数え方
+            raise
+        rows = client.query(head + tail)
+    return [r['identity_key'] for r in rows]
 
 
 def time_travel_bookmark(client):
