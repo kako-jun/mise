@@ -71,7 +71,9 @@ class Base(unittest.TestCase):
         return js.run(self.d1, limit=limit, apply=True, log=self.logs.append, llm=self.api.llm, batch_api=self.api)
 
     def age(self):
-        self.d1.db.execute("UPDATE url_progress SET updated_at=datetime('now','-31 minutes')")
+        """31 minutes pass: the rows and the judge's claim marks keep their relation."""
+        self.d1.db.execute("UPDATE url_progress SET updated_at=datetime(updated_at,'-31 minutes')")
+        self.d1.db.execute("UPDATE discovery_cursors SET cursor_value=datetime(cursor_value,'-31 minutes') WHERE source='judge-claim'")
 
     def count(self, state):
         return self.d1.one('SELECT COUNT(*) FROM url_progress WHERE state=? AND identity_key LIKE ?', (state, '%.example.jp/'))[0]
@@ -221,6 +223,103 @@ class NextDayTests(Base):
             self.run_judge()
         self.assertEqual(self.count('approved'), 5)
         self.assertEqual([(s, len(u)) for s, u in self.api.sent], [('triage', 5), ('triage', 1), ('describe', 5)])
+
+
+class Off(BaseException):
+    """The machine is switched off: nothing after this point runs (not an Exception: no cleanup path catches it)."""
+
+
+class SwitchedOffTests(Base):
+    def go(self):
+        out = []
+        code, _s, _e = eo.run_pipeline(self.d1, stages=('judge',), apply=True, rounds=1, out=out.append, llm=self.api.llm,
+                                       batch_api=self.api, bookmark_fn=lambda c: 'bm')
+        return code, '\n'.join(map(str, out))
+
+    def die_at(self, marker):
+        """Run until the first statement containing `marker`, then drop dead."""
+        real = self.d1.query
+
+        def query(sql, params=()):
+            if marker in sql:
+                raise Off()
+            return real(sql, params)
+        with mock.patch.object(self.d1, 'query', query), self.assertRaises(Off):
+            self.run_judge()
+        self.age()
+
+    def ledger(self):
+        return sorted(r[0] for r in self.d1.db.execute('SELECT kind FROM llm_ledger'))
+
+    def old_ledger(self):
+        self.d1.db.execute("UPDATE llm_ledger SET ts=strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 hours')")
+
+    def test_off_between_claim_and_send_recovers_by_itself(self):
+        self.add('a', 'b', 'c', 'd', 'e')
+        self.die_at('INSERT INTO llm_ledger')
+        self.assertEqual((self.count('reviewing'), len(self.api.sent)), (5, 0))
+        code, text = self.go()
+        self.assertEqual(code, 0, text)
+        self.assertIn('claim 5 件を fetched に戻した', text)
+        self.assertEqual(self.count('approved'), 5)
+
+    def test_reviewing_without_the_judge_mark_still_stops_the_run(self):
+        self.add('a', 'b', 'c', 'd', 'e')
+        self.die_at('INSERT INTO llm_ledger')
+        # something else rewrote one row afterwards (the old export): its mark no longer fits
+        self.d1.db.execute("UPDATE url_progress SET updated_at='2000-01-01 00:00:00' WHERE identity_key='a.example.jp/'")
+        self.add('old', state='reviewing')
+        self.age_only('old')
+        code, text = self.go()
+        self.assertEqual(code, 1, text)
+        self.assertEqual(eo.stale_reviewing(self.d1), ['a.example.jp/', 'old.example.jp/'])
+        self.assertEqual((self.count('reviewing'), len(self.api.sent)), (6, 0))   # a stopped run writes nothing
+
+    def age_only(self, host):
+        self.d1.db.execute("UPDATE url_progress SET updated_at='2000-01-01 00:00:00' WHERE identity_key=?", (f'{host}.example.jp/',))
+
+    def test_off_between_reserve_and_batch_row_counts_the_money_and_goes_on(self):
+        self.add('a', 'b', 'c', 'd', 'e')
+        self.die_at('INSERT INTO llm_batches')
+        self.assertEqual((self.ledger(), len(self.api.sent)), (['reserve'], 0))
+        self.old_ledger()
+        code, text = self.go()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.count('approved'), 5)
+        self.assertNotIn('release', self.ledger())
+        self.assertNotIn('reserve', self.ledger())
+
+    def test_off_while_the_submit_is_unanswered_is_counted_as_spent_after_25h(self):
+        self.add('a', 'b', 'c', 'd', 'e')
+        self.die_at('SET batch_id=?')                          # the API took it; the id was never stored
+        self.d1.db.execute("UPDATE llm_batches SET created_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-26 hours')")
+        self.old_ledger()
+        code, text = self.go()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.count('approved'), 5)
+        self.assertNotIn('release', self.ledger())
+        self.assertNotIn('reserve', self.ledger())
+
+    def test_off_between_the_ledger_write_and_the_batch_row_does_not_jam(self):
+        self.add('a', 'b', 'c', 'd', 'e')
+        self.api.held = lambda stage, urls: True
+        self.run_judge()
+        # the sweep counted the money, then the machine went off before closing the row; next time the API says expired
+        self.d1.db.execute("UPDATE llm_ledger SET kind='call'")
+        real = self.api.results
+        self.api.held = lambda stage, urls: False
+        self.age()
+        with mock.patch.object(self.api, 'results', lambda b, batch: [dict(real(b, batch)[0], result={'type': 'expired'})]
+                               if b == 'msgbatch_1' else real(b, batch)):
+            code, text = self.go()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.count('approved'), 5)
+
+    def test_finished_rows_leave_no_marks_behind(self):
+        self.add('a', 'b')
+        self.run_judge()
+        self.go()
+        self.assertEqual(self.d1.one("SELECT COUNT(*) FROM discovery_cursors WHERE source='judge-claim'")[0], 0)
 
 
 class PreflightTests(Base):

@@ -136,6 +136,15 @@ class Ledger:
         with self._lock:
             self.spent += cost
 
+    def assume_spent(self, rid, note=""):
+        """A request that may or may not have been sent (the runner was switched off, no answer): count the reserved
+        worst case as spent, so the ledger never says less than the bill."""
+        try:
+            self.client.query("UPDATE llm_ledger SET kind='call', note=? WHERE id=? AND kind='reserve'", [note[:200], rid])
+        except Exception as e:  # noqa: BLE001
+            raise LedgerSettleError(f"settle of ledger row {rid} failed ({type(e).__name__}); reservation kept") from e
+        self._verify(rid, "call")
+
     def release(self, rid, note=""):
         """Only for an explicit API refusal (nothing billed). A failure here keeps the reservation (conservative)."""
         try:
@@ -507,6 +516,15 @@ CLAIM_SQL = ("UPDATE url_progress SET state='reviewing', updated_at=datetime('no
              "AND c.review_state<>''))) RETURNING identity_key")
 
 
+# Written in the same transaction as the claim: cursor_value = the claim's own updated_at. It is what tells a claim this
+# stage made (and a switched-off runner left behind) from a 'reviewing' row of other origin, which is never released
+# automatically (#393). Any later change of the row changes updated_at and voids the mark.
+CLAIM_MARK_SOURCE = "judge-claim"
+CLAIM_MARK_SQL = ("INSERT INTO discovery_cursors (source,cursor_key,cursor_value,updated_at) SELECT '" + CLAIM_MARK_SOURCE + "', identity_key, "
+                  "updated_at, datetime('now') FROM url_progress WHERE identity_key=? AND state='reviewing' AND updated_at >= datetime('now','-5 seconds') "
+                  "ON CONFLICT(source,cursor_key) DO UPDATE SET cursor_value=excluded.cursor_value, updated_at=excluded.updated_at")
+
+
 def judged_statements(row, cand, out, model, stamp, ctx):
     out = dict(out, categories=judge.canonical_categories(out["categories"], ctx.valid_ids, ctx.legacy))
     hide = out["adult"]["value"] == "yes"  # no long body-derived text for adult sites (same policy as import_results.py)
@@ -584,7 +602,7 @@ def claim(client, rows):
     won = set()
     for i in range(0, len(rows), 50):
         part = rows[i:i + 50]
-        for res in client.batch([(CLAIM_SQL, [r["identity_key"]]) for r in part]):
+        for res in client.batch([s for r in part for s in ((CLAIM_SQL, [r["identity_key"]]), (CLAIM_MARK_SQL, [r["identity_key"]]))]):
             won.update(x["identity_key"] for x in res)
     return [r for r in rows if r["identity_key"] in won]
 

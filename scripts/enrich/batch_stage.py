@@ -24,14 +24,16 @@ is not ended yet yields the problem BATCH_PENDING:
 the caller leaves its rows claimed ('reviewing' / the deliberation lease) and moves on to other rows; a later run
 re-enters the same call, finds the llm_batches row and collects it then. Resend condition: the API reports the request
 expired / canceled, or a row stays 'submitted' / 'submit_unknown' for more than EXPIRY_HOURS (the API's own limit is 24h,
-+1h grace) -- then the reservation is released, the row is marked 'expired' and the request may be submitted again.
++1h grace) -- then the row is marked 'expired' and the request may be submitted again. The reservation of a request that
+may or may not have been billed ('submit_unknown', or a sweep that cannot learn the outcome) is counted as spent, never
+released (#393: a runner that is switched off must not make the ledger say less than the bill).
 
 Orphan sweep: an unfinished row whose params are never built again (the chunk moved on, the row left the queue) would
 otherwise sit open forever -- its reservation is excluded from the runner's stale-reserve guard, so nothing would ever
 free it and open rows could pile up to MAX_OPEN_BATCHES and jam the stage for good. Every BatchSession therefore sweeps
-llm_batches ONCE, on its first call: every open row older than EXPIRY_HOURS is expired (reservation released), whether
-or not any later call would have re-entered its hash. The sweep is what guarantees the 25h release happens even when
-the same request is never asked for again.
+llm_batches ONCE (the judge stage: when it starts; otherwise on the first call): every open row older than EXPIRY_HOURS
+is collected or expired, whether or not any later call would have re-entered its hash. The sweep is what guarantees a row
+is closed even when the same request is never asked for again.
 """
 import hashlib
 import json
@@ -179,14 +181,14 @@ class BatchSession:
 
     def sweep_stale(self):
         """Close EVERY open row older than EXPIRY_HOURS, not only the one a call re-enters. A batch that has ended
-        meanwhile (the runner was off for a day) is collected and settled; only the rest is expired (reservation
-        released). -> the number closed. A settle / release that fails raises LedgerSettleError (exit 5)."""
+        meanwhile (the runner was off for a day) is collected and settled; only the rest is expired. -> the number
+        closed. A settle / release that fails raises LedgerSettleError (exit 5)."""
         rows = self.client.query(
             "SELECT * FROM llm_batches WHERE status IN ('submitted','submit_unknown') "
             f"AND created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-{EXPIRY_HOURS} hours') ORDER BY created_at")
         for r in rows:
             if self._poll(r, "swept")[1] == BATCH_PENDING:   # still open after a look: not collectable any more
-                self._expire(r, f"open for over {EXPIRY_HOURS}h; swept without a re-entering call")
+                self._expire(r, f"open for over {EXPIRY_HOURS}h; swept, outcome unknown", spent=True)
         if rows:
             self.log(f"batch: swept {len(rows)} stale open batch row(s) older than {EXPIRY_HOURS}h")
         return len(rows)
@@ -202,11 +204,21 @@ class BatchSession:
                                  [row["batch_id"], row["custom_id"]])
         return bool(rows)
 
-    def _expire(self, row, why):
-        """Not billed (expired / canceled / never collectable): release the reservation and free the request for a resend.
-        A release that fails raises LedgerSettleError (the reservation stays; exit 5) -- never silently dropped."""
-        if row.get("ledger_id"):
-            self.ledger.release(row["ledger_id"], f"batch {why}")
+    def _close_reservation(self, row, note, spent=False):
+        """Release (not billed) or count as spent (unknown). A reservation already resolved -- the runner was switched
+        off between the ledger write and the batch row update -- is left as it is, so the row can still be closed."""
+        rid = row.get("ledger_id")
+        if not rid:
+            return
+        cur = self.client.query("SELECT kind FROM llm_ledger WHERE id=?", [rid])
+        if cur and cur[0]["kind"] != "reserve":
+            return
+        (self.ledger.assume_spent if spent else self.ledger.release)(rid, note)
+
+    def _expire(self, row, why, spent=False):
+        """Close the request and free it for a resend. spent=False: not billed, the reservation is released.
+        A ledger write that fails raises LedgerSettleError (the reservation stays; exit 5) -- never silently dropped."""
+        self._close_reservation(row, f"batch {why}", spent)
         self._mark(row, "expired", why)
 
     def _was_resent(self, input_hash):
@@ -314,7 +326,7 @@ class BatchSession:
         """Collect / check one llm_batches row. -> (msg | None, problem | None | BATCH_PENDING | BATCH_EXPIRED)."""
         if row["batch_id"].startswith("local:") or row["status"] == "submit_unknown":
             if self._stuck(row):
-                self._expire(row, "submit result unknown for over 24h; treated as expired")
+                self._expire(row, "submit result unknown for over 24h; counted as spent", spent=True)
                 return None, BATCH_EXPIRED
             return None, BATCH_PENDING
         try:
@@ -353,11 +365,10 @@ class BatchSession:
         if rtype == "errored":   # errored: not billed
             err = res.get("error") or {}
             msg = f"batch errored: {err.get('type', 'error')}: {err.get('message', '')}"[:200]
-            if row.get("ledger_id"):
-                self.ledger.release(row["ledger_id"], msg)
+            self._close_reservation(row, msg)
             self._mark(row, "failed", msg)
             return None, msg
         # An unknown or missing result type (#284 review N5): what the API billed for it is unknowable, so the
-        # safe side is to release NOTHING and leave the row open (pending) -- the 25h sweep frees it eventually.
+        # safe side is to release NOTHING and leave the row open (pending) -- the 25h sweep counts it as spent.
         self.log(f"batch: {row['batch_id']} returned an unexpected result type ({rtype!r}); left submitted, reservation kept")
         return None, BATCH_PENDING
