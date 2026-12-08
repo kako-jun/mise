@@ -94,6 +94,40 @@ INCIDENT_RE = re.compile(
     # apologies and improper handling (not 「ごみの処分」, not a court as a subject)
     r"|お詫び|おわび|不適正|不適切な(?:表示|事務|処理|取り?扱)|懲戒|誤(?:送付|送信|交付|支給|徴収|請求|発送)|紛失"
     r"|との(?:裁判|訴訟)|裁判に係る")
+# A situation in effect right now (a warning / evacuation order / alert level in force, a section or facility
+# closed, an outage, an epidemic). Lines are not refreshed, so after it is lifted they are false disaster
+# information. Conservative: only concrete announcements; lines about KINDS of information pass.
+_HAZARD = r"(?:大雨|大雪|暴風雪?|洪水|氾濫|波浪|高潮|津波|噴火|土砂災害|竜巻|雷|濃霧|乾燥|低温|霜|なだれ|熱中症|インフルエンザ|感染症)"
+_ROAD_STOP = r"(?:通行止め|通行規制|交通規制|片側交互通行)"
+# ... exempted when the line is about a record of the past, or how the information is explained / delivered.
+# (Not applied to 「閉鎖中」 etc.: those state the present whatever else the line says.)
+ALERT_EXEMPT_RE = re.compile(
+    r"記録|歴史|展示|当時|経過|過去|検証|解説|仕組み|基準|配信|メール|入手|受け取|登録|(?<!\d)(?:1\d{3}|20[01]\d)年|明治|大正|昭和|平成")
+ALERT_RE = re.compile(
+    # an alert level's value (「噴火警戒レベルを2に」「レベル4大雨警報」), not the scale 「レベル1から5」
+    r"(?:警戒レベル(?:を|は|が)?[1-5]|レベル[1-5](?:の)?(?:" + _HAZARD + r"|避難|危険))(?!(?:から|~|〜|-)(?:レベル)?5)"
+    # a named warning in force, or named warnings listed as what is on the page now
+    r"|" + _HAZARD + r"(?:特別)?(?:警戒)?(?:警報|注意報|注意情報|アラート)"
+    r"(?:(?:が|は|の|を)?(?:発令|発表中|発表され|継続中|出ている|出され)|中(?!心))"
+    r"|" + _HAZARD + r"(?:特別)?(?:警報|注意報|注意情報)(?:や|など)"
+    r"|(?:避難指示|避難勧告|高齢者等避難)(?:(?:が|は|の|を)?(?:発令|出ている|出され|継続中)|中(?!心))"
+    r"|(?:断水|停電)(?:が(?:発生して|発生中|起きて|続いて)|して(?:いる|います)|中(?!心))"
+    r"|(?:インフルエンザ|感染症|コロナ|ノロウイルス|胃腸炎|手足口病|麻しん|はしか|百日咳)(?:が)?流行(?:中|してい)"
+    # a particular section closed or restricted (not 「道路の通行止め情報」)
+    r"|全面通行止め(?!の?情報)"
+    r"|(?:から|~|〜)[^。、]{1,20}?(?:間|まで|区間)(?:の|で|が|は)[^。、]{0,6}?" + _ROAD_STOP + r"(?!の?情報)"
+    r"|(?:号線?|線|橋|トンネル|峠|区間)(?:が|は|の)" + _ROAD_STOP + r"(?!の?情報)"
+    r"|(?:閉鎖|通行止め)を(?:知らせ|告知)")
+CLOSED_NOW_RE = re.compile(
+    r"(?:閉鎖|通行止め|通行規制|休館|休業|閉館|運休)中(?!心)|臨時(?:休館|休業|閉館|閉鎖)(?!日|の?情報)")
+
+
+def is_active_alert(text):
+    """The line reports an emergency / restriction in force now (docs/collection/cat-comments.md)."""
+    v = unicodedata.normalize("NFKC", text)
+    return bool(CLOSED_NOW_RE.search(v) or ALERT_RE.search(v) and not ALERT_EXEMPT_RE.search(v))
+
+
 VAGUE_RE = re.compile(r"多様な|幅広い|さまざまな|様々な|多彩な|豊富な|充実")
 LATIN_RUN_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 KATAKANA_RUN_RE = re.compile(r"[ァ-ヶー]{4,}")
@@ -187,6 +221,7 @@ GROUND RULES
 2e. NO NEGATIVE PHRASING. Do not explain the site by what it is NOT or lacks: 「〜はなく」「〜ではなく」「〜ない運営」「記載はなく」「掲載はなく」 are forbidden (a line containing 「はなく」「ではなく」 is discarded). Say what the site IS or has, in a positive sentence. The verb forms are forbidden too: 「〜されておらず」「〜しておらず」「〜ていない」「〜されていない」 (a line containing one is discarded; 「広告を掲載していない」 alone is the one allowed fact). The negative continuative is forbidden too: 「〜せず」「〜せずに」「〜しないで」「〜せぬ」 (「広告は掲載せず、…」「広告を掲載していることを明記せず、…」 -- a line containing one is discarded; write the positive fact instead, e.g. 「広告なしの運営」). Bad: 「無断転載は禁止されておらず、…」 -- write the positive rule instead (「転載時は参照リンクを付けるよう求めている」). Bad: 「広告の掲載や営利目的の記載はなく、…」「広告を掲載しない運営ではなく、市のホームページとして…」 (a plainly stated site fact such as 「広告なしと明記している」 is fine).
 2e-2. NO AD SOLICITATION. Never present a call for advertisers as the site's feature (「バナー広告を募集中」「広告を掲載できる」「営利目的の広告掲載」): that is the site's own need, not its contents (discarded). A site that is about advertising itself is the only exception, and then say what it offers concretely.
 2f. NO INCIDENTS. Do not feature an announcement of an incident as the site's characteristic: personal-data leaks (漏えい・流出), accidents, scandals (不祥事), unauthorized access, lawsuits, arrests, disaster damage (被害), obituaries (訃報・死亡), apologies (お詫び), improper handling (不適正) and disciplinary actions (懲戒). That cat picks a different fact or returns null. (Lines containing those words are discarded.)
+2f-2. NO SITUATION IN FORCE NOW. Lines are not refreshed, so never report an emergency or restriction currently in effect: a warning / advisory / evacuation order that has been issued, the current volcanic alert level, a particular road section or facility that is closed or restricted, a water or power outage, an epidemic alert. Bad: 「噴火警戒レベルを2に引き上げた注意情報が載っている」「石廊崎漁港からオーシャンパーク間の全面通行止めが告知されている」「レベル4大雨警報の発令など、緊急情報が表紙に出ている」. The KINDS of information and how it is delivered are fine (「防災情報や通行止め情報を掲載している」「ハザードマップや避難所を載せている」「警報をメールで配信している」), and so are records of past disasters (「1792年の噴火の記録を展示している」). (Lines stating a concrete one are discarded.)
 2g. NO VACUOUS GENERALITIES. Words like 「多様な」「幅広い」「さまざまな」「多彩な」「豊富な」「充実」 and verbs like 「まとめている」「を扱っている」「を掲載している」 alone say nothing: a line needs a concrete proper name, number or distinctive feature of THIS site (lines with those adjectives are discarded). Bad: 「多様な機能を持つ。」「トップページや観光・移住などの案内をまとめている。」
 2h. NAMES AND FAITHFULNESS. Copy names, Latin words and katakana words (4+ characters) exactly as spelled in the material; never retype, translate, transliterate, abbreviate or mix scripts inside one word (a Latin word or a katakana word of 4+ characters that is not in the material, or one mixing katakana and Latin letters like 「ケottke」, discards the line). Reflect the evidence's wording exactly: do not add a subject, a period (「中学時代」), a feeling or a source (「思い出が寄せられている」) that the evidence does not contain.
 2i. NEVER TALK ABOUT YOUR INPUT: no 「本文から」「判断できる範囲」「確認できる範囲」「読み取れる」「材料」. The reader sees only the site.
@@ -379,6 +414,8 @@ def check_comments(obj, rec, body_limit=judge.BODY_LIMIT):
             dropped[cat] = "hedged"
         elif INCIDENT_RE.search(v):
             dropped[cat] = "incident"
+        elif is_active_alert(v):
+            dropped[cat] = "current alert"
         elif VAGUE_RE.search(v):
             dropped[cat] = "vague"
         elif names_not_in_material(v, mats_name):
