@@ -294,7 +294,7 @@ test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照す
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
   assert.ok(html.includes('/feed.css?v=37'), 'feed.css は ?v=37(#53 で吹き出しアイコンを画像生成の PNG に差し替え。?v=36 より大きい)');
-  assert.ok(html.includes('/feed.js?v=47'), 'feed.js は ?v=46(#53 で吹き出しアイコンを画像生成の PNG に差し替え。?v=45 より大きい)');
+  assert.ok(html.includes('/feed.js?v=48'), 'feed.js は ?v=46(#53 で吹き出しアイコンを画像生成の PNG に差し替え。?v=45 より大きい)');
   assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js は ?v=14(#307 で bubblesOf を追加。main 側の ?v=13 より大きい)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -948,7 +948,7 @@ test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィ�
   assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js?v=14 は #307 の版上げ(bubblesOf を追加)');
   assert.ok(!html.includes('/feed-lib.js?v=13'), '#353 時点の feed-lib.js?v=13 が残っていない');
   assert.ok(!html.includes('/feed-lib.js?v=12'), '#318 時点の feed-lib.js?v=12 が残っていない');
-  assert.ok(html.includes('/feed.js?v=47'), 'feed.js?v=47 は #53 の版上げ(吹き出しアイコンの差し替え)');
+  assert.ok(html.includes('/feed.js?v=48'), 'feed.js?v=48 は #53 の版上げ(吹き出しアイコンの差し替え)');
   assert.ok(!html.includes('/feed.js?v=45'), '#307 と #9 の合体再解決時点の ?v=45 が残っていない');
   assert.ok(!html.includes('/feed.js?v=44'), '#307 と #9 がそれぞれ名乗った ?v=44 が残っていない');
   assert.ok(!html.includes('/feed.js?v=43'), '#160 と #260 の合体再解決時点の ?v=43 が残っていない');
@@ -1344,9 +1344,9 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#307+#9レビュー対応+#53): フックのキャッシュ版数は feed.js?v=47 / feed.css?v=37 / feed-lib.js?v=14 に上がっている(TC-29。feed.js と feed.css は #53 の吹き出しアイコン差し替えで版上げ、feed-lib.js は #307 の ?v=14)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#307+#9レビュー対応+#53): フックのキャッシュ版数は feed.js?v=48 / feed.css?v=37 / feed-lib.js?v=14 に上がっている(TC-29。feed.js と feed.css は #53 の吹き出しアイコン差し替えで版上げ、feed-lib.js は #307 の ?v=14)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=47'), 'feed.js は v=46');
+  assert.ok(hook.includes('/feed.js?v=48'), 'feed.js は v=46');
   assert.ok(hook.includes('/feed.css?v=37'), 'feed.css は v=37');
   assert.ok(hook.includes('/feed-lib.js?v=14'), 'feed-lib.js は v=14');
 });

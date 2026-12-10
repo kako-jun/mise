@@ -49,8 +49,8 @@
   const { hash32 } = L;
 
   const params = new URLSearchParams(location.search);
-  let seed = params.get('seed') || storage.sget('mise-feed-seed') || Math.random().toString(36).slice(2, 8);
-  storage.sset('mise-feed-seed', seed);
+  let seed = params.get('seed') || storage.sget('mise:feed-seed') || Math.random().toString(36).slice(2, 8);
+  storage.sset('mise:feed-seed', seed);
   const requestedPath = params.getAll('category');
   const filterQuery = params.get('q') || '';
   // ローマ字検索（#9）: フィードの ?q= も一覧（app.js）と同じ変換を通して結果を揃える。読み込みフック（index.html）が romaji.js を feed.js より先に読むので MiseRomaji は必ずある（保険に、無いときは入力のまま）。
@@ -272,7 +272,7 @@
     const row = document.createElement('div'); row.className = 'f-end-actions';
     const top = document.createElement('button'); top.type = 'button'; top.textContent = t('top'); top.addEventListener('click', () => { navTarget = 0; clearTimeout(navTimer); navTimer = setTimeout(() => { navTarget = null; }, 900); const c = go(0); if (c) c.focus({ preventScroll: true }); });
     row.append(top);
-    if (!requestedPath.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', async () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise-feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); if (reloadMix) { try { await reloadMix(); } catch (_) { loadFailed = true; } } renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
+    if (!requestedPath.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', async () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise:feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); if (reloadMix) { try { await reloadMix(); } catch (_) { loadFailed = true; } } renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
     body.append(h);
     if (loadFailed) { const note = mk('p'); note.textContent = t('noteFail'); body.append(note); }
     if (hasMore || loadFailed) {

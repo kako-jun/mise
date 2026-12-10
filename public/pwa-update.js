@@ -2,7 +2,7 @@
 // 純粋な判定は MisePwaUpdate に公開し tests/pwa-update.test.mjs が実挙動で検査する。DOM・SW・sessionStorage は createUpdater に注入する。
 (function () {
   const UPDATE_COOLDOWN_MS = 10000; // reload ループ防止(直近にこの更新で reload していたら再度はしない)
-  const STORAGE_KEY = 'mise-sw-update-time';
+  const STORAGE_KEY = 'mise:sw-update-time';
   const DEFER_CHECK_INTERVAL_MS = 3000; // 入力中は待って、この間隔で再確認
   const MAX_DEFER_MS = 60000; // 入力中が続いても、これで待つのをやめて進める
   const OVERLAY_DELAY_MS = 1200; // overlay を見せてから reload するまで(気づかせる猶予)
