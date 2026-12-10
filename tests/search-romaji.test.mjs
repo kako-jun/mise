@@ -125,7 +125,7 @@ test('ケース12 expandQuery: 1 語も変換できなければ入力をその�
 // ---- C. 配線（静的） ----
 test('配線: index.html は romaji.js を app.js より前に読み、package.json の check に入っている', () => {
   const html = read('public/index.html');
-  const romajiAt = html.indexOf('/romaji.js?v=2'), appAt = html.indexOf('/app.js?v=76');
+  const romajiAt = html.indexOf('/romaji.js?v=2'), appAt = html.indexOf('/app.js?v=77');
   assert.ok(romajiAt >= 0, 'index.html に /romaji.js?v=2 がある');
   assert.ok(appAt > romajiAt, 'romaji.js を app.js より前に読む（defer は記載順に実行される）');
   const pkg = JSON.parse(read('package.json'));
@@ -147,7 +147,7 @@ test('配線: 縦フィード（feed.js）も ?q= に同じ変換と受け皿を
   const html = read('public/index.html');
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
   assert.ok(hook, 'フィードの読み込みフックがある');
-  const romajiAt = hook.indexOf('/romaji.js?v=2'), feedAt = hook.indexOf('/feed.js?v=46');
+  const romajiAt = hook.indexOf('/romaji.js?v=2'), feedAt = hook.indexOf('/feed.js?v=47');
   assert.ok(romajiAt >= 0 && feedAt > romajiAt, 'フックは romaji.js を feed.js より先に読む（動的挿入でも MiseRomaji の読込順を担保）');
 });
 

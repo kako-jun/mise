@@ -179,7 +179,7 @@ for (const scene of SCENES.filter(([s]) => !ONLY.length || ONLY.includes(s))) {
   const [sceneName, url, waitFor, setup] = scene;
   for (const [vp, width, height, coarse] of CONDS.filter((c) => !process.env.INK_QUICK || c[0] === 'pc1280')) for (const theme of (process.env.INK_QUICK || !process.env.INK_BOTH_THEMES ? ['light'] : ['light', 'dark'])) for (const lang of (process.env.INK_QUICK ? ['ja'] : ['ja', 'en'])) {
     const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: S, hasTouch: coarse, isMobile: coarse, bypassCSP: true, serviceWorkers: 'block' });
-    await ctx.addInitScript(([t, l]) => { try { localStorage.setItem('mise-theme', t); localStorage.setItem('mise-language', l); localStorage.setItem('mise-install-dismissed', '0'); } catch (_) {} }, [theme, lang]);
+    await ctx.addInitScript(([t, l]) => { try { localStorage.setItem('mise:theme', t); localStorage.setItem('mise:language', l); localStorage.setItem('mise:install-dismissed', '0'); } catch (_) {} }, [theme, lang]);
     // 縦フィードの背景（ぼかし・backdrop-filter）は DSF 4 のソフトウェア描画では重くて固まる。測定に無関係で、絶対配置なので配置は変わらない。
     await ctx.addInitScript(() => { const s = document.createElement('style'); s.textContent = '#feed .f-art,#feed .f-scrim,.f-bg,.f-hero,#globe-background{display:none!important}*{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}'; if (document.documentElement) document.documentElement.appendChild(s); });
     const page = await ctx.newPage();

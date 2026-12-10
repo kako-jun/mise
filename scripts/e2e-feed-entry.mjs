@@ -38,8 +38,8 @@ try {
     const label = [name, dark ? 'dark' : 'light', lang].join('-');
     const context = await browser.newContext({ viewport: { width, height: 844 }, isMobile: name === 'mobile', hasTouch: name === 'mobile' });
     await context.addInitScript(([d, l]) => {
-      localStorage.setItem('mise-theme', d ? 'dark' : 'light');
-      localStorage.setItem('mise-language', l);
+      localStorage.setItem('mise:theme', d ? 'dark' : 'light');
+      localStorage.setItem('mise:language', l);
     }, [dark, lang]);
     const page = await context.newPage(), errors = [];
     page.on('pageerror', error => errors.push(error.message));

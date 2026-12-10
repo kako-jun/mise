@@ -161,7 +161,7 @@ const forcePseudo = async (p, sel, classes) => {
 for (const mode of ['light', 'dark', 'dark-toggle']) for (const view of ['phone', 'pc']) {
   await scenario(`#296 ${mode}: ボタンに下線・背景・枠が出ず、一覧の行に左線が出ず、文字色が漏れない`, view, async (p) => {
     const theme = mode === 'light' ? 'light' : 'dark';
-    if (mode === 'dark') await p.addInitScript(() => localStorage.setItem('mise-theme', 'dark'));
+    if (mode === 'dark') await p.addInitScript(() => localStorage.setItem('mise:theme', 'dark'));
     await loadTop(p);
     if (mode === 'dark-toggle') {
       assert.equal(await p.evaluate(() => document.documentElement.dataset.theme), 'light');

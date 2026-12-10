@@ -94,7 +94,7 @@ try {
   const ctx332 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const p332 = await ctx332.newPage();
   let replaced332 = false; await p332.route('**/feed.js*', async r => { const res = await r.fetch(), src = await res.text(); replaced332 = src.includes('const AUTO_ADVANCE_MS = 12000;'); await r.fulfill({ response: res, body: src.replace('const AUTO_ADVANCE_MS = 12000;', 'const AUTO_ADVANCE_MS = 1e9;') }); }); // 最初の節と同じく自動送りを実質無限にする: /api 遅延(3 秒)が直列で最低 6 秒あり、フォント解放・描画待ちと合わせて 12 秒を超えると自動送り→countSeen の pop/hop が測定中に走りうる
-  await p332.addInitScript(() => { const sites = {}; for (let i = 0; i < 42; i++) sites['seed-' + String(i).padStart(3, '0')] = '2026-11-01T00:00:00Z'; try { localStorage.setItem('mise-seen-v1', JSON.stringify({ v: 1, sites })); } catch (_) {} });
+  await p332.addInitScript(() => { const sites = {}; for (let i = 0; i < 42; i++) sites['seed-' + String(i).padStart(3, '0')] = '2026-11-01T00:00:00Z'; try { localStorage.setItem('mise:seen-v1', JSON.stringify({ v: 1, sites })); } catch (_) {} });
   await p332.route('**/api/**', async r => { await new Promise(res => setTimeout(res, 3000)); await r.continue(); });
   let releaseFont; const fontGate = new Promise(res => { releaseFont = res; });
   await p332.route('**/mise-dot-digits-v1.woff2*', async r => { await fontGate; await r.continue(); }); // フォント要求を解放するまで止める(差し替え前に xDelayed を測る担保)

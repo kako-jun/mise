@@ -8,14 +8,14 @@ const storage = { get(key) { try { return localStorage.getItem(key); } catch (_)
 // 初期言語: 保存値（ja / en）を最優先。無ければ index.html の先頭インラインスクリプトがブラウザ言語から決めた <html data-initial-lang> を使う（判定は二重に持たない）。
 let keepRequestOpen = false;
 const initialLanguage = () => {
-  const saved = storage.get('mise-language');
+  const saved = storage.get('mise:language');
   if (saved === 'ja' || saved === 'en') return saved;
   return document.documentElement.dataset.initialLang === 'ja' ? 'ja' : 'en';
   // index.html の先頭スクリプトが決めた値（保険タイマーが lang を en に戻しても、遅れて動いた app.js は ja にできる）
 };
 let language = initialLanguage();
 const endI18nPending = () => document.documentElement.classList.remove('i18n-pending');
-let openExternalInNewTab = storage.get('mise-external-new-tab') === 'true';
+let openExternalInNewTab = storage.get('mise:external-new-tab') === 'true';
 const words = {
   ja: { tagline:'今だからこそ、ディレクトリ型検索エンジン。', recommendIntro:'サイトが見つからない場合は？', recommend:'推薦', searchLabel:'サイトを検索', top:'トップ', sample:'掲載サイト', noSites:'このカテゴリにサイトはありません。', noResults:'該当するサイトはありません。', back:'カテゴリ一覧に戻る', all:'すべてのサイト', results:q=>`「${q}」の検索結果`, concept:'広告や大手サイト多めの検索に疲れた人へ。\nまだ知らない独立サイトを見つける場所を提供しています。', author:'作者のサイト', about:'MISE について', progress:'進捗', github:'作者のGitHub', linksLabel:'リンク', categoriesLabel:'カテゴリ一覧', locationLabel:'現在の階層', heading:'MISE — 今だからこそ、ディレクトリ型検索エンジン。', idle:'No activity yet', theme:'ダーク/ライト', lang:'English', error:'データを取得できませんでした。再読み込みしてください。', fallback:'', belongs:'カテゴリ', uncategorized:'未分類', picks:'ピックアップ', checked:'最終チェック', tags:'属性', newTab:'新しいタブで開く', externalOn:'外部リンクを別タブで開く: オン', externalOff:'外部リンクを別タブで開く: オフ', summaryTitle:'SITE INDEX', historyTitle:'RECENT REGISTRATIONS', totalLabel:'SITES', unavailable:'UNAVAILABLE', scopeLabel:'範囲', allWorld:'全世界', loadingMore:'読み込み中…', loadMore:'もっと見る', retry:'再試行', listError:'読み込めませんでした。', listEnd:n=>`ここまで（全 ${n} 件）`, remaining:n=>`あと ${n} 件`, totalCapped:n=>`該当 ${formatCap(n)} 件`, prevPage:'‹ 前のページ', tagsLabel:'絞り込みのタグ', tagRemove:n=>`タグ「${n}」を外す`, tagFilter:n=>`タグ「${n}」で絞り込む`, taggedSites:n=>`${n} のサイト`, tagsMax:'タグは5個までです。', feedEntry:'縦フィード', feedEntryTitle:'縦フィードで見る', listView:'箇条書き' },
   en: { tagline:'A directory search engine for today.', recommendIntro:'Can’t find a site?', recommend:'Recommend it', searchLabel:'Search sites', top:'Home', sample:'Listed sites', noSites:'No sites in this category.', noResults:'No sites found.', back:'Back to categories', all:'All sites', results:q=>`Results for “${q}”`, concept:'For those tired of search results dominated by ads and major sites.\nDiscover independent websites you have yet to find.', author:'Creator’s website', about:'About MISE', progress:'Progress', github:'Creator on GitHub', linksLabel:'Links', categoriesLabel:'Categories', locationLabel:'Current location', heading:'MISE — A directory search engine for today.', idle:'No activity yet', theme:'Dark / light', lang:'日本語', error:'Could not load data. Please reload.', fallback:' (Japanese)', belongs:'Categories', uncategorized:'Uncategorized', picks:'Featured sites', checked:'Last checked', tags:'Tags', newTab:'Open in new tab', externalOn:'Open external links in new tabs: on', externalOff:'Open external links in new tabs: off', summaryTitle:'SITE INDEX', historyTitle:'RECENT REGISTRATIONS', totalLabel:'SITES', unavailable:'UNAVAILABLE', scopeLabel:'Scope', allWorld:'All world', loadingMore:'Loading…', loadMore:'Load more', retry:'Retry', listError:'Could not load more sites.', listEnd:n=>`End of list (${n} total)`, remaining:n=>`${n} more`, totalCapped:n=>`${formatCap(n)} matches`, prevPage:'‹ Previous page', tagsLabel:'Tag filters', tagRemove:n=>`Remove tag “${n}”`, tagFilter:n=>`Filter by tag “${n}”`, taggedSites:n=>`Sites tagged ${n}`, tagsMax:'Up to 5 tags.', feedEntry:'Vertical feed', feedEntryTitle:'Browse as a vertical feed', listView:'List view' }
@@ -108,11 +108,11 @@ function newTabButton(href, name) {
 }
 $('#external-toggle').addEventListener('click',()=>{
   openExternalInNewTab=!openExternalInNewTab;
-  storage.set('mise-external-new-tab',String(openExternalInNewTab));
+  storage.set('mise:external-new-tab',String(openExternalInNewTab));
   updateExternalToggle();
 });
-$('#language-toggle').addEventListener('click', () => { language=language==='ja'?'en':'ja'; storage.set('mise-language',language); applyLanguage(); });
-$('#theme-toggle').addEventListener('click', () => { const theme=document.documentElement.dataset.theme==='dark'?'light':'dark'; document.documentElement.dataset.theme=theme; storage.set('mise-theme',theme); });
+$('#language-toggle').addEventListener('click', () => { language=language==='ja'?'en':'ja'; storage.set('mise:language',language); applyLanguage(); });
+$('#theme-toggle').addEventListener('click', () => { const theme=document.documentElement.dataset.theme==='dark'?'light':'dark'; document.documentElement.dataset.theme=theme; storage.set('mise:theme',theme); });
 
 
 function renderStats() {
@@ -905,7 +905,7 @@ window.addEventListener('popstate',async()=>{
 // インストール提案(#105)。ブラウザ標準の提案は install.js が止め(beforeinstallprompt を握って preventDefault)、ここで画面下部の控えめなバナーに置き換える。
 // 起動処理(下の即時関数)が applyStaticLanguage() → renderInstallBanner() を同期で呼ぶので、宣言は必ず起動処理より前に置く(const/let の TDZ)。tests/install-banner.test.mjs が順序を検査する。
 // [あとで]・インストール却下は 7 日間出さない(却下時刻は localStorage。読み書きが失敗してもバナー自体は動く)。standalone 起動・iOS Safari(イベントなし)では出さない。
-const INSTALL_DISMISS_KEY = 'mise-install-dismissed-at';
+const INSTALL_DISMISS_KEY = 'mise:install-dismissed-at';
 // install.js が読めない(404・ネットワーク・拡張機能のブロック)と window.MiseInstall は無い。おまけ機能なので、その場合はバナーを出さないだけで例外にしない。
 const installDismissed = () => { const mi = window.MiseInstall; return !!mi && mi.isDismissActive(mi.parseDismissedAt(storage.get(INSTALL_DISMISS_KEY)), Date.now()); };
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;

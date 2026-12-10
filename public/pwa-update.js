@@ -70,7 +70,7 @@
   if (typeof window === 'undefined') return;
   window.MisePwaUpdate = api;
   if (!('serviceWorker' in navigator)) return;
-  const lang = () => { let l = null; try { l = localStorage.getItem('mise-language'); } catch (_) {} if (l !== 'ja' && l !== 'en') l = ((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase().indexOf('ja') === 0 ? 'ja' : 'en'; return l; };
+  const lang = () => { let l = null; try { l = localStorage.getItem('mise:language'); } catch (_) {} if (l !== 'ja' && l !== 'en') l = ((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase().indexOf('ja') === 0 ? 'ja' : 'en'; return l; };
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').then(reg => {
       createUpdater({ sw: navigator.serviceWorker, doc: document, storage: sessionStorage, reload: () => location.reload(), now: Date.now, setTimeout: (f, ms) => setTimeout(f, ms), lang }).start(reg);

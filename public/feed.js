@@ -12,7 +12,7 @@
   const MAX_SITES = 500;         // 1 回の範囲選択で読み込むサイト数の上限(100 件ずつ取得 = 最大 5 リクエスト)
   const MILESTONES = [10, 50, 100, 300, 1000]; // 節目
   const SCROLL_IDLE_MS = 100;      // 位置がこれだけ動かなければ止まったとみなす(scrollend の保険)
-  const SEEN_KEY = 'mise-seen-v1'; // 端末内保存(localStorage)。{v:1, sites:{サイトID: 初めて見た日時ISO}}
+  const SEEN_KEY = 'mise:seen-v1'; // 端末内保存(localStorage)。{v:1, sites:{サイトID: 初めて見た日時ISO}}
   // -------------------------------------------------------------------------------------
 
   const L = window.MiseFeedLib;
@@ -34,9 +34,9 @@
       directoryTitle: 'Back to list view', autoPause: 'Pause auto-advance', autoPauseTitle: p => p ? 'Auto-advance paused (press to resume)' : 'Press to pause auto-advance', noteFail: 'Some sites could not be loaded.', open: 'Open site', openNew: 'Open in new tab', more: 'Read more', less: 'Close', next: 'Next', prev: 'Previous', position: (c, n) => `${c} of ${n}`, checked: 'Last checked', belongs: 'Categories', uncategorized: 'Uncategorized', cat_shiro: 'Shiro', cat_kuro: 'Kuro', cat_yomogi: 'Yomogi', end: n => `End of this feed (${n} sites).`, top: 'Back to the first', reshuffle: 'Reshuffle and go again', empty: 'No sites match.', error: 'Could not load data. Please reload.', loading: 'Loading', feedLabel: 'Site feed', hint: 'j / k or ↑ ↓ to move', fallback: ' (Japanese)' }
   };
   // 通常ページ(app.js)と同じ決め方: 保存値、無ければブラウザの言語
-  const savedLang = storage.get('mise-language');
+  const savedLang = storage.get('mise:language');
   const language = savedLang === 'ja' || savedLang === 'en' ? savedLang : (((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase().indexOf('ja') === 0 ? 'ja' : 'en');
-  const newTab = storage.get('mise-external-new-tab') === 'true';
+  const newTab = storage.get('mise:external-new-tab') === 'true';
   const t = k => words[language][k];
   // サイト名: 画面の言語の名前があればそれ、無ければ言語共通の name(#167)。正本は共有の public/site-name.js で、読み込み失敗でも名前は出すため同じ規則を保険に残す
   const siteName = s => globalThis.MiseSiteName ? globalThis.MiseSiteName(s, language) : (language === 'ja' ? s.name_ja : s.name_en) || s.name;

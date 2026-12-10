@@ -22,7 +22,7 @@ function chromiumPath() {
 const browser = await chromium.launch({ executablePath: chromiumPath(), args: ['--no-sandbox', '--disable-gpu'] });
 try {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  await ctx.addInitScript(() => { try { localStorage.setItem('mise-feed-auto-v1', 'off'); } catch {} }); // 旧版が保存した「オフ」が残っていても自動送りは動く
+  await ctx.addInitScript(() => { try { localStorage.setItem('mise:feed-auto-v1', 'off'); } catch {} }); // 旧版が保存した「オフ」が残っていても自動送りは動く
   const page = await ctx.newPage(); const cdp = await ctx.newCDPSession(page);
 await page.goto(BASE + '/all/?category=recent&view=feed');
 await page.waitForSelector('.f-card.is-active'); await page.waitForTimeout(800);

@@ -243,7 +243,7 @@ test('feed(#277): 「見た」は 60% 以上のカードが現在になった瞬
 });
 
 test('feed(#292): 「自動」ボタンはなく自動送りは常に有効・保存値は読まない・手動操作の待ちを入れずバーは止まった瞬間に始まる', () => {
-  assert.ok(!/f-auto\b|autoOn|setAuto|autoLabel|autoName|AUTO_KEY|mise-feed-auto/.test(appJs), 'feed.js にボタン・オン/オフ・保存キーを残さない');
+  assert.ok(!/f-auto\b|autoOn|setAuto|autoLabel|autoName|AUTO_KEY|mise:feed-auto/.test(appJs), 'feed.js にボタン・オン/オフ・保存キーを残さない');
   assert.ok(!/f-auto\b/.test(feedCss), 'CSS にも残さない');
   assert.ok(!/auto(Label|Name|On|Off|Title)/.test(appJs), '全言語の文言から外す');
   assert.ok(!/poke/.test(appJs) && !/poke/.test(read('feed-lib.js')), 'wheel/touch/pointerdown/keydown で待ちを入れない(遅れの原因)');
@@ -294,7 +294,7 @@ test('index.html は feed.css / feed-lib.js / feed.js を ?v= 付きで参照す
   for (const f of ['feed.css', 'feed-lib.js', 'feed.js']) assert.match(html, new RegExp('/' + f.replace('.', '\\.') + '\\?v=\\d+'));
   // 版数は完全文字列で固定する(上げ忘れ・上げすぎの検出)
   assert.ok(html.includes('/feed.css?v=37'), 'feed.css は ?v=37(#53 で吹き出しアイコンを画像生成の PNG に差し替え。?v=36 より大きい)');
-  assert.ok(html.includes('/feed.js?v=46'), 'feed.js は ?v=46(#53 で吹き出しアイコンを画像生成の PNG に差し替え。?v=45 より大きい)');
+  assert.ok(html.includes('/feed.js?v=47'), 'feed.js は ?v=46(#53 で吹き出しアイコンを画像生成の PNG に差し替え。?v=45 より大きい)');
   assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js は ?v=14(#307 で bubblesOf を追加。main 側の ?v=13 より大きい)');
   assert.equal(lib.navPosition(0, 500, true, 'en').denom, '500+');
 });
@@ -948,7 +948,7 @@ test('index.html(#318+#323 マージ+本変更+#332+#267+#327+#328+サーフィ�
   assert.ok(html.includes('/feed-lib.js?v=14'), 'feed-lib.js?v=14 は #307 の版上げ(bubblesOf を追加)');
   assert.ok(!html.includes('/feed-lib.js?v=13'), '#353 時点の feed-lib.js?v=13 が残っていない');
   assert.ok(!html.includes('/feed-lib.js?v=12'), '#318 時点の feed-lib.js?v=12 が残っていない');
-  assert.ok(html.includes('/feed.js?v=46'), 'feed.js?v=46 は #53 の版上げ(吹き出しアイコンの差し替え)');
+  assert.ok(html.includes('/feed.js?v=47'), 'feed.js?v=47 は #53 の版上げ(吹き出しアイコンの差し替え)');
   assert.ok(!html.includes('/feed.js?v=45'), '#307 と #9 の合体再解決時点の ?v=45 が残っていない');
   assert.ok(!html.includes('/feed.js?v=44'), '#307 と #9 がそれぞれ名乗った ?v=44 が残っていない');
   assert.ok(!html.includes('/feed.js?v=43'), '#160 と #260 の合体再解決時点の ?v=43 が残っていない');
@@ -1344,9 +1344,9 @@ test('feed(#323): /api/categories が空配列なら実在カテゴリは無く�
   assert.deepEqual(catIdsOf323(onlyRecent, ['leaf', 'other']), []);
 });
 
-test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#307+#9レビュー対応+#53): フックのキャッシュ版数は feed.js?v=46 / feed.css?v=37 / feed-lib.js?v=14 に上がっている(TC-29。feed.js と feed.css は #53 の吹き出しアイコン差し替えで版上げ、feed-lib.js は #307 の ?v=14)', () => {
+test('index.html(#323+#330+#334 マージ+サーフィン再設計+#331+#332+タグ行間修正+#267+#327+#328合体+#353+#260+#160合体+#307+#9レビュー対応+#53): フックのキャッシュ版数は feed.js?v=47 / feed.css?v=37 / feed-lib.js?v=14 に上がっている(TC-29。feed.js と feed.css は #53 の吹き出しアイコン差し替えで版上げ、feed-lib.js は #307 の ?v=14)', () => {
   const hook = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]).find(s => s.includes('feed.js'));
-  assert.ok(hook.includes('/feed.js?v=46'), 'feed.js は v=46');
+  assert.ok(hook.includes('/feed.js?v=47'), 'feed.js は v=46');
   assert.ok(hook.includes('/feed.css?v=37'), 'feed.css は v=37');
   assert.ok(hook.includes('/feed-lib.js?v=14'), 'feed-lib.js は v=14');
 });
@@ -1729,7 +1729,7 @@ test('app.js パンくず(#346): 名前が取れるかで分岐する形と app.
   assert.match(crumbsBlock346, /if\(i===path\.length-1\) crumbs\.append\(document\.createTextNode\(label\|\|id\)\);/, '末端は label が無ければ id をテキストで出す');
   assert.match(crumbsBlock346, /else if\(label\) crumbs\.append\(link\(label,path\.slice\(0,i\+1\)/, '中間は label がある場合のみリンクにする');
   assert.match(crumbsBlock346, /else crumbs\.append\(id\);/, '中間で label が無ければリンクを作らず id をテキストで足す');
-  assert.ok(html.includes('/app.js?v=76'), 'index.html の app.js は ?v=76');
+  assert.ok(html.includes('/app.js?v=77'), 'index.html の app.js は ?v=76');
 });
 
 // ---- タグ行間修正: タグの行間(グループ内) < 直前の要素との間隔(グループ間)(近接の原則の逆転防止) ----
