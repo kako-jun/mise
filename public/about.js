@@ -11,8 +11,8 @@
     document.title = w.title;
     for (const [sel, text] of [['#theme-toggle', w.theme], ['#language-toggle', w.lang], ['.about-logo', w.home]]) { const e = $(sel); e.setAttribute('aria-label', text); if (e.hasAttribute('title')) e.title = text; }
   }
-  $('#language-toggle').addEventListener('click', () => { root.lang = root.lang === 'ja' ? 'en' : 'ja'; save('mise-language', root.lang); apply(); });
-  $('#theme-toggle').addEventListener('click', () => { const t = root.dataset.theme === 'dark' ? 'light' : 'dark'; root.dataset.theme = t; save('mise-theme', t); });
+  $('#language-toggle').addEventListener('click', () => { root.lang = root.lang === 'ja' ? 'en' : 'ja'; save('mise:language', root.lang); apply(); });
+  $('#theme-toggle').addEventListener('click', () => { const t = root.dataset.theme === 'dark' ? 'light' : 'dark'; root.dataset.theme = t; save('mise:theme', t); });
   $('.preferences').hidden = false;
   apply();
 })();

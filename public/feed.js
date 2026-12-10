@@ -12,7 +12,7 @@
   const MAX_SITES = 500;         // 1 回の範囲選択で読み込むサイト数の上限(100 件ずつ取得 = 最大 5 リクエスト)
   const MILESTONES = [10, 50, 100, 300, 1000]; // 節目
   const SCROLL_IDLE_MS = 100;      // 位置がこれだけ動かなければ止まったとみなす(scrollend の保険)
-  const SEEN_KEY = 'mise-seen-v1'; // 端末内保存(localStorage)。{v:1, sites:{サイトID: 初めて見た日時ISO}}
+  const SEEN_KEY = 'mise:seen-v1'; // 端末内保存(localStorage)。{v:1, sites:{サイトID: 初めて見た日時ISO}}
   // -------------------------------------------------------------------------------------
 
   const L = window.MiseFeedLib;
@@ -34,9 +34,9 @@
       directoryTitle: 'Back to list view', autoPause: 'Pause auto-advance', autoPauseTitle: p => p ? 'Auto-advance paused (press to resume)' : 'Press to pause auto-advance', noteFail: 'Some sites could not be loaded.', open: 'Open site', openNew: 'Open in new tab', more: 'Read more', less: 'Close', next: 'Next', prev: 'Previous', position: (c, n) => `${c} of ${n}`, checked: 'Last checked', belongs: 'Categories', uncategorized: 'Uncategorized', cat_shiro: 'Shiro', cat_kuro: 'Kuro', cat_yomogi: 'Yomogi', end: n => `End of this feed (${n} sites).`, top: 'Back to the first', reshuffle: 'Reshuffle and go again', empty: 'No sites match.', error: 'Could not load data. Please reload.', loading: 'Loading', feedLabel: 'Site feed', hint: 'j / k or ↑ ↓ to move', fallback: ' (Japanese)' }
   };
   // 通常ページ(app.js)と同じ決め方: 保存値、無ければブラウザの言語
-  const savedLang = storage.get('mise-language');
+  const savedLang = storage.get('mise:language');
   const language = savedLang === 'ja' || savedLang === 'en' ? savedLang : (((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase().indexOf('ja') === 0 ? 'ja' : 'en');
-  const newTab = storage.get('mise-external-new-tab') === 'true';
+  const newTab = storage.get('mise:external-new-tab') === 'true';
   const t = k => words[language][k];
   // サイト名: 画面の言語の名前があればそれ、無ければ言語共通の name(#167)。正本は共有の public/site-name.js で、読み込み失敗でも名前は出すため同じ規則を保険に残す
   const siteName = s => globalThis.MiseSiteName ? globalThis.MiseSiteName(s, language) : (language === 'ja' ? s.name_ja : s.name_en) || s.name;
@@ -49,8 +49,8 @@
   const { hash32 } = L;
 
   const params = new URLSearchParams(location.search);
-  let seed = params.get('seed') || storage.sget('mise-feed-seed') || Math.random().toString(36).slice(2, 8);
-  storage.sset('mise-feed-seed', seed);
+  let seed = params.get('seed') || storage.sget('mise:feed-seed') || Math.random().toString(36).slice(2, 8);
+  storage.sset('mise:feed-seed', seed);
   const requestedPath = params.getAll('category');
   const filterQuery = params.get('q') || '';
   // ローマ字検索（#9）: フィードの ?q= も一覧（app.js）と同じ変換を通して結果を揃える。読み込みフック（index.html）が romaji.js を feed.js より先に読むので MiseRomaji は必ずある（保険に、無いときは入力のまま）。
@@ -272,7 +272,7 @@
     const row = document.createElement('div'); row.className = 'f-end-actions';
     const top = document.createElement('button'); top.type = 'button'; top.textContent = t('top'); top.addEventListener('click', () => { navTarget = 0; clearTimeout(navTimer); navTimer = setTimeout(() => { navTarget = null; }, 900); const c = go(0); if (c) c.focus({ preventScroll: true }); });
     row.append(top);
-    if (!requestedPath.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', async () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise-feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); if (reloadMix) { try { await reloadMix(); } catch (_) { loadFailed = true; } } renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
+    if (!requestedPath.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', async () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise:feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); if (reloadMix) { try { await reloadMix(); } catch (_) { loadFailed = true; } } renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
     body.append(h);
     if (loadFailed) { const note = mk('p'); note.textContent = t('noteFail'); body.append(note); }
     if (hasMore || loadFailed) {

@@ -33,7 +33,7 @@ const browser = await chromium.launch({ executablePath: chromiumPath(), args: ['
 let failed = 0;
 for (const width of [1280, 390]) for (const theme of ['light', 'dark']) {
   const ctx = await browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: S, bypassCSP: true }); // 測定用の <style> を差し込むため（本番の CSP は style-src 'self'）
-  await ctx.addInitScript((t) => { try { localStorage.setItem('mise-theme', t); } catch (_) {} }, theme);
+  await ctx.addInitScript((t) => { try { localStorage.setItem('mise:theme', t); } catch (_) {} }, theme);
   const page = await ctx.newPage();
   try {
     if (FB) await page.route('**/jp/', async (r) => { const res = await r.fetch(); await r.fulfill({ response: res, body: (await res.text()).replace('window.__miseLogo = () =>', 'window.__noLogo = () =>') }); });

@@ -1,5 +1,5 @@
 (() => {
-  let savedLanguage = null; try { savedLanguage = localStorage.getItem('mise-language'); } catch {}
+  let savedLanguage = null; try { savedLanguage = localStorage.getItem('mise:language'); } catch {}
   const lang = (savedLanguage || navigator.language || 'en').startsWith('ja') ? 'ja' : 'en';
   document.documentElement.lang = lang;
   document.querySelectorAll('[data-ja][data-en]').forEach(e => { e.textContent = e.dataset[lang]; });
@@ -196,8 +196,8 @@
   const prefs = document.querySelector('.preferences');
   if (prefs) prefs.hidden = false;
   const themeToggle = document.querySelector('#theme-toggle');
-  if (themeToggle) themeToggle.addEventListener('click', () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('mise-theme', t); } catch {} });
+  if (themeToggle) themeToggle.addEventListener('click', () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; try { localStorage.setItem('mise:theme', t); } catch {} });
   const languageToggle = document.querySelector('#language-toggle');
-  if (languageToggle) languageToggle.addEventListener('click', () => { try { localStorage.setItem('mise-language', lang === 'ja' ? 'en' : 'ja'); } catch {} location.reload(); });
+  if (languageToggle) languageToggle.addEventListener('click', () => { try { localStorage.setItem('mise:language', lang === 'ja' ? 'en' : 'ja'); } catch {} location.reload(); });
   readUrl(); load(false);
 })();

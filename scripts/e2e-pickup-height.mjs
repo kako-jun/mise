@@ -76,7 +76,7 @@ async function open(browser, { width, lang = 'ja', touch = width < 600, iconDela
   let release; const gate = new Promise((r) => { release = r; });
   await page.route('**/icon/*', async (r) => { if (iconDelay) await gate; await r.fulfill({ contentType: 'image/png', body: PNG }); });
   await page.addInitScript((l) => {
-    localStorage.setItem('mise-language', l);
+    localStorage.setItem('mise:language', l);
     const si = window.setInterval.bind(window); window.setInterval = (fn, ms, ...a) => (ms === 8000 ? -1 : si(fn, ms, ...a)); // 自動入れ替えは発火させない
   }, lang);
   await page.goto(BASE + start, { waitUntil: 'domcontentloaded' });

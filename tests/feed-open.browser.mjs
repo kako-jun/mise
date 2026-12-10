@@ -25,7 +25,7 @@ try {
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});
   for(const lang of ['ja','en']) for(const pref of ['false','true']) {
     const context=await browser.newContext({viewport:{width:390,height:844}});
-    await context.addInitScript(({lang,pref})=>{localStorage.setItem('mise-language',lang);localStorage.setItem('mise-external-new-tab',pref);},{lang,pref});
+    await context.addInitScript(({lang,pref})=>{localStorage.setItem('mise:language',lang);localStorage.setItem('mise:external-new-tab',pref);},{lang,pref});
     const page=await context.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}/jp/?view=feed&sort=new`);
     await page.waitForSelector('#feed .f-card[data-id="second"]');

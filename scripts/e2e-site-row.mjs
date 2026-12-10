@@ -47,7 +47,7 @@ let rows = 0, maxDy = 0, failed = 0;
 const conds = [['pc1280', 1280, 1, null], ['sp390', 390, 1, null], ['sp360', 360, 1, null], ['font24', 390, 1, 24], ['zoom200', 640, 2, null]];
 for (const [label, width, zoom, font] of conds) for (const theme of ['light', 'dark']) for (const lang of ['ja', 'en']) for (const q of ['llll', '国立']) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, bypassCSP: true });
-  await ctx.addInitScript(([t, l]) => { try { localStorage.setItem('mise-theme', t); localStorage.setItem('mise-language', l); } catch (_) {} }, [theme, lang]);
+  await ctx.addInitScript(([t, l]) => { try { localStorage.setItem('mise:theme', t); localStorage.setItem('mise:language', l); } catch (_) {} }, [theme, lang]);
   const page = await ctx.newPage();
   await page.goto(`${BASE}/jp/?q=${encodeURIComponent(q)}`, { waitUntil: 'networkidle' });
   if (font) await page.addStyleTag({ content: `html:root body { font-size: ${font}px !important; }` });

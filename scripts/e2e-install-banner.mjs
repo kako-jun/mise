@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_DIR || 'playwright');
 const BASE = process.argv[2] || 'http://localhost:8805';
 const SHOT = process.env.SHOT_DIR; if (SHOT) mkdirSync(SHOT, { recursive: true });
-const T = 15000, KEY = 'mise-install-dismissed-at', DAY = 24 * 60 * 60 * 1000; // 条件待ちの上限（通常はすぐ満たされる）
+const T = 15000, KEY = 'mise:install-dismissed-at', DAY = 24 * 60 * 60 * 1000; // 条件待ちの上限（通常はすぐ満たされる）
 function chromiumPath() {
   if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH;
   const base = path.join(homedir(), '.cache/ms-playwright');
@@ -83,7 +83,7 @@ await scenario('localStorage が使えなくてもバナーは出て閉じられ
   await page.click('#install-later'); await untilShown(page, false);
 });
 await scenario('日本語表示・ダーク・モバイル幅（375px）で崩れず、下部の左半分に収まる', async (page) => {
-  await page.addInitScript(() => { try { localStorage.setItem('mise-language', 'ja'); localStorage.setItem('mise-theme', 'dark'); } catch (_) {} });
+  await page.addInitScript(() => { try { localStorage.setItem('mise:language', 'ja'); localStorage.setItem('mise:theme', 'dark'); } catch (_) {} });
   await ready(page); await fire(page); await untilShown(page, true);
   assert.equal(await page.textContent('#install-later'), 'あとで'); assert.equal(await page.textContent('#install-add'), 'インストール');
   const g = await page.evaluate(() => { const b = document.querySelector('#install-banner').getBoundingClientRect(); return { l: b.left, r: b.right, bb: b.bottom, h: b.height, vw: innerWidth, vh: innerHeight, sw: document.documentElement.scrollWidth }; });
@@ -92,7 +92,7 @@ await scenario('日本語表示・ダーク・モバイル幅（375px）で崩�
 // #227: 案内（左半分）と右下の縦フィード入口・検索ボタンが、フォルダページのスクロール後（両方出た状態）でも重ならない
 for (const [w, h] of [[320, 640], [390, 844]]) for (const [loc, lang] of [['ja-JP', 'ja'], ['en-US', 'en']]) {
   await scenario(`右下の2ボタンと案内が重ならない（${w}px・${lang}・スクロール後）`, async (page) => {
-    await page.addInitScript((l) => { try { localStorage.setItem('mise-language', l); } catch (_) {} }, lang);
+    await page.addInitScript((l) => { try { localStorage.setItem('mise:language', l); } catch (_) {} }, lang);
     await page.goto(BASE + '/jp/?category=recent'); await page.waitForFunction(() => window.__miseBooted === true && !!window.MiseInstall, null, { timeout: T });
     await fire(page); await untilShown(page, true);
     await page.evaluate(() => { const d = document.createElement('div'); d.style.height = '3000px'; document.body.append(d); scrollTo(0, 1500); });

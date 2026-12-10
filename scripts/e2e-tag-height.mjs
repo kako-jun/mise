@@ -31,7 +31,7 @@ let checks = 0, ng = 0;
 const conds = [['pc1280', 1280, false, 1, null], ['sp390', 390, true, 1, null], ['sp360', 360, true, 1, null], ['font24', 390, true, 1, 24], ['zoom200', 640, false, 2, null]];
 for (const [label, width, coarse, zoom, font] of conds) for (const theme of ['light', 'dark']) for (const lang of ['ja', 'en']) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: coarse, isMobile: coarse, bypassCSP: true });
-  await ctx.addInitScript(([t, l]) => { try { localStorage.setItem('mise-theme', t); localStorage.setItem('mise-language', l); } catch (_) {} }, [theme, lang]);
+  await ctx.addInitScript(([t, l]) => { try { localStorage.setItem('mise:theme', t); localStorage.setItem('mise:language', l); } catch (_) {} }, [theme, lang]);
   const page = await ctx.newPage();
   await page.goto(url, { waitUntil: 'networkidle' });
   await page.waitForSelector('a.site-tag');
