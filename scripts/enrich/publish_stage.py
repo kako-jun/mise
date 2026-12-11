@@ -160,8 +160,9 @@ def site_id(key):
 def site_name(row, host):
     """-> (name, repaired). The name as it appears in the <title> (quality.derive_name: boilerplate segments and repeats dropped, the rest kept
     in order up to quality.NAME_SOFT_MAX characters at segment boundaries; no semantic choosing between segments, except derive_name's one
-    mechanical exception — a name_list-flagged (not name_too_long) result with no Japanese / English name pair and a substantial later
-    segment that reads as a sentence / pitch, or is one of three or more segments, falls back to the first segment (#267); repaired=True when that differs from
+    mechanical exception — a name_list-flagged result with no Japanese / English name pair and a substantial later segment that
+    reads as a sentence / pitch falls back to the first segment, as does a name_list-only (not name_too_long) result of three or
+    more segments (#267); repaired=True when that differs from
     the title); a title with nothing usable falls back to the name the LLM supplied (url_candidates.site_name, only if it passes
     check_name); else None (the caller holds the row: gate:quality_name). No title: the LLM's name, else the host. Adult: the host. name_ja / name_en are set by
     scripts/cleanup_quality.py names, not here."""
