@@ -2232,7 +2232,7 @@ test('feed.css(#307): 吹き出しの出現アニメーションは no-preferenc
 // 解決済みのパス(path)が判定の正本で、未解決の requestedPath を直接見ないことを固定する。
 // endCardBody は #318 の切り出し（module スコープ）を再利用する。
 
-test('feed.js(#403): endCard の「並びを変えてもう一度」は解決済み path が空のときだけ出す', () => {
+test('feed.js(#403 #399): endCard の「並びを変えてもう一度」はカテゴリ指定が無く絞り込みも無いおまかせのときだけ出す', () => {
   assert.ok(endCardBody.includes('f-end-actions'), '切り出し対象が endCard 本体である');
   assert.match(endCardBody, /if \(!categoryRequested && !filtered && sort === 'mix'\)/, '再シャッフルの条件はカテゴリ指定無し・絞り込み無しで判定する（categoryRequested は旧 ?cat= も含むので、旧 ?cat= が解決できれば通常形式と同じく出さない。#399/#403）');
   assert.doesNotMatch(endCardBody, /!requestedPath\.length && sort === 'mix'/, '未解決の requestedPath を見る旧条件は残っていない');
