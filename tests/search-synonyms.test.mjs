@@ -72,7 +72,7 @@ test('辞書: 出典 CSV から文書化した規則で導いた組と一致す�
   const lines = readFileSync(new URL('../data/tag-synonyms.csv', import.meta.url), 'utf8').trim().split('\n').slice(1);
   const derived = lines.map((line, i) => {
     const cols = line.split(',');
-    assert.equal(cols.length, 3, `CSV ${i + 2} 行目の列数が 3 でない（列が増えたら導出も追随させる）: ${line}`);
+    assert.equal(cols.length, 3, `CSV ${i + 2} 行目の列数が 3 でない（列数が変わったら導出も追随させる）: ${line}`);
     const [ja, en, variants = ''] = cols;
     const forms = [ja, en, ...variants.split('|')].filter(f => f && !/\s/.test(f) && !DROP_FORMS.has(f)).map(f => normalizeSearch(f));
     return [...new Set(forms)];
