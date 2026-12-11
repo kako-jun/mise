@@ -2254,3 +2254,15 @@ test('feed(#403): resolveCategoryPath は通常形式で 1 段でも引けなけ
   assert.deepEqual(resolvePathOf403(['computing', 'bad'], '', CATS403), [], '?category=a&category=<bad> は途中まで引けても全体を空にする');
   assert.deepEqual(resolvePathOf403(['computing'], '?cat=books', CATS403), ['computing'], '通常形式があるときは ?cat= を見ない');
 });
+
+// ---- #408: legacyScope ゲートは生の requestedPath で判定するのが正しい（#405 の意図を固定） ----
+// ?scope= は旧形式専用（通常形式はパスから決める）ため、#403 のように解決済みの path や
+// categoryRequested へ揃えてはいけない。揃えると旧 ?cat=&scope= の scope が無視される（#405）。
+
+test('feed.js(#408): start() の legacyScope ゲートは生の requestedPath で判定する（解決済み path / categoryRequested へ揃えない）', () => {
+  assert.match(appJs, /const legacyScope = params\.get\('scope'\)\?\.toLowerCase\(\);/, 'legacyScope は ?scope= を小文字化して取る');
+  assert.match(appJs, /scope = !requestedPath\.length && validScope\(legacyScope\) \? legacyScope : scopeFromPath\(location\.pathname\);/, 'scope は通常形式（?category=）が無いときだけ旧 ?scope= を採用し、それ以外はパスから決める');
+  assert.doesNotMatch(appJs, /scope = !path\.length && validScope\(legacyScope\)/, '解決済み path で判定する #403 式の揃え方は残っていない（旧 ?cat=&scope= の scope が無視される）');
+  assert.doesNotMatch(appJs, /scope = !categoryRequested/, 'categoryRequested で判定する #403 式の揃え方は残っていない（旧 ?cat= があるだけで ?scope= が無視される）');
+  assert.doesNotMatch(appJs, /scope = categoryRequested/, 'categoryRequested を直接 scope の条件にする形は残っていない');
+});
