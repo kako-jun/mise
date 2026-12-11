@@ -250,8 +250,12 @@ def generic_clause(clause, shared=False):
 
 
 # ---- derive_name: the plain, standard way to get a name out of a <title> (owner direction 2026-11-25, #273 / #167) ----------------------
-# NO choosing between segments. Split the title into segments, drop the boilerplate ones, drop repeats, keep the rest IN ORDER as far as
+# NO semantic choosing between segments. Split the title into segments, drop the boilerplate ones, drop repeats, keep the rest IN ORDER as far as
 # NAME_SOFT_MAX allows (cut only between segments). Never reorders, rewrites, translates or adds a word. Deterministic, no LLM, no I/O.
+# The one mechanical exception (#267): a joined result that check_name flags name_list (but not name_too_long), that is NOT a recognised
+# Japanese / English name pair, and that carries a substantial later segment (over NAME_SUBTITLE_MAX) which reads as a sentence / pitch —
+# or is one of three or more segments — falls back to the first segment only: a name plus a subtitle / promotional clause is not the
+# site's name. Flagged results over NAME_MAX, and short-segment compounds, are pinned kept-whole cases and stay as they are.
 _DASHES = "–—―\\-−:：·"
 _SEG_SPLIT = re.compile(r"\s*[｜│┃|／/]\s*|\s+[" + _DASHES + r"]\s+")
 _D = "0-9０-９"
@@ -371,7 +375,14 @@ def derive_name(title, host=""):
     segment that does not fit ends the list); the first one always stays whole when it is at most NAME_LONG_MAX, else it is cut at the last
     、。）」 or space (none -> None). name_ja / name_en are set only when exactly ONE Japanese and ONE Latin-only segment remain and both read as short names
     (_short_ja_name / _short_en_name: 'brand + tag line' is not a translation pair; each = its segment
-    joined); otherwise they are None. Digit-only segments belong to neither."""
+    joined); otherwise they are None. Digit-only segments belong to neither.
+    One mechanical exception, with no semantic choosing (#267): when the joined name is flagged by check_name with name_list (but not
+    name_too_long), the name_ja / name_en pair is NOT set, and a later kept segment is substantial (over NAME_SUBTITLE_MAX) and either
+    reads as a sentence / pitch (sentence_like / pitch_like) or is one of three or more kept segments, the name falls back to the first
+    kept segment only (name_ja / name_en recomputed for that single segment, so they come out None). A flagged name WITH a pair is a
+    legitimate compound / bilingual name and stays whole, as do flagged names over NAME_MAX (the leading segments that fit in
+    NAME_SOFT_MAX are pinned behaviour) and compounds of short segments only. The fallback is applied once, never recursively, and a
+    single-segment result is unaffected by it."""
     shared = shared_service_host(host)
     seen, keep = set(), []
     for s, sep in split_segments(title):
@@ -398,10 +409,27 @@ def derive_name(title, host=""):
 
     def join(items):
         return "".join((sep if i else "") + s for i, (s, sep) in enumerate(items))
-    ja = [(s, sep) for s, sep in kept if _kind(s) == "ja"]
-    en = [(s, sep) for s, sep in kept if _kind(s) == "en"]
-    both = len(ja) == 1 and len(en) == 1 and _short_ja_name(ja[0][0]) and _short_en_name(en[0][0])
-    return {"name": join(kept), "name_ja": join(ja) if both else None, "name_en": join(en) if both else None}
+
+    def pair(items):
+        ja = [(s, sep) for s, sep in items if _kind(s) == "ja"]
+        en = [(s, sep) for s, sep in items if _kind(s) == "en"]
+        both = len(ja) == 1 and len(en) == 1 and _short_ja_name(ja[0][0]) and _short_en_name(en[0][0])
+        return (join(ja) if both else None), (join(en) if both else None)
+
+    name = join(kept)
+    name_ja, name_en = pair(kept)
+    # #267: a name_list-flagged name (not name_too_long: names over NAME_MAX kept up to NAME_SOFT_MAX are pinned behaviour) with no
+    # ja/en pair and a substantial later segment that reads as a sentence / pitch — or a third-or-later segment of that size — is a
+    # name plus a subtitle / promotional clause: the first segment only. A flagged name WITH a pair is a legitimate compound /
+    # bilingual name and stays whole, as does a compound of short segments only. Applied once, not recursively.
+    codes = check_name(name)
+    substantial = [s for s, _sep in kept[1:] if len(s) > NAME_SUBTITLE_MAX]
+    if (not (name_ja is not None and name_en is not None) and "name_list" in codes and "name_too_long" not in codes
+            and substantial and (len(kept) >= 3 or any(sentence_like(s) or pitch_like(s) for s in substantial))):
+        kept = kept[:1]
+        name = join(kept)
+        name_ja, name_en = pair(kept)
+    return {"name": name, "name_ja": name_ja, "name_en": name_en}
 
 
 _CATCH_MARK = re.compile(r"[、。！？!?「」『』〜~…・]|なら|を|販売|購入|予約|情報|サイト|通販|サービス|ポータル|サポート|ご案内")
