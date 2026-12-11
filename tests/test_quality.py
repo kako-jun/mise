@@ -287,6 +287,17 @@ class DeriveNameFallbackTests(unittest.TestCase):
         self.assertEqual(derive('群馬のiPhone修理サービス｜画面修理・バッテリー交換なら群馬のiPhone修理サービスにお任せ'),
                          ('群馬のiPhone修理サービス', None, None))
 
+    def test_pitch_like_subtitle_ending_in_an_exclamation_falls_back(self):
+        self.assertEqual(derive('群馬のiPhone修理サービス｜画面修理・バッテリー交換なら群馬のiPhone修理サービスにお任せ！'),
+                         ('群馬のiPhone修理サービス', None, None))
+
+    def test_no_name_list_flag_no_fallback_even_with_a_substantial_pitch_like_segment(self):
+        # check_name flags nothing for this joined name, so the "name_list" in codes conjunct fails and the fallback must not
+        # fire, even though the later segment is substantial (13 characters) and pitch-like
+        t = '山田屋｜修理のことならお任せですよ'
+        self.assertEqual(q.check_name(t), [])
+        self.assertEqual(derive(t), (t, None, None))
+
     def test_three_or_more_segments_fall_back_without_a_sentence_or_pitch(self):
         self.assertEqual(derive('山田屋｜千葉県袖ケ浦市・木更津市の不動産情報｜会社概要'), ('山田屋', None, None))
 
@@ -375,12 +386,17 @@ class DeriveNameFallbackTests(unittest.TestCase):
 
 
 class PitchLikeTests(unittest.TestCase):
-    """quality.pitch_like, incl. the #267 pattern なら[^、。]{1,40}お(任せ|まかせ)$ (the shop's own name repeated in between)."""
+    """quality.pitch_like, incl. the #267 pattern なら[^、。]{1,40}お(任せ|まかせ)[！？!?]*$ (the shop's own name repeated in between)."""
 
     def test_the_new_pattern(self):
         self.assertTrue(q.pitch_like('画面修理・バッテリー交換なら群馬のiPhone修理サービスにお任せ'))
         self.assertTrue(q.pitch_like('修理なら山田屋にお任せ'))
         self.assertTrue(q.pitch_like('修理なら山田屋におまかせ'))
+
+    def test_the_new_pattern_allows_trailing_exclamation_or_question_marks(self):
+        self.assertTrue(q.pitch_like('修理なら山田屋にお任せ！'))
+        self.assertTrue(q.pitch_like('修理なら山田屋にお任せ？'))
+        self.assertTrue(q.pitch_like('修理なら山田屋におまかせ!?'))
 
     def test_the_new_pattern_span_is_one_to_forty_characters(self):
         self.assertTrue(q.pitch_like('修理なら' + 'あ' * 40 + 'お任せ'))
