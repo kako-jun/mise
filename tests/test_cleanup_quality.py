@@ -275,6 +275,22 @@ class Names(Base):
         self.assertIsNone(cq.llm_name_valid('404 Not Found', ['404 Not Found | 山田屋']))
         self.assertIsNone(cq.llm_name_valid('Official Dealer Site', ['ジープ厚木｜Official Dealer Site']))
 
+    def test_llm_name_that_is_a_pitch_with_the_shop_name_repeated_is_rejected(self):
+        # #267: pitch_like gained なら…お任せ with the shop's own name in between; llm_name_valid uses pitch_like
+        self.assertIsNone(cq.llm_name_valid('修理なら山田屋にお任せ', ['修理なら山田屋にお任せ']))
+
+    def test_llm_name_that_merely_contains_nara_is_kept(self):
+        self.assertEqual(cq.llm_name_valid('修理なら山田屋商店本店', ['修理なら山田屋商店本店']), '修理なら山田屋商店本店')
+
+    def test_names_scan_applies_the_first_segment_fallback(self):
+        t = '群馬のiPhone修理サービス｜画面修理・バッテリー交換なら群馬のiPhone修理サービスにお任せ'   # 49 chars: name_list + name_too_long
+        add_site(self.d1, 'iphone', t, title=t, url='https://iphone.example.jp/')
+        llm = FakeLLM()
+        code, st = self.go('names', llm=llm)
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(dump(self.d1, 'iphone'), ('群馬のiPhone修理サービス', None, None))
+        self.assertEqual(llm.calls, [])
+
     def test_limit_and_cursor_resume(self):
         for n in range(5):
             add_site(self.d1, f's{n}', 'x' * 30 + ' | ' + 'y' * 30, title='山田屋 | ホーム', url=f'https://h{n}.example.jp/')
@@ -432,6 +448,31 @@ class Recompute(Base):
         add_site(self.d1, 'k', '愛知工業大学', title=t, url='https://k.example.jp/', name_ja='手書き', name_en='Hand')
         self.go('names-ids', ids=['k'])
         self.assertEqual(dump(self.d1, 'k'), (t, '手書き', 'Hand'))
+
+    def test_ids_first_segment_fallback(self):
+        # #267, the 通助 row of the REAL table's shape (title, host, old = the full joined name, expected '通助', None, None), exercised
+        # through the names-ids machinery on its own row: REAL itself cannot carry it, because a stored name that fails check_name
+        # would also be selected by names --recompute (test_recompute_leaves_good_short_names_alone pins selected == 0 for REAL)
+        t = '通助｜地域活性化・地域ブランド戦略、マーケティング、プロセスデザインで地方創生'
+        add_site(self.d1, 'fb', t, title=t, url='https://tsuujo.example.jp/')
+        before = self.snapshot()
+        code, st = self.go('names-ids', apply=False, ids=['fb'])
+        self.assertEqual(code, 0, self.text())
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.d1.writes, 0)
+        self.assertIn(f'- {t}', self.text())
+        self.assertIn('+ 通助', self.text())
+        code, st = self.go('names-ids', ids=['fb'])
+        self.assertEqual((code, st['updated']), (0, 1), self.text())
+        self.assertEqual(dump(self.d1, 'fb'), ('通助', None, None))
+        code, st2 = self.go('names-ids', ids=['fb'])
+        self.assertEqual((st2['selected'], st2['updated']), (0, 0))                 # idempotent
+
+    def test_ids_fallback_never_overwrites_existing_ja_en(self):
+        t = '通助｜地域活性化・地域ブランド戦略、マーケティング、プロセスデザインで地方創生'
+        add_site(self.d1, 'fbk', t, title=t, url='https://fbk.example.jp/', name_ja='手書き', name_en='Hand')
+        self.go('names-ids', ids=['fbk'])
+        self.assertEqual(dump(self.d1, 'fbk'), ('通助', '手書き', 'Hand'))
 
     def test_ids_guard_uses_stored_value(self):
         add_site(self.d1, 'g', 'アラヤ接骨院', title='アラヤ接骨院 | 肩こり・腰痛', url='https://g.example.jp/')

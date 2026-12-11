@@ -56,6 +56,13 @@ class NameTests(unittest.TestCase):
                   '私たちは地域の暮らしを支える会社です', '山田製作所は精密部品の製造に取り組んでいます毎日更新中のページ'):
             self.assertFalse(q.name_acceptable_long(t) and len(t) > 40, t)
 
+    def test_check_name_itself_is_unchanged_by_the_fallback(self):
+        # #267: the fallback lives in derive_name only; check_name still flags these joined forms exactly as before
+        self.assertEqual(q.check_name('通助｜地域活性化・地域ブランド戦略、マーケティング、プロセスデザインで地方創生'), ['name_list'])
+        codes = q.check_name('群馬のiPhone修理サービス｜画面修理・バッテリー交換なら群馬のiPhone修理サービスにお任せ')
+        self.assertIn('name_list', codes)
+        self.assertIn('name_too_long', codes)
+
     def test_is_fragment(self):
         for f in ('山田太郎の', 'Department of', 'Build and ship software on a', 'Foo (Bar'):
             self.assertTrue(q.is_fragment(f), f)
@@ -141,6 +148,7 @@ class DeriveNameTests(unittest.TestCase):
 
     def test_constants(self):
         self.assertEqual((q.NAME_SOFT_MAX, q.NAME_LONG_MAX), (60, 80))
+        self.assertEqual(q.NAME_SUBTITLE_MAX, 12)
 
     def test_leading_segments_up_to_sixty_characters(self):
         t = '木更津市の不動産会社｜アクアエステート木更津｜千葉県袖ケ浦・木更津・君津・富津の不動産・住宅情報'
@@ -254,12 +262,144 @@ class DeriveNameTests(unittest.TestCase):
     def test_suggest_name_is_the_name_of_derive_name(self):
         self.assertEqual(q.suggest_name('ジープ厚木｜Jeep Official Dealer Site', 'x.jp'), 'ジープ厚木｜Jeep Official Dealer Site')
         self.assertIsNone(q.suggest_name('', 'x.jp'))
+        self.assertEqual(q.suggest_name('通助｜地域活性化・地域ブランド戦略、マーケティング、プロセスデザインで地方創生'), '通助')   # the #267 fallback, inherited
 
     def test_deterministic_and_idempotent(self):
         t = 'TOP│朝倉真弓公式サイト｜ウォーキング講師・文筆家・講演家'
         a = q.derive_name(t)
         self.assertEqual(a, q.derive_name(t))
         self.assertEqual(q.derive_name(a['name']), a)                         # deriving from a derived name changes nothing
+
+
+class DeriveNameFallbackTests(unittest.TestCase):
+    """#267: a name_list-flagged joined name with NO ja/en pair and a substantial later segment (over NAME_SUBTITLE_MAX) that reads as a
+    sentence / pitch falls back to the first kept segment; so does a name_list-only (not name_too_long) result of three or more kept
+    segments. Everything else — a pair, short segments only, a later segment that merely reads as a name / place clause — stays whole."""
+
+    def test_sentence_like_subtitle_falls_back(self):
+        self.assertEqual(derive('通助｜地域活性化・地域ブランド戦略、マーケティング、プロセスデザインで地方創生'), ('通助', None, None))
+        self.assertEqual(derive('ことほむ｜時代考証・コンテンツプロデュース – 歴史に学び、未来を創る'), ('ことほむ', None, None))
+
+    def test_pitch_like_subtitle_falls_back(self):
+        self.assertEqual(derive('群馬のiPhone修理サービス｜画面修理・バッテリー交換なら修理専門店'),
+                         ('群馬のiPhone修理サービス', None, None))
+        # the shop's own name repeated between なら and お任せ: the new _PITCH pattern
+        self.assertEqual(derive('群馬のiPhone修理サービス｜画面修理・バッテリー交換なら群馬のiPhone修理サービスにお任せ'),
+                         ('群馬のiPhone修理サービス', None, None))
+
+    def test_three_or_more_segments_fall_back_without_a_sentence_or_pitch(self):
+        self.assertEqual(derive('山田屋｜千葉県袖ケ浦市・木更津市の不動産情報｜会社概要'), ('山田屋', None, None))
+
+    def test_sentence_route_fires_over_name_max_with_two_segments(self):
+        t = '株式会社山田工務店｜地域の皆さまの暮らしを支え、未来を創り、笑顔を届ける会社です。'
+        self.assertEqual(len(t), 41)                                          # over NAME_MAX: the sentence character is the only route in
+        self.assertEqual(derive(t), ('株式会社山田工務店', None, None))
+
+    def test_trigger_segment_in_the_middle(self):
+        t = 'あ' * 20 + '｜' + '地域に学び、未来を創ろう。' + '｜' + 'い' * 10
+        self.assertEqual(derive(t), ('あ' * 20, None, None))
+
+    def test_fallback_drops_all_later_segments_including_a_latin_one(self):
+        self.assertEqual(derive('山田屋｜Yamada｜地域に学び、未来を創ろう。'), ('山田屋', None, None))
+
+    def test_a_pair_is_exempt(self):
+        self.assertEqual(derive('ジープ厚木｜Jeep Official Dealer Site'),
+                         ('ジープ厚木｜Jeep Official Dealer Site', 'ジープ厚木', 'Jeep Official Dealer Site'))
+
+    def test_a_pair_is_exempt_even_when_the_later_segment_is_sentence_like(self):
+        self.assertEqual(derive('山田屋｜Yamada、Tokyo、Osaka'),
+                         ('山田屋｜Yamada、Tokyo、Osaka', '山田屋', 'Yamada、Tokyo、Osaka'))
+
+    def test_long_compounds_whose_later_segments_read_as_names_stay_whole(self):
+        for t in ('木更津市の不動産会社｜アクアエステート木更津｜千葉県袖ケ浦・木更津・君津・富津の不動産・住宅情報',
+                  'ビーズミル専門メーカー｜乾式も湿式も微粉砕機・分散機なら アシザワ・ファインテック株式会社',
+                  '石川県白山市にあるアラヤ接骨院 | 肩こり・腰痛・体の歪み・マッサージ'):
+            self.assertEqual(derive(t), (t, None, None), t)
+
+    def test_name_too_long_only_stays_whole(self):
+        t = '2023年度 小児AA/MDS治療研究会学術集会 ハイブリッド開催(現地とWeb併用) | Peatix'
+        self.assertEqual(derive(t, 'a.peatix.com'), ('2023年度 小児AA/MDS治療研究会学術集会 ハイブリッド開催(現地とWeb併用)', None, None))
+
+    def test_compounds_of_short_segments_only_stay_whole(self):
+        self.assertEqual(derive('愛知 | AICHI | 日本'), ('愛知 | AICHI | 日本', None, None))
+        self.assertEqual(derive('A｜B｜C'), ('A｜B｜C', None, None))
+
+    def test_sixty_character_two_segment_name_stays_whole(self):
+        t = 'あ' * 30 + '｜' + 'い' * 29
+        self.assertEqual(derive(t), (t, None, None))
+
+    def test_a_sentence_like_first_segment_does_not_trigger(self):
+        t = '地域の暮らしを支える。｜山田屋製作所・東京工場・大阪工場'
+        self.assertEqual(derive(t), (t, None, None))
+
+    def test_a_trigger_segment_beyond_the_soft_max_cut_cannot_trigger(self):
+        t = 'あ' * 30 + '｜' + 'い' * 29 + '｜' + '地域に学び、未来を創ろう。'
+        self.assertEqual(derive(t), ('あ' * 30 + '｜' + 'い' * 29, None, None))   # the third segment never enters the kept list
+
+    def test_a_near_miss_pitch_stays_whole(self):
+        t = '群馬のiPhone修理サービス｜画面修理・バッテリー交換なら修理専門店です'
+        self.assertEqual(derive(t), (t, None, None))
+
+    def test_subtitle_boundary_twelve_vs_thirteen_sentence_route(self):
+        self.assertEqual(derive('ことほむ｜地域に学び、未来を創る。'), ('ことほむ｜地域に学び、未来を創る。', None, None))   # later segment exactly 12
+        self.assertEqual(derive('ことほむ｜地域に学び、未来を創ろう。'), ('ことほむ', None, None))                          # 13: substantial
+
+    def test_subtitle_boundary_twelve_vs_thirteen_pitch_route(self):
+        self.assertEqual(derive('あ' * 25 + '｜修理のことならお任せです'), ('あ' * 25 + '｜修理のことならお任せです', None, None))
+        self.assertEqual(derive('あ' * 25 + '｜修理のことならお任せですよ'), ('あ' * 25, None, None))
+
+    def test_joined_length_forty_vs_forty_one_gates_the_three_segment_route(self):
+        self.assertEqual(derive('あ' * 13 + '｜' + 'い' * 13 + '｜' + 'う' * 12), ('あ' * 13, None, None))        # 40: name_list only
+        t = 'あ' * 13 + '｜' + 'い' * 13 + '｜' + 'う' * 13
+        self.assertEqual(derive(t), (t, None, None))                                                            # 41: name_too_long too
+
+    def test_pitch_route_at_exactly_forty_characters(self):
+        self.assertEqual(derive('あ' * 25 + '｜修理のことならお任せですよあ'), ('あ' * 25, None, None))
+
+    def test_a_single_segment_is_unaffected(self):
+        self.assertEqual(derive('Foo—Bar—Baz'), ('Foo—Bar—Baz', None, None))
+
+    def test_idempotent(self):
+        t = '通助｜地域活性化・地域ブランド戦略、マーケティング、プロセスデザインで地方創生'
+        a = q.derive_name(t)
+        self.assertEqual(a, q.derive_name(t))
+        self.assertEqual(derive('通助'), ('通助', None, None))
+        self.assertEqual(q.derive_name(a['name']), a)
+
+    def test_the_host_does_not_matter(self):
+        self.assertEqual(derive('通助｜地域活性化・地域ブランド戦略、マーケティング、プロセスデザインで地方創生', 'example.jp'), ('通助', None, None))
+
+    def test_infigo_stays_a_two_segment_name(self):
+        # the derive-level twin of the stages pin: the third segment is cut by NAME_SOFT_MAX, the substantial second is no sentence / pitch
+        self.assertEqual(derive(INFIGO), ('Infigo online｜新感覚アートブランドが提案する、美しい発色のグラフィックアイテム', None, None))
+
+
+class PitchLikeTests(unittest.TestCase):
+    """quality.pitch_like, incl. the #267 pattern なら[^、。]{1,40}お(任せ|まかせ)$ (the shop's own name repeated in between)."""
+
+    def test_the_new_pattern(self):
+        self.assertTrue(q.pitch_like('画面修理・バッテリー交換なら群馬のiPhone修理サービスにお任せ'))
+        self.assertTrue(q.pitch_like('修理なら山田屋にお任せ'))
+        self.assertTrue(q.pitch_like('修理なら山田屋におまかせ'))
+
+    def test_the_new_pattern_span_is_one_to_forty_characters(self):
+        self.assertTrue(q.pitch_like('修理なら' + 'あ' * 40 + 'お任せ'))
+        self.assertFalse(q.pitch_like('修理なら' + 'あ' * 41 + 'お任せ'))
+
+    def test_the_new_pattern_excludes_punctuation_inside(self):
+        self.assertFalse(q.pitch_like('修理なら、山田屋にお任せ'))
+
+    def test_the_new_pattern_must_end_the_clause(self):
+        self.assertFalse(q.pitch_like('修理なら山田屋にお任せください'))
+        self.assertFalse(q.pitch_like('修理なら山田屋商店本店'))
+
+    def test_a_company_name_after_nara_is_not_a_pitch(self):
+        self.assertFalse(q.pitch_like('乾式も湿式も微粉砕機・分散機なら アシザワ・ファインテック株式会社'))
+
+    def test_pre_existing_patterns(self):
+        self.assertTrue(q.pitch_like('画面修理・バッテリー交換なら修理専門店'))
+        self.assertTrue(q.pitch_like('修理ならお任せ'))
+        self.assertTrue(q.pitch_like('修理なら当店'))
 
 
 class DescriptionTests(unittest.TestCase):

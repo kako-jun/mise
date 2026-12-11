@@ -112,6 +112,32 @@ class Publish(unittest.TestCase):
         self.assertEqual(integrity.errors_of(integrity.run_checks(lambda q: self.d1.db.execute(q).fetchall())) and
                          {n: r for n, r in integrity.errors_of(integrity.run_checks(lambda q: self.d1.db.execute(q).fetchall())).items() if r}, {})
 
+    def test_site_name_first_segment_fallback(self):
+        # #267: site_name inherits derive_name's fallback via suggest_name
+        self.assertEqual(ps.site_name({'title': '群馬のiPhone修理サービス｜画面修理・バッテリー交換なら修理専門店', 'site_name': None}, 'gunma.example.jp'),
+                         ('群馬のiPhone修理サービス', True))
+        self.assertEqual(ps.site_name({'title': '通助｜地域活性化・地域ブランド戦略、マーケティング、プロセスデザインで地方創生', 'site_name': None}, 'tsuujo.example.jp'),
+                         ('通助', True))
+        t = '木更津市の不動産会社｜アクアエステート木更津｜千葉県袖ケ浦・木更津・君津・富津の不動産・住宅情報'
+        self.assertEqual(ps.site_name({'title': t, 'site_name': None}, 'aqua.example.jp'), (t, False))   # a long compound stays whole: not repaired
+
+    def test_publish_applies_the_first_segment_fallback(self):
+        add_candidate(self.d1, 'tsuujo.example.jp', title='通助｜地域活性化・地域ブランド戦略、マーケティング、プロセスデザインで地方創生')
+        res = self.run_stage()
+        self.assertEqual(res['published'], 1)
+        self.assertEqual(res['repaired']['name'], 1)
+        sid = ps.site_id('tsuujo.example.jp')
+        self.assertEqual(self.d1.one('SELECT name FROM sites WHERE id=?', (sid,))[0], '通助')
+
+    def test_publish_keeps_a_whole_long_compound_name(self):
+        t = '木更津市の不動産会社｜アクアエステート木更津｜千葉県袖ケ浦・木更津・君津・富津の不動産・住宅情報'   # 48 chars, stays whole
+        add_candidate(self.d1, 'aqua.example.jp', title=t)
+        res = self.run_stage()
+        self.assertEqual(res['published'], 1)
+        self.assertEqual(res['repaired']['name'], 0)
+        sid = ps.site_id('aqua.example.jp')
+        self.assertEqual(self.d1.one('SELECT name FROM sites WHERE id=?', (sid,))[0], t)
+
     def test_site_id_convention(self):
         self.assertRegex(ps.site_id('alpha.example.jp'), r'^fr-alpha-example-jp-[0-9a-f]{8}$')
 
