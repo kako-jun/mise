@@ -70,8 +70,10 @@ test('辞書: 出典 CSV から文書化した規則で導いた組と一致す�
   //   規則で表しきれない除外は下の例外リストに理由つきで明示する。CSV を直したら辞書も追随させること。
   const DROP_FORMS = new Map([['gaming', '賭博の意味もあるため、検索の等価には入れない（タグ付けより厳しく取る）']]);
   const lines = readFileSync(new URL('../data/tag-synonyms.csv', import.meta.url), 'utf8').trim().split('\n').slice(1);
-  const derived = lines.map(line => {
-    const [ja, en, variants = ''] = line.split(',');
+  const derived = lines.map((line, i) => {
+    const cols = line.split(',');
+    assert.equal(cols.length, 3, `CSV ${i + 2} 行目の列数が 3 でない（列数が変わったら導出も追随させる）: ${line}`);
+    const [ja, en, variants = ''] = cols;
     const forms = [ja, en, ...variants.split('|')].filter(f => f && !/\s/.test(f) && !DROP_FORMS.has(f)).map(f => normalizeSearch(f));
     return [...new Set(forms)];
   }).filter(g => g.length >= 2);
