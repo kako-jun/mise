@@ -291,6 +291,21 @@ class DeriveNameFallbackTests(unittest.TestCase):
         self.assertEqual(derive('群馬のiPhone修理サービス｜画面修理・バッテリー交換なら群馬のiPhone修理サービスにお任せ！'),
                          ('群馬のiPhone修理サービス', None, None))
 
+    def test_nara_touten_subtitle_ending_in_an_exclamation_falls_back_over_name_max(self):
+        # the sibling _PITCH pattern なら(ここ|当店|…): a trailing ！ must not hide it (2 segments, over NAME_MAX, so route (b) cannot fire)
+        self.assertEqual(derive('あ' * 30 + '｜住宅の修理・改修工事なら当店！'), ('あ' * 30, None, None))
+        self.assertEqual(derive('あ' * 30 + '｜住宅の修理・改修工事なら当店'), ('あ' * 30, None, None))
+
+    def test_sentence_like_subtitle_ending_in_an_exclamation_falls_back_over_name_max(self):
+        # sentence_like's ください ending: a trailing ！ must not hide it (2 segments, over NAME_MAX, so route (b) cannot fire)
+        self.assertEqual(derive('あ' * 30 + '｜山田屋商店へぜひ一度お越しください！'), ('あ' * 30, None, None))
+        self.assertEqual(derive('あ' * 30 + '｜山田屋商店へぜひ一度お越しください'), ('あ' * 30, None, None))
+
+    def test_substantial_precondition_over_name_max_twelve_vs_thirteen_sentence_route(self):
+        t = 'あ' * 35 + '｜地域に学び、未来を創る。'
+        self.assertEqual(derive(t), (t, None, None))                                                            # later segment exactly 12: not substantial
+        self.assertEqual(derive('あ' * 35 + '｜地域に学び、未来を創ろう。'), ('あ' * 35, None, None))   # 13: substantial
+
     def test_no_name_list_flag_no_fallback_even_with_a_substantial_pitch_like_segment(self):
         # check_name flags nothing for this joined name, so the "name_list" in codes conjunct fails and the fallback must not
         # fire, even though the later segment is substantial (13 characters) and pitch-like
@@ -386,7 +401,8 @@ class DeriveNameFallbackTests(unittest.TestCase):
 
 
 class PitchLikeTests(unittest.TestCase):
-    """quality.pitch_like, incl. the #267 pattern なら[^、。]{1,40}お(任せ|まかせ)[！？!?]*$ (the shop's own name repeated in between)."""
+    """quality.pitch_like, incl. the #267 pattern なら[^、。]{1,40}お(任せ|まかせ)[！？!?]*$ (the shop's own name repeated in between)
+    and the trailing-[！？!?]* tolerance of the other end-anchored patterns."""
 
     def test_the_new_pattern(self):
         self.assertTrue(q.pitch_like('画面修理・バッテリー交換なら群馬のiPhone修理サービスにお任せ'))
@@ -416,6 +432,23 @@ class PitchLikeTests(unittest.TestCase):
         self.assertTrue(q.pitch_like('画面修理・バッテリー交換なら修理専門店'))
         self.assertTrue(q.pitch_like('修理ならお任せ'))
         self.assertTrue(q.pitch_like('修理なら当店'))
+
+    def test_end_anchored_patterns_allow_trailing_exclamation_or_question_marks(self):
+        self.assertTrue(q.pitch_like('住宅の修理・改修工事なら当店！'))
+        self.assertTrue(q.pitch_like('修理ならここ？'))
+        self.assertTrue(q.pitch_like('駅前にあります！'))
+        self.assertTrue(q.pitch_like('東京都渋谷区！'))
+        self.assertTrue(q.pitch_like('ABCならXYZへ！'))
+
+
+class SentenceLikeTests(unittest.TestCase):
+    """quality.sentence_like: trailing ！？!? after the ending does not hide a sentence-like clause."""
+
+    def test_endings_allow_trailing_exclamation_or_question_marks(self):
+        self.assertTrue(q.sentence_like('山田屋商店へぜひ一度お越しください！'))
+        self.assertTrue(q.sentence_like('山田屋商店へぜひ一度お越しください'))
+        self.assertTrue(q.sentence_like('みんなで探そう！'))
+        self.assertFalse(q.sentence_like('山田屋商店'))
 
 
 class DescriptionTests(unittest.TestCase):

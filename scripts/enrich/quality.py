@@ -148,8 +148,8 @@ def promo_hit(s):
 
 
 def sentence_like(s):
-    """A clause that reads as a sentence / slogan, not as a name."""
-    return bool(re.search(r"。|、.*、", s)) or s.endswith(("。", "、", "ください", "しよう", "探そう", "ませんか"))
+    """A clause that reads as a sentence / slogan, not as a name. Trailing ！？!? after the ending does not hide it (ください！ is still sentence-like)."""
+    return bool(re.search(r"。|、.*、", s)) or s.rstrip("！？!?").endswith(("。", "、", "ください", "しよう", "探そう", "ませんか"))
 
 
 def check_name(name):
@@ -205,11 +205,11 @@ ANCHOR_SUFFIX = SITE_TYPE + ("ウェブサイト", "webサイト", "web site", "
                              "公式ブログ", "official online shop", "official online store", "official shop")
 # A clause that is a location line, a product / service description or a catch-phrase: never a name candidate.
 _PITCH = tuple(re.compile(p) for p in (
-    r"(鎮座|所在|所在地|にあります|にあるお店|にある)$", r"(都|道|府|県|市|区|町|村)[^\s、。]{0,8}(にある|にあります|鎮座|に所在)",                                       # 新潟県加茂市鎮座 / 駅前にあります
-    r"^[぀-ヿ一-鿿]{1,8}(都|道|府|県)[぀-ヿ一-鿿]{0,8}(市|区|町|村|郡)[぀-ヿ一-鿿]{0,4}$",   # a bare prefecture + city
+    r"(鎮座|所在|所在地|にあります|にあるお店|にある)[！？!?]*$", r"(都|道|府|県|市|区|町|村)[^\s、。]{0,8}(にある|にあります|鎮座|に所在)",                                       # 新潟県加茂市鎮座 / 駅前にあります
+    r"^[぀-ヿ一-鿿]{1,8}(都|道|府|県)[぀-ヿ一-鿿]{0,8}(市|区|町|村|郡)[぀-ヿ一-鿿]{0,4}[！？!?]*$",   # a bare prefecture + city
     r"(を|で|に)(改善|解決|サポート|応援|支援|提供|販売|お届け|実現|創造|目指)(する|します|している|いたします|し)?",   # 〜を改善する 機能性表示食品
-    r"なら(ここ|当店|当社|当院|私たち)$", r"なら(お任せ|おまかせ)", r"なら[^、。]{1,40}お(任せ|まかせ)[！？!?]*$",   # 〜なら…お任せ, the shop's own name repeated in between
-    r"[A-Za-z0-9一-鿿ァ-ヶ]ならば?[A-Za-z0-9一-鿿ァ-ヶ]{1,6}(へ|におまかせ)?$"))
+    r"なら(ここ|当店|当社|当院|私たち)[！？!?]*$", r"なら(お任せ|おまかせ)", r"なら[^、。]{1,40}お(任せ|まかせ)[！？!?]*$",   # 〜なら…お任せ, the shop's own name repeated in between
+    r"[A-Za-z0-9一-鿿ァ-ヶ]ならば?[A-Za-z0-9一-鿿ァ-ヶ]{1,6}(へ|におまかせ)?[！？!?]*$"))
 
 
 def pitch_like(clause):
