@@ -610,6 +610,7 @@
     if (!globalThis.MiseFeedEntry) { document.documentElement.classList.remove('feed-mode'); return; } // 共有(vertical-link.js)が無いと入口リンクを作れない。空画面のままにせず通常表示に戻す（#160 nit 1）
     const { PAGE_SIZE, parsePage, scopeFromPath, validScope } = globalThis.MiseFeedEntry;
     const legacyScope = params.get('scope')?.toLowerCase();
+    // ?scope= は旧形式専用（通常形式はパスから決める）ため、生の形式で判定するのが正しい。#403 のように揃えると旧 ?cat=&scope= の scope が無視される（#405）
     scope = !requestedPath.length && validScope(legacyScope) ? legacyScope : scopeFromPath(location.pathname);
     startPage = categoryRequested || filtered ? parsePage(params.get('page')) ?? 1 : 1; // 旧 ?cat= リンクでも ?page= を効かせる（#403。通常形式との揃え）
     document.documentElement.lang = language;
