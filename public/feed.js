@@ -52,6 +52,7 @@
   let seed = params.get('seed') || storage.sget('mise:feed-seed') || Math.random().toString(36).slice(2, 8);
   storage.sset('mise:feed-seed', seed);
   const requestedPath = params.getAll('category');
+  const categoryRequested = requestedPath.length > 0 || !!params.get('cat'); // カテゴリ指定の有無は旧 ?cat= リンクも含める（resolveCategoryPath が ?cat= を拾うのと揃える。#398 レビュー）
   const filterQuery = params.get('q') || '';
   // ローマ字検索（#9）: フィードの ?q= も一覧（app.js）と同じ変換を通して結果を揃える。読み込みフック（index.html）が romaji.js を feed.js より先に読むので MiseRomaji は必ずある（保険に、無いときは入力のまま）。
   const convertedQuery = globalThis.MiseRomaji ? globalThis.MiseRomaji.expandQuery(filterQuery) : filterQuery;
@@ -98,8 +99,8 @@
     return resolved;
   }
   function visible() {
-    if (serverMixed) return all.filter(s => !path.length || path[0] === globalThis.MiseFeedEntry.RECENT_CATEGORY || s.roots.has(path[0])); // サーバー側抽選の順を保つ（カテゴリの根での絞りだけクライアントで行う。サーバーは末端フォルダで絞っているので結果は同じ）。ただし新着(recent)は仮想フォルダで実カテゴリの根(roots)には現れないため、ここで絞ると全件落ちる。新着の条件はサーバーが既に適用しているので、再絞り込みしない
-    if (requestedPath.length || filtered) return all; // 絞り込み時は箇条書きと同じ順序
+    if (serverMixed) return all.filter(s => !path.length || (path.length === 1 && path[0] === globalThis.MiseFeedEntry.RECENT_CATEGORY) || s.roots.has(path[0])); // サーバー側抽選の順を保つ（カテゴリの根での絞りだけクライアントで行う。サーバーは末端フォルダで絞っているので結果は同じ）。ただし新着(recent)は仮想フォルダで実カテゴリの根(roots)には現れないため、ここで絞ると全件落ちる。新着の条件はサーバーが既に適用しているので、再絞り込みしない（免除は新着単独のパスちょうどのときだけ。新着の下位パスはあり得ない）
+    if (categoryRequested || filtered) return all; // 絞り込み時は箇条書きと同じ順序（旧 ?cat= でも API 側で絞り済みなので、recent が roots で全件落ちる通常経路へ落とさない）
     return L.order(all, { sort, seed, now: Date.now(), boost: FRESH_BOOST, halfLifeDays: FRESH_HALF_LIFE_DAYS }).filter(s => !path.length || s.roots.has(path[0]));
   }
 
@@ -656,7 +657,7 @@
     // 選んだフォルダを API 側で絞り、他フォルダが上限の 500 件に混ざらないようにする。
     async function loadSites(q) {
       const rows = [], query = new URLSearchParams({ scope });
-      if (requestedPath.length && path.length) query.set('category', path.at(-1));
+      if (categoryRequested && path.length) query.set('category', path.at(-1));
       if (q) query.set('q', q);
       filterTags.forEach(tag => query.append('tag', tag));
       const pagedEntry = (path.length || filtered) && startPage > 1;
@@ -692,7 +693,7 @@
     // 同じ seed・近い時刻では再読み込みでも同じ並び（seed はセッション保存・?seed= で再現。重みは時刻で変わるため、時間が経てば並びは変わりうる）。「並びを変えてもう一度」は seed を変えて読み直す（reloadMix）。
     async function loadMix() {
       const query = new URLSearchParams({ scope, seed, limit: String(MAX_SITES) });
-      if (requestedPath.length && path.length) query.set('category', path.at(-1));
+      if (categoryRequested && path.length) query.set('category', path.at(-1));
       const response = await fetch('/api/feed-mix?' + query);
       if (!response.ok) throw Error('API');
       const data = await response.json();

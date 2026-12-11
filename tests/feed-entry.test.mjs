@@ -131,6 +131,12 @@ test('feedEntryHref(#323): 祖先 id が 63/64 文字なら累積 href にその
   assert.equal(feedEntryHref('jp', [a63, b64]), `/jp/?category=${a63}&category=${b64}&view=feed`, '階層ごとの累積パスに両方残る');
 });
 
+test('feedEntryHref(#323): 65 文字の id では directoryHref が break し、それより浅い階層までの href になる現挙動(TC-20)', () => {
+  const tooLong = 'x'.repeat(65);
+  assert.equal(feedEntryHref('jp', [tooLong]), '/jp/?view=feed', '先頭が 65 文字ならカテゴリ無し');
+  assert.equal(feedEntryHref('jp', ['books', tooLong, 'other']), '/jp/?category=books&view=feed', '65 文字の手前で止まり、後続の有効な id も含めない');
+});
+
 test('新着の共有定数(#398): RECENT_CATEGORY は MiseFeedEntry の単一定義で recentFolder の id と一致し、サーバーも同じ定義を引く', () => {
   const entry = globalThis.MiseFeedEntry;
   assert.equal(entry.RECENT_CATEGORY, 'recent');
@@ -138,10 +144,4 @@ test('新着の共有定数(#398): RECENT_CATEGORY は MiseFeedEntry の単一�
   const sites = read('src/sites.js');
   assert.match(sites, /export const \{ RECENT_CATEGORY, RECENT_DAYS, PAGE_SIZE, parsePage \} = globalThis\.MiseFeedEntry;/, 'src/sites.js は MiseFeedEntry から RECENT_CATEGORY を取り出す');
   assert.doesNotMatch(sites, /RECENT_CATEGORY\s*=\s*'recent'/, "src/sites.js に 'recent' の再宣言は無い");
-});
-
-test('feedEntryHref(#323): 65 文字の id では directoryHref が break し、それより浅い階層までの href になる現挙動(TC-20)', () => {
-  const tooLong = 'x'.repeat(65);
-  assert.equal(feedEntryHref('jp', [tooLong]), '/jp/?view=feed', '先頭が 65 文字ならカテゴリ無し');
-  assert.equal(feedEntryHref('jp', ['books', tooLong, 'other']), '/jp/?category=books&view=feed', '65 文字の手前で止まり、後続の有効な id も含めない');
 });

@@ -156,7 +156,7 @@ test('fmtCount: 表示言語に合わせた桁区切り。数でない値は NaN
 
 test('フォルダのフィードは API でカテゴリを絞り、一覧の並びを使う', () => {
   assert.match(appJs, /query\.set\('category', path\.at\(-1\)\)/);
-  assert.match(appJs, /if \(requestedPath\.length \|\| filtered\) return all;/);
+  assert.match(appJs, /if \(categoryRequested \|\| filtered\) return all;/);
 });
 
 test('「最初に戻る」「並びを変えてもう一度」は先頭カードへフォーカスを移し、連続操作の基準も 0 にする', () => {
@@ -1896,7 +1896,7 @@ test('feed(#160): おまかせは /api/feed-mix で読み、使えないとき�
   assert.match(appJs, /const response = await fetch\('\/api\/feed-mix\?' \+ query\);/, 'サーバー側抽選の API を使う');
   assert.match(appJs, /catch \(e\) \{ serverMixed = false; all = build\(await loadFilteredSites\(\)\); \}/, '抽選 API が失敗したら従来の「新しい方 + クライアント抽選」にフォールバック');
   assert.match(appJs, /reloadMix = async \(\) => \{ all = build\(await loadMix\(\)\); serverMixed = true; \};/, '再抽選は seed を変えてサーバーから読み直し、成功した並びはサーバー抽選として扱う（初回フォールバック時もクライアントで混ぜ直さない）');
-  assert.match(appJs, /if \(serverMixed\) return all\.filter\(s => !path\.length \|\| path\[0\] === globalThis\.MiseFeedEntry\.RECENT_CATEGORY \|\| s\.roots\.has\(path\[0\]\)\);/, 'サーバー側抽選のときは並びをクライアントで混ぜ直さない。新着(recent)は仮想フォルダで roots に現れないため根での再絞り込みから除く（サーバーが新着条件を適用済み）');
+  assert.match(appJs, /if \(serverMixed\) return all\.filter\(s => !path\.length \|\| \(path\.length === 1 && path\[0\] === globalThis\.MiseFeedEntry\.RECENT_CATEGORY\) \|\| s\.roots\.has\(path\[0\]\)\);/, 'サーバー側抽選のときは並びをクライアントで混ぜ直さない。新着(recent)は仮想フォルダで roots に現れないため根での再絞り込みから除く（サーバーが新着条件を適用済み。免除は新着単独のパスちょうどのときだけ）');
 });
 
 test('feed(#398): visible() の分岐順は serverMixed → 絞り込み → 通常の順で、新着の免除は serverMixed の行にだけ 1 回ある', () => {
@@ -1904,14 +1904,14 @@ test('feed(#398): visible() の分岐順は serverMixed → 絞り込み → 通
   assert.ok(start >= 0, 'visible() がある');
   const vis = appJs.slice(start, appJs.indexOf('\n  }\n', start));
   const iMixed = vis.indexOf('if (serverMixed) return all.filter(');
-  const iFiltered = vis.indexOf('if (requestedPath.length || filtered) return all;');
+  const iFiltered = vis.indexOf('if (categoryRequested || filtered) return all;');
   const iOrder = vis.indexOf('return L.order(');
   assert.ok(iMixed >= 0 && iFiltered > iMixed && iOrder > iFiltered, '分岐は serverMixed → 絞り込み時はそのまま → 通常は L.order の順（絞り込み行そのものの存在は「フォルダのフィード」テストが固定）');
   // 通常経路の最終行は従来どおり roots で絞り、新着の免除を持たない
   const orderLine = vis.slice(iOrder).split('\n')[0]; // 最終行（vis の切り出し終端で末尾の改行は無い）
   assert.match(orderLine, /^return L\.order\(all, \{ sort, seed, now: Date\.now\(\), boost: FRESH_BOOST, halfLifeDays: FRESH_HALF_LIFE_DAYS \}\)\.filter\(s => !path\.length \|\| s\.roots\.has\(path\[0\]\)\);$/, '通常経路の最終行は L.order(...).filter(roots) の従来形');
   assert.ok(!orderLine.includes('RECENT_CATEGORY'), '通常経路に新着の免除は無い');
-  // 新着の免除は visible() の中で serverMixed の行にだけ現れる（feed.js 全体の 2 回目は build() のカテゴリ絞りで、visible() の免除ではない）
+  // 新着の免除は visible() の中で serverMixed の行にだけ現れる（feed.js 全体のもう 1 回は fillCard の所属カテゴリ表示の除外で、visible() の免除ではない）
   assert.equal((vis.match(/path\[0\] === globalThis\.MiseFeedEntry\.RECENT_CATEGORY/g) || []).length, 1, 'visible() 内の免除は 1 回だけ');
   assert.ok(vis.slice(iMixed, vis.indexOf('\n', iMixed)).includes('path[0] === globalThis.MiseFeedEntry.RECENT_CATEGORY'), '免除は serverMixed の行にある');
 });
@@ -1920,9 +1920,19 @@ test('feed(#398): loadMix は末端フォルダを category に載せ、おま�
   const start = appJs.indexOf('async function loadMix()');
   assert.ok(start >= 0, 'loadMix がある');
   const loadMixBody = appJs.slice(start, appJs.indexOf('\n    }', start));
-  assert.match(loadMixBody, /if \(requestedPath\.length && path\.length\) query\.set\('category', path\.at\(-1\)\);/, 'loadMix は path の末端を category として送る（新着では recent が載り、サーバーが新着条件を適用する）');
+  assert.match(loadMixBody, /if \(categoryRequested && path\.length\) query\.set\('category', path\.at\(-1\)\);/, 'loadMix は path の末端を category として送る（新着では recent が載り、サーバーが新着条件を適用する）');
   assert.match(loadMixBody, /fetch\('\/api\/feed-mix\?' \+ query\)/, 'loadMix は /api/feed-mix を読む');
   assert.match(appJs, /if \(sort === 'mix' && !filtered\) \{ try \{ all = build\(await loadMix\(\)\); serverMixed = true; \}/, 'おまかせの入口は sort=mix かつ絞り込み無しのときだけ（失敗時の serverMixed=false フォールバックは #160 のテストが固定）');
+});
+
+test('feed(#398 レビュー): カテゴリ送信の条件は旧 ?cat= リンクも含む categoryRequested で、loadMix と loadSites の両方が使う', () => {
+  assert.match(appJs, /const categoryRequested = requestedPath\.length > 0 \|\| !!params\.get\('cat'\);/, 'categoryRequested は category= 形式と旧 ?cat= 形式の両方を数える（resolveCategoryPath が ?cat= を拾うのと揃える）');
+  assert.equal((appJs.match(/if \(categoryRequested && path\.length\) query\.set\('category', path\.at\(-1\)\);/g) || []).length, 2, 'category を送る行は loadMix と loadSites の 2 か所とも categoryRequested を使う');
+  const lsStart = appJs.indexOf('async function loadSites(q)');
+  assert.ok(lsStart >= 0, 'loadSites がある');
+  const loadSitesBody = appJs.slice(lsStart, appJs.indexOf('\n    }', lsStart));
+  assert.match(loadSitesBody, /if \(categoryRequested && path\.length\) query\.set\('category', path\.at\(-1\)\);/, 'loadSites も旧 ?cat= のとき category を送る（sort=new 経路でもサーバーが新着条件を適用する）');
+  assert.doesNotMatch(appJs, /if \(requestedPath\.length && path\.length\) query\.set\('category'/, 'requestedPath だけを見る旧条件は残っていない');
 });
 
 test('app.js(#160): 件数の桁区切り fmtNum があり、HUD 総件数・履歴・カテゴリ件数・範囲件数がそれを通る', () => {
