@@ -416,6 +416,41 @@ class ExportTests(Base):
         self.assertEqual(t.execute("SELECT eligible,state FROM site_media_jobs WHERE site_id=(SELECT id FROM sites WHERE url='https://adultsite.example/') AND kind='thumbnail'").fetchone(), (0, 'excluded'))
         self.assertEqual(t.execute("SELECT eligible,state FROM site_media_jobs WHERE site_id=(SELECT id FROM sites WHERE url='https://adultsite.example/') AND kind='favicon'").fetchone(), (1, 'pending'))
 
+    def test_export_creates_media_jobs_even_when_the_trigger_chain_creates_none(self):
+        """#176: the nightly SQL path must not depend on the sites trigger chain alone.
+
+        The export INSERT does not set progress_key, so sites_media_jobs_ai cannot fire for a
+        new site; job creation rides on sites_progress_ai's nested UPDATE firing
+        sites_media_jobs_au. The enrich publish path (publish_stage.py) survives without that
+        chain because it inserts the jobs explicitly. Simulate an ingestion where the chain
+        creates nothing (drop the three triggers) and require the exported SQL itself to
+        leave claimable favicon + thumbnail jobs, like publish_stage's safety net does.
+        """
+        t = self.target()
+        for trig in ("sites_media_jobs_ai", "sites_media_jobs_au", "sites_progress_ai"):
+            t.execute(f"DROP TRIGGER {trig}")
+        sql = self.export()
+        t.executescript(sql)
+        t.executescript(sql)  # applying the file twice must not duplicate jobs
+        alpha = t.execute("SELECT id FROM sites WHERE url='https://alpha.example/'").fetchone()[0]
+        jobs = {r[0]: r[1:] for r in t.execute(
+            "SELECT kind,identity_key,state,eligible FROM site_media_jobs WHERE site_id=?", (alpha,))}
+        self.assertEqual(jobs, {"favicon": ("alpha.example/", "pending", 1),
+                                "thumbnail": ("alpha.example/", "pending", 1)})
+        adult = t.execute("SELECT id FROM sites WHERE url='https://adultsite.example/'").fetchone()[0]
+        ajobs = {r[0]: r[1:] for r in t.execute(
+            "SELECT kind,state,eligible FROM site_media_jobs WHERE site_id=?", (adult,))}
+        self.assertEqual(ajobs, {"favicon": ("pending", 1), "thumbnail": ("excluded", 0)})
+        # claimable by the media_online.run_kind claim query (thumbnail needs eligible=1)
+        for kind, col in (("favicon", "favicon_path"), ("thumbnail", "thumb_path")):
+            claimed = t.execute(
+                f"SELECT j.site_id FROM site_media_jobs j JOIN sites s ON s.id=j.site_id "
+                f"WHERE j.kind=? AND j.excluded=0 AND j.state IN ('pending','failed','none') "
+                f"AND (j.kind!='thumbnail' OR j.eligible=1) "
+                f"AND (j.next_retry_at IS NULL OR j.next_retry_at<='2999-01-01T00:00:00Z') AND s.{col} IS NULL "
+                f"AND (j.lease_until IS NULL OR j.lease_until<='2999-01-01T00:00:00Z')", (kind,)).fetchall()
+            self.assertIn((alpha,), claimed)
+
     def test_export_synchronizes_adult_yes_for_an_already_published_site(self):
         t = self.target()
         t.execute("INSERT INTO sites(id,url,name,description_ja) VALUES('existing-adult','https://adultsite.example/','existing','説明')")
