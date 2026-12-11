@@ -98,7 +98,7 @@
     return resolved;
   }
   function visible() {
-    if (serverMixed) return all.filter(s => !path.length || s.roots.has(path[0])); // サーバー側抽選の順を保つ（カテゴリの根での絞りだけクライアントで行う。サーバーは末端フォルダで絞っているので結果は同じ）
+    if (serverMixed) return all.filter(s => !path.length || path[0] === globalThis.MiseFeedEntry.RECENT_CATEGORY || s.roots.has(path[0])); // サーバー側抽選の順を保つ（カテゴリの根での絞りだけクライアントで行う。サーバーは末端フォルダで絞っているので結果は同じ）。ただし新着(recent)は仮想フォルダで実カテゴリの根(roots)には現れないため、ここで絞ると全件落ちる。新着の条件はサーバーが既に適用しているので、再絞り込みしない
     if (requestedPath.length || filtered) return all; // 絞り込み時は箇条書きと同じ順序
     return L.order(all, { sort, seed, now: Date.now(), boost: FRESH_BOOST, halfLifeDays: FRESH_HALF_LIFE_DAYS }).filter(s => !path.length || s.roots.has(path[0]));
   }

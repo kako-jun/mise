@@ -1896,7 +1896,7 @@ test('feed(#160): おまかせは /api/feed-mix で読み、使えないとき�
   assert.match(appJs, /const response = await fetch\('\/api\/feed-mix\?' \+ query\);/, 'サーバー側抽選の API を使う');
   assert.match(appJs, /catch \(e\) \{ serverMixed = false; all = build\(await loadFilteredSites\(\)\); \}/, '抽選 API が失敗したら従来の「新しい方 + クライアント抽選」にフォールバック');
   assert.match(appJs, /reloadMix = async \(\) => \{ all = build\(await loadMix\(\)\); serverMixed = true; \};/, '再抽選は seed を変えてサーバーから読み直し、成功した並びはサーバー抽選として扱う（初回フォールバック時もクライアントで混ぜ直さない）');
-  assert.match(appJs, /if \(serverMixed\) return all\.filter/, 'サーバー側抽選のときは並びをクライアントで混ぜ直さない');
+  assert.match(appJs, /if \(serverMixed\) return all\.filter\(s => !path\.length \|\| path\[0\] === globalThis\.MiseFeedEntry\.RECENT_CATEGORY \|\| s\.roots\.has\(path\[0\]\)\);/, 'サーバー側抽選のときは並びをクライアントで混ぜ直さない。新着(recent)は仮想フォルダで roots に現れないため根での再絞り込みから除く（サーバーが新着条件を適用済み）');
 });
 
 test('app.js(#160): 件数の桁区切り fmtNum があり、HUD 総件数・履歴・カテゴリ件数・範囲件数がそれを通る', () => {
