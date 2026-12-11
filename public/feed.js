@@ -273,8 +273,8 @@
     const row = document.createElement('div'); row.className = 'f-end-actions';
     const top = document.createElement('button'); top.type = 'button'; top.textContent = t('top'); top.addEventListener('click', () => { navTarget = 0; clearTimeout(navTimer); navTimer = setTimeout(() => { navTarget = null; }, 900); const c = go(0); if (c) c.focus({ preventScroll: true }); });
     row.append(top);
-    // 判定は解決済みの path を基準にする（旧 ?cat= リンクも通常形式と揃える。#403）
-    if (!path.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', async () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise:feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); if (reloadMix) { try { await reloadMix(); } catch (_) { loadFailed = true; } } renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
+    // 再抽選はカテゴリ指定無し・絞り込み無し・sort=mix のときだけ（#399）。判定は categoryRequested で行う（旧 ?cat= リンクも通常形式と揃える。#403。categoryRequested は ?cat= も含む）
+    if (!categoryRequested && !filtered && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', async () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise:feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); if (reloadMix) { try { await reloadMix(); } catch (_) { loadFailed = true; } } renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
     body.append(h);
     if (loadFailed) { const note = mk('p'); note.textContent = t('noteFail'); body.append(note); }
     if (hasMore || loadFailed) {
@@ -658,9 +658,10 @@
     });
     addEventListener('pagehide', () => window.dispatchEvent(new CustomEvent('mise-fly-release')));
     // 選んだフォルダを API 側で絞り、他フォルダが上限の 500 件に混ざらないようにする。
+    // カテゴリを送る条件は箇条書き（app.js の showResultsNow）と揃える（#399）: カテゴリはフォルダの一覧と、タグ絞り込みとの AND のときだけ効き、タグの無い検索では箇条書きが範囲全体を探すので、こちらもカテゴリを送らない（送ると集合も順番も箇条書きと食い違う）。
     async function loadSites(q) {
       const rows = [], query = new URLSearchParams({ scope });
-      if (categoryRequested && path.length) query.set('category', path.at(-1));
+      if (categoryRequested && path.length && !(filterQuery.trim() && !filterTags.length)) query.set('category', path.at(-1));
       if (q) query.set('q', q);
       filterTags.forEach(tag => query.append('tag', tag));
       const pagedEntry = (path.length || filtered) && startPage > 1;
@@ -710,8 +711,9 @@
       categories = [globalThis.MiseFeedEntry.recentFolder, ...await response.json()];
       path = resolveCategoryPath();
       $('.f-directory', bar).href = directoryHref();
-      // 絞り込み（検索語・タグ）時は従来どおり箇条書きと同じ順序で読む。おまかせ(mix) はサーバー側抽選、新着(new) は従来の読み方
-      if (sort === 'mix' && !filtered) { try { all = build(await loadMix()); serverMixed = true; } catch (e) { serverMixed = false; all = build(await loadFilteredSites()); } } // 抽選 API が無い・失敗したときは従来の読み方に落とす（表示は変えない）
+      // 絞り込み（検索語・タグ）時とカテゴリ指定時は箇条書きと同じ順序で読む（#399。正本は src/sites.js の SORT_KEYS で、/api/sites がその順で返す。新着 recent もカテゴリ指定として扱い、API の新着の並びで読む。旧 ?cat= も categoryRequested に含む）。
+      // おまかせ(mix) のサーバー側抽選は、絞り込みもカテゴリ指定も無いときだけ（どちらかがあると抽選の並びが箇条書きと食い違う）。新着(new) は従来の読み方
+      if (sort === 'mix' && !filtered && !categoryRequested) { try { all = build(await loadMix()); serverMixed = true; } catch (e) { serverMixed = false; all = build(await loadFilteredSites()); } } // 抽選 API が無い・失敗したときは従来の読み方に落とす（表示は変えない）
       else all = build(await loadFilteredSites());
       renderList();
       if (document.activeElement === document.body) scroller.focus({ preventScroll: true });

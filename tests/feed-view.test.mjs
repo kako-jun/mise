@@ -1916,23 +1916,62 @@ test('feed(#398): visible() の分岐順は serverMixed → 絞り込み → 通
   assert.ok(vis.slice(iMixed, vis.indexOf('\n', iMixed)).includes('path[0] === globalThis.MiseFeedEntry.RECENT_CATEGORY'), '免除は serverMixed の行にある');
 });
 
-test('feed(#398): loadMix は末端フォルダを category に載せ、おまかせの入口は sort=mix かつ未絞り込みのときだけ', () => {
+test('feed(#398 #399): loadMix は末端フォルダを category に載せ、おまかせの入口は sort=mix かつ未絞り込み・カテゴリ指定無しのときだけ', () => {
   const start = appJs.indexOf('async function loadMix()');
   assert.ok(start >= 0, 'loadMix がある');
   const loadMixBody = appJs.slice(start, appJs.indexOf('\n    }', start));
   assert.match(loadMixBody, /if \(categoryRequested && path\.length\) query\.set\('category', path\.at\(-1\)\);/, 'loadMix は path の末端を category として送る（新着では recent が載り、サーバーが新着条件を適用する）');
   assert.match(loadMixBody, /fetch\('\/api\/feed-mix\?' \+ query\)/, 'loadMix は /api/feed-mix を読む');
-  assert.match(appJs, /if \(sort === 'mix' && !filtered\) \{ try \{ all = build\(await loadMix\(\)\); serverMixed = true; \}/, 'おまかせの入口は sort=mix かつ絞り込み無しのときだけ（失敗時の serverMixed=false フォールバックは #160 のテストが固定）');
+  assert.match(appJs, /if \(sort === 'mix' && !filtered && !categoryRequested\) \{ try \{ all = build\(await loadMix\(\)\); serverMixed = true; \}/, 'おまかせの入口は sort=mix かつ絞り込み無し・カテゴリ指定無しのときだけ（失敗時の serverMixed=false フォールバックは #160 のテストが固定）');
 });
 
 test('feed(#398 レビュー): カテゴリ送信の条件は旧 ?cat= リンクも含む categoryRequested で、loadMix と loadSites の両方が使う', () => {
   assert.match(appJs, /const categoryRequested = requestedPath\.length > 0 \|\| !!params\.get\('cat'\);/, 'categoryRequested は category= 形式と旧 ?cat= 形式の両方を数える（resolveCategoryPath が ?cat= を拾うのと揃える）');
-  assert.equal((appJs.match(/if \(categoryRequested && path\.length\) query\.set\('category', path\.at\(-1\)\);/g) || []).length, 2, 'category を送る行は loadMix と loadSites の 2 か所とも categoryRequested を使う');
+  assert.equal((appJs.match(/if \(categoryRequested && path\.length\) query\.set\('category', path\.at\(-1\)\);/g) || []).length, 1, '無条件に category を送る行は loadMix の 1 か所だけ（loadSites は #399 のガード付き）');
+  assert.equal((appJs.match(/if \(categoryRequested && path\.length && !\(filterQuery\.trim\(\) && !filterTags\.length\)\) query\.set\('category', path\.at\(-1\)\);/g) || []).length, 1, 'ガード付きで category を送る行は loadSites の 1 か所だけ');
   const lsStart = appJs.indexOf('async function loadSites(q)');
   assert.ok(lsStart >= 0, 'loadSites がある');
   const loadSitesBody = appJs.slice(lsStart, appJs.indexOf('\n    }', lsStart));
-  assert.match(loadSitesBody, /if \(categoryRequested && path\.length\) query\.set\('category', path\.at\(-1\)\);/, 'loadSites も旧 ?cat= のとき category を送る（sort=new 経路でもサーバーが新着条件を適用する）');
+  assert.match(loadSitesBody, /if \(categoryRequested && path\.length && !\(filterQuery\.trim\(\) && !filterTags\.length\)\) query\.set\('category', path\.at\(-1\)\);/, 'loadSites も旧 ?cat= のとき category を送る（sort=new 経路でもサーバーが新着条件を適用する）。ただしタグの無い検索では送らない（#399）');
   assert.doesNotMatch(appJs, /if \(requestedPath\.length && path\.length\) query\.set\('category'/, 'requestedPath だけを見る旧条件は残っていない');
+});
+
+test('feed(#399): おまかせの入口はカテゴリ指定時にはサーバー抽選を使わず、絞り込みと同じ読み方で一覧の並びを使う', () => {
+  assert.match(appJs, /if \(sort === 'mix' && !filtered && !categoryRequested\) \{ try \{ all = build\(await loadMix\(\)\); serverMixed = true; \} catch \(e\) \{ serverMixed = false; all = build\(await loadFilteredSites\(\)\); \} \}/, 'mix の入口は絞り込み無し・カテゴリ指定無しのときだけ loadMix を使い、失敗時は loadFilteredSites に落とす');
+  assert.doesNotMatch(appJs, /if \(sort === 'mix' && !filtered\) \{ try \{ all = build\(await loadMix\(\)\)/, 'カテゴリ指定を数えない旧 2 条件の入口は残っていない');
+  assert.match(appJs, /else all = build\(await loadFilteredSites\(\)\);/, '入口に入らないときは else で loadFilteredSites を読む');
+  const lsStart = appJs.indexOf('async function loadSites(q)');
+  assert.ok(lsStart >= 0, 'loadSites がある');
+  const loadSitesBody = appJs.slice(lsStart, appJs.indexOf('\n    }', lsStart));
+  assert.ok(!loadSitesBody.includes('.sort('), 'loadSites は /api/sites が返した並びを並べ替えない');
+  assert.ok(!loadSitesBody.includes('L.order('), 'loadSites は L.order で並べ替えない');
+  const lfStart = appJs.indexOf('async function loadFilteredSites()');
+  assert.ok(lfStart >= 0, 'loadFilteredSites がある');
+  const loadFilteredBody = appJs.slice(lfStart, appJs.indexOf('\n    }', lfStart));
+  assert.ok(!loadFilteredBody.includes('.sort('), 'loadFilteredSites は /api/sites が返した並びを並べ替えない');
+  assert.ok(!loadFilteredBody.includes('L.order('), 'loadFilteredSites は L.order で並べ替えない');
+});
+
+test('feed(#399): 終了カードの「並びを変えてもう一度」は絞り込みもカテゴリ指定も無いおまかせのときだけ出る', () => {
+  // !categoryRequested: category= 指定だけでなく旧 ?cat= リンクも含む（categoryRequested の定義が両形式を数える）。カテゴリ指定時に再抽選すると箇条書きと並びが食い違う
+  // !filtered: q/タグの絞り込み時に再抽選（loadMix）すると絞り込みが捨てられてしまう
+  // sort === 'mix': sort=new（新着順）では再抽選の入口ではない
+  assert.match(appJs, /if \(!categoryRequested && !filtered && sort === 'mix'\) \{ const re = document\.createElement\('button'\);/, '再抽選ボタンはカテゴリ指定無し・絞り込み無し・sort=mix のときだけ作る');
+  assert.doesNotMatch(appJs, /!requestedPath\.length && sort === 'mix'/, 'requestedPath だけを見る旧条件（旧 ?cat= を数えず、絞り込みも見ない）は残っていない');
+});
+
+test('feed(#399): loadSites のカテゴリ送信は箇条書きと揃え、タグの無い検索ではカテゴリを送らない', () => {
+  const lsStart = appJs.indexOf('async function loadSites(q)');
+  assert.ok(lsStart >= 0, 'loadSites がある');
+  const loadSitesBody = appJs.slice(lsStart, appJs.indexOf('\n    }', lsStart));
+  // categoryRequested && path.length が前提（カテゴリ指定が無ければ送らない）。ガードは生の filterQuery.trim() と !filterTags.length で見る: タグがあればカテゴリと AND で効かせ、タグの無い検索では箇条書きが範囲全体を探すので送らない
+  assert.match(loadSitesBody, /if \(categoryRequested && path\.length && !\(filterQuery\.trim\(\) && !filterTags\.length\)\) query\.set\('category', path\.at\(-1\)\);/, 'loadSites のカテゴリ送信は #399 のガード付き');
+  // 箇条書き（app.js）側の正本: タグがあるときだけ末端フォルダを cat にする
+  assert.match(read('app.js'), /const tagKeys=currentTags\.map\(tg=>tg\.key\), cat=tagKeys\.length \? tagPath\.at\(-1\) : undefined;/, '箇条書き側もタグがあるときだけカテゴリを効かせる（feed と揃える相手）');
+  assert.match(loadSitesBody, /if \(q\) query\.set\('q', q\);/, '検索語の送信は変わらない');
+  assert.match(loadSitesBody, /filterTags\.forEach\(tag => query\.append\('tag', tag\)\);/, 'タグの送信は変わらない');
+  // pagedEntry は #399 のガードを参照しないので、q+category で page>1 のときも page は送られる（ページングは不変）
+  assert.match(loadSitesBody, /const pagedEntry = \(path\.length \|\| filtered\) && startPage > 1;/, 'ページング入口の条件は変わらない');
 });
 
 test('app.js(#160): 件数の桁区切り fmtNum があり、HUD 総件数・履歴・カテゴリ件数・範囲件数がそれを通る', () => {
@@ -2193,9 +2232,9 @@ test('feed.css(#307): 吹き出しの出現アニメーションは no-preferenc
 // 解決済みのパス(path)が判定の正本で、未解決の requestedPath を直接見ないことを固定する。
 // endCardBody は #318 の切り出し（module スコープ）を再利用する。
 
-test('feed.js(#403): endCard の「並びを変えてもう一度」は解決済み path が空のときだけ出す', () => {
+test('feed.js(#403 #399): endCard の「並びを変えてもう一度」はカテゴリ指定が無く絞り込みも無いおまかせのときだけ出す', () => {
   assert.ok(endCardBody.includes('f-end-actions'), '切り出し対象が endCard 本体である');
-  assert.match(endCardBody, /if \(!path\.length && sort === 'mix'\)/, '再シャッフルの条件は解決済み path で判定する（旧 ?cat= が解決できれば通常形式と同じく出さない）');
+  assert.match(endCardBody, /if \(!categoryRequested && !filtered && sort === 'mix'\)/, '再シャッフルの条件はカテゴリ指定無し・絞り込み無しで判定する（categoryRequested は旧 ?cat= も含むので、旧 ?cat= が解決できれば通常形式と同じく出さない。#399/#403）');
   assert.doesNotMatch(endCardBody, /!requestedPath\.length && sort === 'mix'/, '未解決の requestedPath を見る旧条件は残っていない');
 });
 
