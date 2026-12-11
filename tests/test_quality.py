@@ -415,8 +415,8 @@ class DeriveNameFallbackTests(unittest.TestCase):
 
 
 class PitchLikeTests(unittest.TestCase):
-    """quality.pitch_like, incl. the #267 pattern なら[^、。]{1,40}お(任せ|まかせ)[！？!?]*$ (the shop's own name repeated in between)
-    and the trailing-[！？!?]* tolerance of the other end-anchored patterns."""
+    """quality.pitch_like, incl. the #267 pattern なら[^、。]{1,40}お(任せ|まかせ)[！？!?…〜」）]*$ (the shop's own name repeated in between)
+    and the trailing-[！？!?…〜」）]* tolerance of the other end-anchored patterns."""
 
     def test_the_new_pattern(self):
         self.assertTrue(q.pitch_like('画面修理・バッテリー交換なら群馬のiPhone修理サービスにお任せ'))
@@ -464,7 +464,7 @@ class PitchLikeTests(unittest.TestCase):
 
 
 class SentenceLikeTests(unittest.TestCase):
-    """quality.sentence_like: trailing ！？!? after the ending does not hide a sentence-like clause."""
+    """quality.sentence_like: trailing ！？!?…〜」） after the ending does not hide a sentence-like clause."""
 
     def test_endings_allow_trailing_exclamation_or_question_marks(self):
         self.assertTrue(q.sentence_like('山田屋商店へぜひ一度お越しください！'))
