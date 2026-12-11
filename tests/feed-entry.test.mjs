@@ -145,3 +145,36 @@ test('新着の共有定数(#398): RECENT_CATEGORY は MiseFeedEntry の単一�
   assert.match(sites, /export const \{ RECENT_CATEGORY, RECENT_DAYS, PAGE_SIZE, parsePage \} = globalThis\.MiseFeedEntry;/, 'src/sites.js は MiseFeedEntry から RECENT_CATEGORY を取り出す');
   assert.doesNotMatch(sites, /RECENT_CATEGORY\s*=\s*'recent'/, "src/sites.js に 'recent' の再宣言は無い");
 });
+
+test('continueListHref(#403): 読み込み済み件数から一覧の続きのページと行アンカーを出す', () => {
+  const { continueListHref } = globalThis.MiseFeedEntry;
+  // PAGE_SIZE は 40。一覧のページは (開始ページ - 1) * 40 + 読み込み件数 の位置で決まる
+  assert.equal(continueListHref('jp', ['computing'], 1, 40), '/jp/?category=computing&page=2#site-row-41', 'ちょうど 1 ページ分読んだら次のページの先頭行');
+  assert.equal(continueListHref('jp', ['computing'], 1, 10), '/jp/?category=computing#site-row-11', '1 ページに収まる位置なら page は省くが、アンカーは付ける');
+  assert.equal(continueListHref('jp', ['computing'], 1, 500), '/jp/?category=computing&page=13#site-row-501', '上限 500 件では 13 ページ目の先頭行');
+  assert.equal(continueListHref('jp', ['computing'], 2, 40), '/jp/?category=computing&page=3#site-row-81', '開始ページ 2 は 40 件分ずらして数える');
+  assert.equal(continueListHref('jp', ['computing'], 2, 500), '/jp/?category=computing&page=14#site-row-541', '開始ページ 2 + 500 件では 14 ページ目');
+});
+
+test('continueListHref(#403): 新着(recent)のパスでも同じ形で続きを出す', () => {
+  const { continueListHref } = globalThis.MiseFeedEntry;
+  assert.equal(continueListHref('jp', ['recent'], 1, 40), '/jp/?category=recent&page=2#site-row-41');
+});
+
+test('directoryHref(#403): カテゴリが無ければ page は落とし、あれば page= を残す', () => {
+  const { directoryHref } = globalThis.MiseFeedEntry;
+  assert.equal(directoryHref('jp', [], 2), '/jp/', 'カテゴリ無しでは page を付けない（page はカテゴリ付きのときだけ意味を持つ）');
+  assert.equal(directoryHref('jp', ['computing'], 2), '/jp/?category=computing&page=2');
+});
+
+test('parsePage(#403): 欠落・空は 1、不正な値は null、正の整数だけを通す', () => {
+  const { parsePage } = globalThis.MiseFeedEntry;
+  assert.equal(parsePage(null), 1, 'パラメータが無いときは 1 ページ目');
+  assert.equal(parsePage(''), 1, '空文字も 1 ページ目');
+  assert.equal(parsePage('abc'), null, '数字でないものは null（呼び出し側が ?? 1 で倒す）');
+  assert.equal(parsePage('0'), null, '0 はページとして無効');
+  assert.equal(parsePage('-1'), null, '負数は無効');
+  assert.equal(parsePage('2.5'), null, '小数は無効');
+  assert.equal(parsePage('1000000'), null, '7 桁は上限（6 桁まで）を超えるので無効');
+  assert.equal(parsePage('2'), 2);
+});
