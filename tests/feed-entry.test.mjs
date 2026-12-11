@@ -136,3 +136,12 @@ test('feedEntryHref(#323): 65 文字の id では directoryHref が break し、
   assert.equal(feedEntryHref('jp', [tooLong]), '/jp/?view=feed', '先頭が 65 文字ならカテゴリ無し');
   assert.equal(feedEntryHref('jp', ['books', tooLong, 'other']), '/jp/?category=books&view=feed', '65 文字の手前で止まり、後続の有効な id も含めない');
 });
+
+test('新着の共有定数(#398): RECENT_CATEGORY は MiseFeedEntry の単一定義で recentFolder の id と一致し、サーバーも同じ定義を引く', () => {
+  const entry = globalThis.MiseFeedEntry;
+  assert.equal(entry.RECENT_CATEGORY, 'recent');
+  assert.equal(entry.recentFolder.id, entry.RECENT_CATEGORY, '新着フォルダの id は共有定数そのもの');
+  const sites = read('src/sites.js');
+  assert.match(sites, /export const \{ RECENT_CATEGORY, RECENT_DAYS, PAGE_SIZE, parsePage \} = globalThis\.MiseFeedEntry;/, 'src/sites.js は MiseFeedEntry から RECENT_CATEGORY を取り出す');
+  assert.doesNotMatch(sites, /RECENT_CATEGORY\s*=\s*'recent'/, "src/sites.js に 'recent' の再宣言は無い");
+});

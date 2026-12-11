@@ -132,11 +132,24 @@ const dbR = mkDb(), dR = wrap(dbR);
   ins.run('r-new2', 'https://r-new2.example/', 'r-new2', '説明', daysAgo(2), 'JP', 0);
   ins.run('r-bulk', 'https://r-bulk.example/', 'r-bulk', '説明', daysAgo(1), 'JP', 1); // 一括投入は新着に入らない
   ins.run('r-old', 'https://r-old.example/', 'r-old', '説明', daysAgo(40), 'JP', 0); // 30 日より前は入らない
+  ins.run('r-future', 'https://r-future.example/', 'r-future', '説明', new Date(Date.now() + 2 * 3600000).toISOString(), 'JP', 0); // 未来の登録は入らない（#398）
 }
 test('feed-mix: category=recent は直近 30 日・一括投入でないサイトだけ', async () => {
   const r = await feedMix(dR, { category: 'recent', seed: 's1', limit: 500 });
   assert.equal(r.total, 2);
   assert.deepEqual([...ids(r)].sort(), ['r-new1', 'r-new2']);
+});
+test('feed-mix: category=recent はカテゴリ所属の無いサイトも含む（#398: クライアントの roots 再絞り込みで全件落ちた形）', async () => {
+  assert.equal(dbR.prepare('SELECT COUNT(*) AS n FROM site_categories WHERE site_id = ?').get('r-new1').n, 0, '前提: r-new1 は site_categories を 1 行も持たない（クライアント側 roots は空になる）');
+  const r = await feedMix(dR, { category: 'recent', seed: 's1', limit: 500 });
+  const item = r.items.find(i => i.id === 'r-new1');
+  assert.ok(item, 'カテゴリ所属が無くても新着に入る');
+  assert.deepEqual(item.category_ids, [], 'category_ids は空のまま返る');
+  assert.equal(r.total, 2, 'total にも数える');
+});
+test('feed-mix: category=recent は未来に登録されたサイトを含まない（#398）', async () => {
+  const r = await feedMix(dR, { category: 'recent', seed: 's1', limit: 500 });
+  assert.ok(!ids(r).includes('r-future'), '登録日時が未来（+2 時間）のサイトは入らない');
 });
 
 // ---- HTTP（src/index.js のルート）: 入力検証と応答の形 ----
@@ -235,4 +248,31 @@ test('feed-mix: sampled 経路でもタグの絞り込みが JS 照合で効く'
   assert.ok(r.items.every(i => Number(i.id.slice(1)) < 6600), 'タグの無いサイトが混ざらない');
   const en = await feedMix(dB, { tags: ['stars'], seed: 'big-1', limit: 50 });
   assert.deepEqual(ids(en), ids(r), '英語ラベルでも同じタグとして引ける');
+});
+
+// ---- recent の sampled 経路（#398） ----
+// 新着の該当 6,500 件 > 6,000 件で sampled 経路に入る。recent 条件を満たさないおとり
+// （一括投入・40 日前・未来を各 500 件）を混ぜ、JS 照合が効かなければ結果に混ざる形にする
+// （おとりは SQL 側の件数には数えられないので、sampled 判定は該当 6,500 件だけで決まる）。
+const dbS = mkDb(), dS = wrap(dbS);
+{
+  dbS.exec('DELETE FROM site_categories; DELETE FROM site_tags; DELETE FROM sites;');
+  const ins = dbS.prepare('INSERT INTO sites (id,url,name,description_ja,registered_at,country_code,bulk_import) VALUES (?,?,?,?,?,?,?)');
+  const daysAgo = n => new Date(Date.now() - n * 86400000).toISOString();
+  const future = new Date(Date.now() + 2 * 3600000).toISOString();
+  dbS.exec('BEGIN');
+  for (let i = 0; i < 6500; i++) { const id = 's' + String(i).padStart(5, '0'); ins.run(id, `https://${id}.example/`, 'n' + id, '説明', daysAgo(1), 'JP', 0); }
+  for (let i = 0; i < 500; i++) { const id = 'sb' + String(i).padStart(4, '0'); ins.run(id, `https://${id}.example/`, 'bulk', '説明', daysAgo(1), 'JP', 1); }
+  for (let i = 0; i < 500; i++) { const id = 'so' + String(i).padStart(4, '0'); ins.run(id, `https://${id}.example/`, 'old', '説明', daysAgo(40), 'JP', 0); }
+  for (let i = 0; i < 500; i++) { const id = 'sf' + String(i).padStart(4, '0'); ins.run(id, `https://${id}.example/`, 'future', '説明', future, 'JP', 0); }
+  dbS.exec('COMMIT');
+}
+test('feed-mix: sampled 経路でも category=recent の条件（直近 30 日・一括投入でない・未来でない）が JS 照合で効く（#398）', async () => {
+  const r = await feedMix(dS, { category: 'recent', seed: 'recent-big', limit: 50 });
+  assert.equal(r.sampled, true); assert.equal(r.total, null);
+  assert.equal(r.items.length, 50);
+  const now = Date.now();
+  assert.ok(r.items.every(i => /^s\d{5}$/.test(i.id)), '該当（s + 数字 5 桁）だけが返り、おとり（sb/so/sf）が混ざらない');
+  assert.ok(r.items.every(i => i.bulk_import === 0), '一括投入でない');
+  assert.ok(r.items.every(i => { const t = Date.parse(i.registered_at); return t <= now && t > now - 29 * 86400000; }), '全件が直近 30 日以内・未来でない（境界ちょうどは見ない）');
 });
