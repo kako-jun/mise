@@ -2188,3 +2188,69 @@ test('feed.css(#307): 吹き出しの出現アニメーションは no-preferenc
   assert.ok(!/f-bubble-row \{ opacity: 0/.test(outside), '外側に隠す指定はない(reduce では最初から見える)');
   assert.match(css, /@keyframes f-bubble-pop/, 'ポップの keyframes がある');
 });
+
+// ---- #403: レガシー ?cat= リンクを通常の ?category= リンクと揃える ----
+// 解決済みのパス(path)が判定の正本で、未解決の requestedPath を直接見ないことを固定する。
+// endCardBody は #318 の切り出し（module スコープ）を再利用する。
+
+test('feed.js(#403): endCard の「並びを変えてもう一度」は解決済み path が空のときだけ出す', () => {
+  assert.ok(endCardBody.includes('f-end-actions'), '切り出し対象が endCard 本体である');
+  assert.match(endCardBody, /if \(!path\.length && sort === 'mix'\)/, '再シャッフルの条件は解決済み path で判定する（旧 ?cat= が解決できれば通常形式と同じく出さない）');
+  assert.doesNotMatch(endCardBody, /!requestedPath\.length && sort === 'mix'/, '未解決の requestedPath を見る旧条件は残っていない');
+});
+
+test('feed.js(#403): endCard の「続きは箇条書きで見る」は解決済み path と絞り込み無しで continueListHref を選ぶ', () => {
+  assert.match(endCardBody, /const href = path\.length && !filtered\s*\n\s*\? globalThis\.MiseFeedEntry\.continueListHref\(scope, path, startPage, loadedCount\)/, 'カテゴリ有り・絞り込み無しでは continueListHref(scope, path, startPage, loadedCount)');
+  assert.match(endCardBody, /: filtered \? filteredContinueHref\(\) : directoryHref\(\);/, '絞り込み中は filteredContinueHref()、それ以外は directoryHref() に倒す');
+  assert.doesNotMatch(endCardBody, /requestedPath\.length && !filtered/, '未解決の requestedPath を見る旧条件は残っていない');
+});
+
+test('feed.js(#403): start() の startPage は旧 ?cat= でも ?page= を効かせる（categoryRequested で判定）', () => {
+  assert.match(appJs, /startPage = categoryRequested \|\| filtered \? parsePage\(params\.get\('page'\)\) \?\? 1 : 1;/, 'startPage は categoryRequested || filtered のときだけ ?page= を読む');
+  assert.doesNotMatch(appJs, /startPage = requestedPath\.length \|\| filtered/, 'requestedPath だけを見る旧条件は残っていない');
+});
+
+test('feed.js(#403): loadSites のページ入口（pagedEntry と最初の塊の PAGE_SIZE 制限）は不変', () => {
+  const lsStart = appJs.indexOf('async function loadSites(q)');
+  assert.ok(lsStart >= 0, 'loadSites がある');
+  const loadSitesBody403 = appJs.slice(lsStart, appJs.indexOf('\n    }', lsStart));
+  assert.match(loadSitesBody403, /const pagedEntry = \(path\.length \|\| filtered\) && startPage > 1;/, 'pagedEntry は解決済み path か絞り込みがあり、開始ページが 2 以降のときだけ');
+  assert.match(loadSitesBody403, /query\.set\('limit', String\(pagedEntry && i === 0 \? PAGE_SIZE : Math\.min\(100, MAX_SITES - rows\.length\)\)\);/, '最初の塊だけ PAGE_SIZE（40 件）に絞り、以降はカーソルで最大 100 件ずつ読む');
+});
+
+test('feed.js(#403): loadMix のクエリに page は混ざらない（?page= は mix API に渡さない）', () => {
+  const lmStart = appJs.indexOf('async function loadMix()');
+  assert.ok(lmStart >= 0, 'loadMix がある');
+  const loadMixBody403 = appJs.slice(lmStart, appJs.indexOf('\n    }', lmStart));
+  assert.ok(loadMixBody403.includes("fetch('/api/feed-mix?' + query)"), '切り出し対象が loadMix 本体である');
+  assert.doesNotMatch(loadMixBody403, /page/, 'loadMix 本体に page の扱いは無い');
+});
+
+// resolveCategoryPath 本体を feed.js から抜き、requestedPath・params・categories を差し替えて node:vm で実行する（#323 の抽出と同じ方式）
+const resolvePathOf403 = (requestedPath, search, categories) => {
+  const start = appJs.indexOf('function resolveCategoryPath()');
+  assert.ok(start >= 0, 'resolveCategoryPath がある');
+  const src = appJs.slice(start, appJs.indexOf('\n  }', start) + '\n  }'.length);
+  const ctx = { requestedPath, params: new URLSearchParams(search), categories };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(src + '\nglobalThis.__f = resolveCategoryPath;', ctx);
+  return Array.from(ctx.__f()); // vm 側で作った配列をこちらの realm に移す
+};
+const CATS403 = [
+  { id: 'computing', parent_id: null, name_ja: 'コンピューティング', name_en: 'Computing' },
+  { id: 'programming', parent_id: 'computing', name_ja: 'プログラミング', name_en: 'Programming' },
+  { id: 'books', parent_id: null, name_ja: '本', name_en: 'Books' },
+];
+
+test('feed(#403): resolveCategoryPath は旧 ?cat= を id でも日本語名でも解決し、不明なら空にする', () => {
+  assert.deepEqual(resolvePathOf403([], '?cat=computing', CATS403), ['computing'], '?cat=<id> はその id に解決する');
+  assert.deepEqual(resolvePathOf403([], '?cat=コンピューティング', CATS403), ['computing'], '?cat=<name_ja> は id に解決する');
+  assert.deepEqual(resolvePathOf403([], '?cat=unknown', CATS403), [], '?cat=<不明> は解決できず空');
+  assert.deepEqual(resolvePathOf403([], '', CATS403), [], '指定が無ければ空');
+});
+
+test('feed(#403): resolveCategoryPath は通常形式で 1 段でも引けなければ解決全体を捨てる', () => {
+  assert.deepEqual(resolvePathOf403(['computing', 'programming'], '', CATS403), ['computing', 'programming'], '階層が全て引ければそのまま解決する');
+  assert.deepEqual(resolvePathOf403(['computing', 'bad'], '', CATS403), [], '?category=a&category=<bad> は途中まで引けても全体を空にする');
+  assert.deepEqual(resolvePathOf403(['computing'], '?cat=books', CATS403), ['computing'], '通常形式があるときは ?cat= を見ない');
+});

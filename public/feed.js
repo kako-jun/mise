@@ -273,11 +273,13 @@
     const row = document.createElement('div'); row.className = 'f-end-actions';
     const top = document.createElement('button'); top.type = 'button'; top.textContent = t('top'); top.addEventListener('click', () => { navTarget = 0; clearTimeout(navTimer); navTimer = setTimeout(() => { navTarget = null; }, 900); const c = go(0); if (c) c.focus({ preventScroll: true }); });
     row.append(top);
-    if (!requestedPath.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', async () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise:feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); if (reloadMix) { try { await reloadMix(); } catch (_) { loadFailed = true; } } renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
+    // 判定は解決済みの path を基準にする（旧 ?cat= リンクも通常形式と揃える。#403）
+    if (!path.length && sort === 'mix') { const re = document.createElement('button'); re.type = 'button'; re.className = 'f-quiet'; re.textContent = t('reshuffle'); re.addEventListener('click', async () => { seed = Math.random().toString(36).slice(2, 8); storage.sset('mise:feed-seed', seed); const url = new URL(location.href); url.searchParams.set('seed', seed); history.replaceState(null, '', url); if (reloadMix) { try { await reloadMix(); } catch (_) { loadFailed = true; } } renderList(); const c = go(0, true); if (c) c.focus({ preventScroll: true }); }); row.append(re); }
     body.append(h);
     if (loadFailed) { const note = mk('p'); note.textContent = t('noteFail'); body.append(note); }
     if (hasMore || loadFailed) {
-      const href = requestedPath.length && !filtered
+      // 続きリンクも解決済みの path を基準にする（旧 ?cat= リンクも通常形式と揃える。#403）
+      const href = path.length && !filtered
         ? globalThis.MiseFeedEntry.continueListHref(scope, path, startPage, loadedCount)
         : filtered ? filteredContinueHref() : directoryHref();
       const more = mk('a', 'f-continue', { href }); more.textContent = t('moreInList'); row.append(more);
@@ -609,7 +611,7 @@
     const { PAGE_SIZE, parsePage, scopeFromPath, validScope } = globalThis.MiseFeedEntry;
     const legacyScope = params.get('scope')?.toLowerCase();
     scope = !requestedPath.length && validScope(legacyScope) ? legacyScope : scopeFromPath(location.pathname);
-    startPage = requestedPath.length || filtered ? parsePage(params.get('page')) ?? 1 : 1;
+    startPage = categoryRequested || filtered ? parsePage(params.get('page')) ?? 1 : 1; // 旧 ?cat= リンクでも ?page= を効かせる（#403。通常形式との揃え）
     document.documentElement.lang = language;
     root = mk('div', 'feed-root'); root.id = 'feed';
     bar = mk('header', 'f-bar'); bar.setAttribute('role', 'banner');
