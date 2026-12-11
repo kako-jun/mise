@@ -148,8 +148,8 @@ def promo_hit(s):
 
 
 def sentence_like(s):
-    """A clause that reads as a sentence / slogan, not as a name."""
-    return bool(re.search(r"。|、.*、", s)) or s.endswith(("。", "、", "ください", "しよう", "探そう", "ませんか"))
+    """A clause that reads as a sentence / slogan, not as a name. Trailing ！？!?…〜」） after the ending does not hide it (ください！ is still sentence-like)."""
+    return bool(re.search(r"。|、.*、", s)) or s.rstrip("！？!?…〜」）").endswith(("。", "、", "ください", "しよう", "探そう", "ませんか"))
 
 
 def check_name(name):
@@ -205,10 +205,11 @@ ANCHOR_SUFFIX = SITE_TYPE + ("ウェブサイト", "webサイト", "web site", "
                              "公式ブログ", "official online shop", "official online store", "official shop")
 # A clause that is a location line, a product / service description or a catch-phrase: never a name candidate.
 _PITCH = tuple(re.compile(p) for p in (
-    r"(鎮座|所在|所在地|にあります|にあるお店|にある)$", r"(都|道|府|県|市|区|町|村)[^\s、。]{0,8}(にある|にあります|鎮座|に所在)",                                       # 新潟県加茂市鎮座 / 駅前にあります
-    r"^[぀-ヿ一-鿿]{1,8}(都|道|府|県)[぀-ヿ一-鿿]{0,8}(市|区|町|村|郡)[぀-ヿ一-鿿]{0,4}$",   # a bare prefecture + city
+    r"(鎮座|所在|所在地|にあります|にあるお店|にある)[！？!?…〜」）]*$", r"(都|道|府|県|市|区|町|村)[^\s、。]{0,8}(にある|にあります|鎮座|に所在)",                                       # 新潟県加茂市鎮座 / 駅前にあります
+    r"^[぀-ヿ一-鿿]{1,8}(都|道|府|県)[぀-ヿ一-鿿]{0,8}(市|区|町|村|郡)[぀-ヿ一-鿿]{0,4}[！？!?…〜」）]*$",   # a bare prefecture + city
     r"(を|で|に)(改善|解決|サポート|応援|支援|提供|販売|お届け|実現|創造|目指)(する|します|している|いたします|し)?",   # 〜を改善する 機能性表示食品
-    r"なら(ここ|当店|当社|当院|私たち)$", r"なら(お任せ|おまかせ)", r"[A-Za-z0-9一-鿿ァ-ヶ]ならば?[A-Za-z0-9一-鿿ァ-ヶ]{1,6}(へ|におまかせ)?$"))
+    r"なら(ここ|当店|当社|当院|私たち)[！？!?…〜」）]*$", r"なら(お任せ|おまかせ)", r"なら[^、。]{1,40}お(任せ|まかせ)[！？!?…〜」）]*$",   # 〜なら…お任せ, the shop's own name repeated in between
+    r"[A-Za-z0-9一-鿿ァ-ヶ]ならば?[A-Za-z0-9一-鿿ァ-ヶ]{1,6}(へ|におまかせ)?[！？!?…〜」）]*$"))
 
 
 def pitch_like(clause):
@@ -250,8 +251,14 @@ def generic_clause(clause, shared=False):
 
 
 # ---- derive_name: the plain, standard way to get a name out of a <title> (owner direction 2026-11-25, #273 / #167) ----------------------
-# NO choosing between segments. Split the title into segments, drop the boilerplate ones, drop repeats, keep the rest IN ORDER as far as
+# NO semantic choosing between segments. Split the title into segments, drop the boilerplate ones, drop repeats, keep the rest IN ORDER as far as
 # NAME_SOFT_MAX allows (cut only between segments). Never reorders, rewrites, translates or adds a word. Deterministic, no LLM, no I/O.
+# The one mechanical exception (#267): a joined result that check_name flags name_list, that is NOT a recognised Japanese / English
+# name pair, and that carries a substantial later segment (over NAME_SUBTITLE_MAX) which reads as a sentence / pitch falls back to the
+# first segment only: a name plus a subtitle / promotional clause is not the site's name. A name_list-only result (not name_too_long)
+# also falls back when it has three or more segments, sentence / pitch or not; over NAME_MAX the sentence / pitch character of a
+# substantial later segment is the ONLY route in — flagged long compounds whose later segments read as names or place / service-area
+# clauses are pinned kept-whole cases and stay as they are, as do compounds of short segments only.
 _DASHES = "–—―\\-−:：·"
 _SEG_SPLIT = re.compile(r"\s*[｜│┃|／/]\s*|\s+[" + _DASHES + r"]\s+")
 _D = "0-9０-９"
@@ -371,7 +378,16 @@ def derive_name(title, host=""):
     segment that does not fit ends the list); the first one always stays whole when it is at most NAME_LONG_MAX, else it is cut at the last
     、。）」 or space (none -> None). name_ja / name_en are set only when exactly ONE Japanese and ONE Latin-only segment remain and both read as short names
     (_short_ja_name / _short_en_name: 'brand + tag line' is not a translation pair; each = its segment
-    joined); otherwise they are None. Digit-only segments belong to neither."""
+    joined); otherwise they are None. Digit-only segments belong to neither.
+    One mechanical exception, with no semantic choosing (#267): when the joined name is flagged by check_name with name_list, the
+    name_ja / name_en pair is NOT set, and a later kept segment is substantial (over NAME_SUBTITLE_MAX), the name falls back to the
+    first kept segment only (name_ja / name_en recomputed for that single segment, so they come out None) — provided a substantial
+    later segment reads as a sentence / pitch (sentence_like / pitch_like), or the result is flagged name_list ONLY (not
+    name_too_long) and has three or more kept segments. Over NAME_MAX the sentence / pitch character is the only route in: a flagged
+    long compound whose substantial later segments read as names or place / service-area clauses stays whole (the leading segments
+    that fit in NAME_SOFT_MAX are pinned behaviour), as do a flagged name WITH a pair (a legitimate compound / bilingual name) and
+    compounds of short segments only. The fallback is applied once, never recursively, and a single-segment result is unaffected
+    by it."""
     shared = shared_service_host(host)
     seen, keep = set(), []
     for s, sep in split_segments(title):
@@ -398,10 +414,30 @@ def derive_name(title, host=""):
 
     def join(items):
         return "".join((sep if i else "") + s for i, (s, sep) in enumerate(items))
-    ja = [(s, sep) for s, sep in kept if _kind(s) == "ja"]
-    en = [(s, sep) for s, sep in kept if _kind(s) == "en"]
-    both = len(ja) == 1 and len(en) == 1 and _short_ja_name(ja[0][0]) and _short_en_name(en[0][0])
-    return {"name": join(kept), "name_ja": join(ja) if both else None, "name_en": join(en) if both else None}
+
+    def pair(items):
+        ja = [(s, sep) for s, sep in items if _kind(s) == "ja"]
+        en = [(s, sep) for s, sep in items if _kind(s) == "en"]
+        both = len(ja) == 1 and len(en) == 1 and _short_ja_name(ja[0][0]) and _short_en_name(en[0][0])
+        return (join(ja) if both else None), (join(en) if both else None)
+
+    name = join(kept)
+    name_ja, name_en = pair(kept)
+    # #267: a name_list-flagged name with no ja/en pair and a substantial later segment that reads as a sentence / pitch is a name
+    # plus a subtitle / promotional clause: the first segment only. The same holds for a name_list-only result (not name_too_long)
+    # of three or more segments, sentence / pitch or not; over NAME_MAX the sentence / pitch character is the only route in, so
+    # flagged long compounds whose later segments read as names or place / service-area clauses stay whole (pinned behaviour). A
+    # flagged name WITH a pair is a legitimate compound / bilingual name and stays whole, as does a compound of short segments
+    # only. Applied once, not recursively.
+    codes = check_name(name)
+    substantial = [s for s, _sep in kept[1:] if len(s) > NAME_SUBTITLE_MAX]
+    if (not (name_ja is not None and name_en is not None) and "name_list" in codes and substantial
+            and (any(sentence_like(s) or pitch_like(s) for s in substantial)
+                 or ("name_too_long" not in codes and len(kept) >= 3))):
+        kept = kept[:1]
+        name = join(kept)
+        name_ja, name_en = pair(kept)
+    return {"name": name, "name_ja": name_ja, "name_en": name_en}
 
 
 _CATCH_MARK = re.compile(r"[、。！？!?「」『』〜~…・]|なら|を|販売|購入|予約|情報|サイト|通販|サービス|ポータル|サポート|ご案内")
