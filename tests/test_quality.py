@@ -301,6 +301,20 @@ class DeriveNameFallbackTests(unittest.TestCase):
         self.assertEqual(derive('あ' * 30 + '｜山田屋商店へぜひ一度お越しください！'), ('あ' * 30, None, None))
         self.assertEqual(derive('あ' * 30 + '｜山田屋商店へぜひ一度お越しください'), ('あ' * 30, None, None))
 
+    def test_pitch_like_subtitle_ending_in_an_ellipsis_falls_back_over_name_max(self):
+        # the sibling _PITCH pattern なら(ここ|当店|…): a trailing … must not hide it either (2 segments, over NAME_MAX, so route (b) cannot fire)
+        self.assertEqual(derive('あ' * 30 + '｜住宅の修理・改修工事なら当店…'), ('あ' * 30, None, None))
+
+    def test_sentence_like_subtitle_ending_in_an_ellipsis_falls_back_over_name_max(self):
+        # sentence_like's ください ending: a trailing … must not hide it (2 segments, over NAME_MAX, so route (b) cannot fire).
+        # 'お気軽にお越しください…' alone is exactly 12 characters (not substantial), so the どうぞ twin is the substantial one.
+        self.assertEqual(derive('あ' * 30 + '｜どうぞお気軽にお越しください…'), ('あ' * 30, None, None))
+        self.assertEqual(derive('あ' * 30 + '｜山田屋商店へぜひ一度お越しください…'), ('あ' * 30, None, None))
+
+    def test_bare_place_name_subtitle_ending_in_an_ellipsis_falls_back_over_name_max(self):
+        # a substantial place-name segment (prefecture + city, 〜に鎮座) ending in …: pitch_like must still see it
+        self.assertEqual(derive('あ' * 30 + '｜千葉県君津市小糸地区に鎮座…'), ('あ' * 30, None, None))
+
     def test_substantial_precondition_over_name_max_twelve_vs_thirteen_sentence_route(self):
         t = 'あ' * 35 + '｜地域に学び、未来を創る。'
         self.assertEqual(derive(t), (t, None, None))                                                            # later segment exactly 12: not substantial
@@ -440,6 +454,14 @@ class PitchLikeTests(unittest.TestCase):
         self.assertTrue(q.pitch_like('東京都渋谷区！'))
         self.assertTrue(q.pitch_like('ABCならXYZへ！'))
 
+    def test_end_anchored_patterns_allow_trailing_ellipsis_and_other_closers(self):
+        self.assertTrue(q.pitch_like('住宅の修理・改修工事なら当店…'))
+        self.assertTrue(q.pitch_like('千葉県君津市…'))
+        self.assertTrue(q.pitch_like('修理なら山田屋にお任せ…'))
+        self.assertTrue(q.pitch_like('住宅の修理・改修工事なら当店〜'))
+        self.assertTrue(q.pitch_like('住宅の修理・改修工事なら当店」'))
+        self.assertTrue(q.pitch_like('住宅の修理・改修工事なら当店）'))
+
 
 class SentenceLikeTests(unittest.TestCase):
     """quality.sentence_like: trailing ！？!? after the ending does not hide a sentence-like clause."""
@@ -449,6 +471,11 @@ class SentenceLikeTests(unittest.TestCase):
         self.assertTrue(q.sentence_like('山田屋商店へぜひ一度お越しください'))
         self.assertTrue(q.sentence_like('みんなで探そう！'))
         self.assertFalse(q.sentence_like('山田屋商店'))
+
+    def test_endings_allow_trailing_ellipsis_and_other_closers(self):
+        self.assertTrue(q.sentence_like('お気軽にお越しください…'))
+        self.assertTrue(q.sentence_like('山田屋商店へぜひ一度お越しください〜'))
+        self.assertTrue(q.sentence_like('みんなで探そう…'))
 
 
 class DescriptionTests(unittest.TestCase):
