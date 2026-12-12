@@ -6,6 +6,7 @@ import io
 import json
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,6 +54,20 @@ class RecordingStore:
         self.delete_calls.append(key)
         if key in self.fail:
             raise self.fail[key]
+        return True
+
+
+class FakeToolR2Store:
+    """favicon / thumbnail の R2Store の差し替え。remote の伝播と、delete が組み立てるフラグを記録する。"""
+    instances = []
+
+    def __init__(self, remote=False, runner=None, **kw):
+        self.remote = remote
+        self.calls = []
+        FakeToolR2Store.instances.append(self)
+
+    def delete(self, name):
+        self.calls.append((name, '--remote' if self.remote else '--local'))
         return True
 
 
@@ -305,7 +320,8 @@ class R2SafetyGates(unittest.TestCase):
             rc, stdout, _ = run_main(['remove', '--site', 'a', '--apply', '--store', 'local',
                                       '--store-dir', d] + no_ledgers(d))
             self.assertEqual(rc, 0)
-            self.assertIn('deleted=2', stdout)
+            self.assertIn('deleted_or_absent=2', stdout)   # 保存先に無いキーも冪等に成功扱いなので deleted ではなく deleted_or_absent
+            self.assertNotIn('deleted=2', stdout)
             self.assertFalse(any((Path(d) / k).exists() for k in R.site_keys('a')))
 
     def test_dry_run_r2_needs_no_d1_done(self):
@@ -383,6 +399,22 @@ class InspectCannotDelete(unittest.TestCase):
         bad = R.WranglerLister(runner=lister_runner([], rc=1))
         with self.assertRaises(OSError):   # 黙って「孤児なし」にしない
             bad('icon/')
+
+    def test_wrangler_lister_timeout_becomes_oserror(self):
+        def timeout_runner(args):
+            raise subprocess.TimeoutExpired('wrangler', 300)   # OSError の仲間ではない
+        lister = R.WranglerLister(runner=timeout_runner)
+        with self.assertRaises(OSError):   # 文書どおりの契約(subprocess エラーは OSError に直す)
+            lister('icon/')
+
+    def test_local_store_delete_rejects_keys_outside_prefixes(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = R.LocalImageStore(d)
+            outside = Path(d).parent / 'outside.webp'
+            for key in ('other/x.webp', 'iconx/a.webp', '/icon/a.webp', '../outside.webp'):
+                with self.assertRaises(ValueError):
+                    store.delete(key)
+            self.assertFalse(outside.exists())
 
     def test_local_store_list_direct_files_only_sorted(self):
         with tempfile.TemporaryDirectory() as d:
@@ -512,8 +544,8 @@ class LedgerMarking(unittest.TestCase):
 
 class InputParsing(unittest.TestCase):
     """G. load_site_rows / load_keys の入力形式。"""
-    def load(self, d, text):
-        return R.load_site_rows(write(Path(d) / 'sites.txt', text))
+    def load(self, d, text, log=None):
+        return R.load_site_rows(write(Path(d) / 'sites.txt', text), log=log)
 
     def test_wrangler_json_shapes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -521,7 +553,9 @@ class InputParsing(unittest.TestCase):
             self.assertEqual(rows, [{'id': 'a', 'favicon_path': 'f.webp'}])
             self.assertEqual(self.load(d, json.dumps({'results': [{'id': 'b', 'thumb_path': 't.webp'}]})),
                              [{'id': 'b', 'thumb_path': 't.webp'}])
-            self.assertEqual([r['id'] for r in self.load(d, json.dumps([{'id': 'c'}, {'nope': 1}, {'id': 'd'}]))], ['c', 'd'])
+            logs = []
+            self.assertEqual([r['id'] for r in self.load(d, json.dumps([{'id': 'c'}, {'nope': 1}, {'id': 'd'}]), log=logs.append)], ['c', 'd'])
+            self.assertTrue(any('読み飛ばし 1 件' in l for l in logs))   # id の無い要素は黙って捨てず件数を出す
             self.assertEqual([r['id'] for r in self.load(d, json.dumps(['e', 'f']))], ['e', 'f'])
             self.assertEqual(self.load(d, json.dumps({'id': 'g', 'thumb_path': 't.webp'})), [{'id': 'g', 'thumb_path': 't.webp'}])
             self.assertEqual(self.load(d, json.dumps([{'results': []}, {'id': 'h'}])), [{'id': 'h'}])
@@ -529,9 +563,11 @@ class InputParsing(unittest.TestCase):
     def test_jsonl_skips_malformed_and_blank_lines(self):
         with tempfile.TemporaryDirectory() as d:
             text = '{"id": "a", "favicon_path": "x.webp"}\n{"id": broken\n\n{"id": "b"}\n'
-            rows = self.load(d, text)
+            logs = []
+            rows = self.load(d, text, log=logs.append)
             self.assertEqual([r['id'] for r in rows], ['a', 'b'])
             self.assertEqual(rows[0]['favicon_path'], 'x.webp')
+            self.assertTrue(any('読み飛ばし 1 件' in l for l in logs))   # 壊れた行の件数が見える(空行は数えない)
 
     def test_plain_text_one_id_per_line(self):
         with tempfile.TemporaryDirectory() as d:
@@ -544,8 +580,22 @@ class InputParsing(unittest.TestCase):
 
     def test_broken_whole_file_json_falls_back_to_line_mode(self):
         with tempfile.TemporaryDirectory() as d:
-            rows = self.load(d, '{"id": "a"\n{"id": "b"}\n')   # 全体としては壊れた JSON(現行挙動の固定)
+            logs = []
+            rows = self.load(d, '{"id": "a"\n{"id": "b"}\n', log=logs.append)   # 全体としては壊れた JSON(現行挙動の固定)
             self.assertEqual([r['id'] for r in rows], ['b'])
+            self.assertTrue(any('読み飛ばし 1 件' in l for l in logs))   # 壊れた 1 行目も読み飛ばしとして見える
+
+    def test_zero_rows_loaded_and_inspect_cli_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as d:
+            logs = []
+            self.assertEqual(self.load(d, '\n\n', log=logs.append), [])
+            self.assertTrue(any('読み込み 0 件' in l for l in logs))
+            sites = write(Path(d) / 'empty.txt', '{"id": broken\n')   # 全行壊れていて 0 件になる入力
+            keys = write(Path(d) / 'k.txt', 'icon/orphan.webp\n')
+            rc, stdout, stderr = run_main(['inspect', '--sites', sites, '--keys', keys])
+            self.assertEqual(rc, 2)   # 全キーを孤児と報告して 0 で終えたりしない
+            self.assertIn('サイト行が 0 件', stderr)
+            self.assertNotIn('orphan', stdout)
 
     def test_load_keys_text_and_json(self):
         with tempfile.TemporaryDirectory() as d:
@@ -559,6 +609,91 @@ class InputParsing(unittest.TestCase):
     def test_duplicate_site_rows_not_deduped_by_loader(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual([r['id'] for r in self.load(d, 'a\na\nb\n')], ['a', 'a', 'b'])   # 現行挙動の固定
+
+
+def make_two_site_ledgers(d):
+    """make_ledgers の台帳(a + other)に、もう 1 サイト b の行と印も足す。"""
+    fpath, tpath = make_ledgers(d, sid='a')
+    fdb = R.favicon.connect(fpath)
+    R.favicon.import_sites(fdb, [('b', 'https://b.example/')])
+    R.favicon._mark(fdb, 'b', 'local', 'hash.webp')
+    fdb.commit(); fdb.close()
+    tdb = R.thumbnail.connect(tpath)
+    R.thumbnail.import_sites(tdb, [('b', 'https://b.example/')])
+    R.thumbnail._mark(tdb, R.thumbnail.thumb_name('b'), 'local', 'th')
+    tdb.commit(); tdb.close()
+    return fpath, tpath
+
+
+class CliLevelFlows(unittest.TestCase):
+    """H. main の CLI レベルの流れ(--r2-remote の伝播 / 削除失敗時の終了コードと台帳範囲 / 台帳失敗時の記録)。"""
+    def test_r2_remote_flows_through_make_store_into_runner_flags(self):
+        for remote, flag in ((False, '--local'), (True, '--remote')):
+            FakeToolR2Store.instances = []
+            with tempfile.TemporaryDirectory() as d:
+                argv = ['remove', '--site', 'a', '--apply', '--store', 'r2', '--d1-done'] + no_ledgers(d)
+                if remote:
+                    argv.append('--r2-remote')
+                with mock.patch.object(R.favicon, 'R2Store', FakeToolR2Store), \
+                        mock.patch.object(R.thumbnail, 'R2Store', FakeToolR2Store):
+                    rc, stdout, _ = run_main(argv)
+            self.assertEqual(rc, 0)
+            self.assertIn('deleted_or_absent=2', stdout)
+            self.assertEqual(len(FakeToolR2Store.instances), 2)   # icon / thumb の各ツールの保存先
+            for inst in FakeToolR2Store.instances:
+                self.assertEqual(inst.remote, remote)   # --r2-remote が make_store 経由で各保存先へ届く
+                self.assertEqual(len(inst.calls), 1)
+                self.assertEqual(inst.calls[0][1], flag)
+
+    def test_cli_exit_1_on_delete_failure_and_failed_site_not_marked(self):
+        with tempfile.TemporaryDirectory() as d:
+            fpath, tpath = make_two_site_ledgers(d)
+            bad = R.site_keys('b')[0]   # b は icon だけ失敗する(サムネイルは消える)
+            store = RecordingStore(fail={bad: OSError('disk gone')})
+            with mock.patch.object(R, 'make_store', return_value=store):
+                rc, stdout, _ = run_main(['remove', '--site', 'a', '--site', 'b', '--apply', '--store', 'local',
+                                          '--favicon-db', fpath, '--thumbnail-db', tpath])
+            self.assertEqual(rc, 1)
+            self.assertIn('deleted_or_absent=3', stdout)
+            fdb = R.favicon.connect(fpath)
+            self.assertEqual(fdb.execute("SELECT exclude FROM favicons WHERE site_id='a'").fetchone()[0], 1)
+            self.assertEqual(fdb.execute("SELECT exclude FROM favicons WHERE site_id='b'").fetchone()[0], 0)   # 削除が一部でも失敗したサイトは台帳も除外にしない
+            fdb.close()
+            tdb = R.thumbnail.connect(tpath)
+            self.assertEqual(tdb.execute("SELECT exclude FROM thumbs WHERE site_id='b'").fetchone()[0], 0)
+            tdb.close()
+
+    def test_cli_no_ledger_marking_when_every_site_failed(self):
+        with tempfile.TemporaryDirectory() as d:
+            fpath, tpath = make_ledgers(d)
+            store = RecordingStore(fail={k: OSError('disk gone') for k in R.site_keys('a')})
+            with mock.patch.object(R, 'make_store', return_value=store):
+                rc, stdout, _ = run_main(['remove', '--site', 'a', '--apply', '--store', 'local',
+                                          '--favicon-db', fpath, '--thumbnail-db', tpath])
+            self.assertEqual(rc, 1)
+            self.assertIn('deleted_or_absent=0', stdout)
+            fdb = R.favicon.connect(fpath)
+            self.assertEqual(fdb.execute("SELECT exclude FROM favicons WHERE site_id='a'").fetchone()[0], 0)
+            fdb.close()
+
+    def test_cli_ledger_failure_after_deletion_keeps_the_record(self):
+        with tempfile.TemporaryDirectory() as d:
+            store_dir = Path(d) / 'media'
+            for key in R.site_keys('a'):
+                p = store_dir / key
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b'x')
+            bad = Path(d) / 'favicons.sqlite'
+            bad.write_bytes(b'this is not a sqlite file at all' * 4)   # 台帳が壊れていて除外処理が例外になる
+            rc, stdout, stderr = run_main(['remove', '--site', 'a', '--apply', '--store', 'local',
+                                           '--store-dir', str(store_dir),
+                                           '--favicon-db', str(bad), '--thumbnail-db', str(Path(d) / 'none.sqlite')])
+            self.assertEqual(rc, 1)   # 台帳の失敗は成功で握りつぶさない
+            self.assertIn('deleted_or_absent=2', stdout)   # 削除の要約は台帳処理より先に出ている
+            self.assertIn('台帳の除外に失敗', stderr)
+            self.assertIn('削除自体は済んでいる', stderr)   # 何が消えて何が残ったかが分かる
+            self.assertNotIn('Traceback', stderr)   # 生のトレースバックだけが記録になることはない
+            self.assertFalse(any((store_dir / k).exists() for k in R.site_keys('a')))   # 画像は実際に消えている
 
 
 if __name__ == '__main__':
