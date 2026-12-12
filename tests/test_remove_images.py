@@ -453,6 +453,23 @@ class InspectCannotDelete(unittest.TestCase):
             self.assertFalse(store.delete('icon/a.webp'))
             self.assertFalse(store.delete('icon/missing.webp'))
 
+    def test_local_store_list_rejects_traversal_prefixes_like_delete(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / 'media'
+            (root / 'icon').mkdir(parents=True)
+            (root / 'icon' / 'a.webp').write_bytes(b'a')
+            secret = root / 'secret.txt'          # icon/../ で届く、保存先ルート直下のファイル
+            secret.write_bytes(b'secret')
+            outside = Path(d) / 'outside.txt'     # ../ で届く、保存先ルートの外のファイル
+            outside.write_bytes(b'outside')
+            store = R.LocalImageStore(root)
+            for prefix in ('../', 'icon/../', 'icon/../../', 'thumb/./', 'icon//', '', 'other/'):
+                with self.assertRaises(ValueError, msg=prefix):
+                    store.list(prefix)
+            self.assertEqual(store.list('icon/'), ['icon/a.webp'])   # 正規の接頭辞はこれまでどおり列挙できる
+            self.assertEqual(secret.read_bytes(), b'secret')
+            self.assertEqual(outside.read_bytes(), b'outside')
+
 
 def make_ledgers(d, sid='a', label='local'):
     """両台帳に sid と other の行・印を用意し、(favicon_db, thumbnail_db) のパスを返す。"""
@@ -738,6 +755,31 @@ class CliLevelFlows(unittest.TestCase):
             fdb = R.favicon.connect(fpath)
             self.assertEqual(fdb.execute("SELECT exclude FROM favicons WHERE site_id='a'").fetchone()[0], 1)   # favicon 側の除外は実際に済んでいる
             fdb.close()
+            self.assertFalse(any((store_dir / k).exists() for k in R.site_keys('a')))
+
+    def test_cli_first_ledger_failure_names_both_ledgers_as_redo(self):
+        with tempfile.TemporaryDirectory() as d:
+            fpath, tpath = make_ledgers(d)
+            Path(fpath).write_bytes(b'this is not a sqlite file at all' * 4)   # 先行する favicon 台帳だけ壊す(thumbnail は未試行になる)
+            store_dir = Path(d) / 'media'
+            for key in R.site_keys('a'):
+                p = store_dir / key
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b'x')
+            rc, stdout, stderr = run_main(['remove', '--site', 'a', '--apply', '--store', 'local',
+                                           '--store-dir', str(store_dir),
+                                           '--favicon-db', fpath, '--thumbnail-db', tpath])
+            self.assertEqual(rc, 1)
+            self.assertIn('deleted_or_absent=2', stdout)
+            self.assertIn('失敗した台帳は favicon', stderr)
+            self.assertIn('済んでいる台帳はない', stderr)   # 先行台帳の失敗なので済んだ台帳は無い
+            self.assertIn('やり直しが要るのは favicon・thumbnail 台帳', stderr)   # 未試行の thumbnail もやり直しが要ると分かる
+            self.assertIn('全部をやり直しても安全', stderr)   # 冪等なので一括の再実行が安全だと分かる
+            self.assertNotIn('favicon 台帳についてサイト a だけ', stderr)   # 「favicon だけ」という不正確な言い方をしない
+            self.assertNotIn('Traceback', stderr)
+            tdb = R.thumbnail.connect(tpath)
+            self.assertEqual(tdb.execute("SELECT exclude FROM thumbs WHERE site_id='a'").fetchone()[0], 0)   # thumbnail は実際に未処理
+            tdb.close()
             self.assertFalse(any((store_dir / k).exists() for k in R.site_keys('a')))
 
 
