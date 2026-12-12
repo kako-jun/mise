@@ -24,8 +24,9 @@ thumbnail.thumb_name を使う(このスクリプトでは再実装しない)。
 旧キーを数えるだけで R2 を一覧しない)ため、このスクリプトにだけ WranglerLister を足す。lister は差し替え可能で、
 テストは偽の lister / 偽の保存先 / ローカルディレクトリで完結する。
 
-実行: uv run python3 scripts/requests/remove_images.py remove --site <id> [--out f.sql] [--apply --d1-done [--r2-remote]]
-      uv run python3 scripts/requests/remove_images.py inspect --sites sites.json [--keys keys.txt | --store local --store-dir var/media]
+実行: uv run python3 scripts/requests/remove_images.py remove --site <id> [--out f.sql] [--apply [--store local --store-dir <dir>] | --apply --store r2 --d1-done [--r2-remote]]
+      uv run python3 scripts/requests/remove_images.py inspect --sites sites.json [--keys keys.txt | --store local --store-dir var/media | --store r2 [--r2-remote]]
+      (--d1-done は --store r2 の --apply のときだけ必須。--store local の --apply には要らない)
 """
 import argparse
 import json
@@ -74,6 +75,8 @@ class LocalImageStore:
         self.root = Path(root)
 
     def delete(self, key):
+        if not key.startswith(PREFIXES):   # R2ImageStore.delete と同じガード(対象外キーで保存先ルートの外へ出ない)
+            raise ValueError(f'対象外のキー: {key}')
         f = self.root / key
         if f.is_file():
             f.unlink(); return True
@@ -92,20 +95,31 @@ class WranglerLister:
     実体は `runner(args) -> (終了コード, 標準出力)` で差し替える。既定の runner は `npx wrangler r2 object list
     <bucket>/<prefix> ...` を呼び、出力行からキーらしい行だけ拾う形にしてあるが、wrangler の版によっては
     object の一覧サブコマンド自体が無い。その場合は終了コード非 0 で OSError にする(黙って「孤児なし」にしない)。
-    手元で完結させる・別手段(S3 互換 API 等)で一覧が取れる場合は、--keys で一覧そのものを渡すか lister を差し替える。"""
+    subprocess のエラー(タイムアウト等。OSError の仲間ではない)も OSError に直して投げる。
+    手元で完結させる・別手段(S3 互換 API 等)で一覧が取れる場合は、--keys で一覧そのものを渡すか lister を差し替える。
+
+    残る前提(正直な留保): 一覧のパースは「1 行に裸のキーが 1 本」という、想定した wrangler の出力形式に依存する。
+    実際の形式が違えば、孤児でないキーを孤児と報告したり(誤検出)、キーを見落としたりしうる。
+    形式に確信が持てないときは --keys で一覧そのものを渡すか、ローカルの保存先で点検するほうが確実。"""
     def __init__(self, bucket=R2_BUCKET, remote=False, runner=None, cwd=None):
         self.bucket = bucket; self.remote = remote; self.cwd = cwd or ROOT
         self.runner = runner or self._run
 
     def _run(self, args):
         import shutil
-        p = subprocess.run([shutil.which('npx') or 'npx', 'wrangler'] + args,
-                           cwd=self.cwd, capture_output=True, text=True, timeout=300)
+        try:
+            p = subprocess.run([shutil.which('npx') or 'npx', 'wrangler'] + args,
+                               cwd=self.cwd, capture_output=True, text=True, timeout=300)
+        except subprocess.SubprocessError as e:   # TimeoutExpired 等は OSError ではないので、契約どおり OSError に直す
+            raise OSError(f'wrangler の実行に失敗: {type(e).__name__}') from e
         return p.returncode, p.stdout
 
     def __call__(self, prefix):
         flag = '--remote' if self.remote else '--local'
-        rc, out = self.runner(['r2', 'object', 'list', f'{self.bucket}/{prefix}', flag])
+        try:
+            rc, out = self.runner(['r2', 'object', 'list', f'{self.bucket}/{prefix}', flag])
+        except subprocess.SubprocessError as e:   # 差し替えた runner が subprocess エラーを投げた場合も同じ契約にする
+            raise OSError(f'wrangler の実行に失敗: {type(e).__name__}') from e
         if rc != 0:
             raise OSError(f'wrangler r2 object list が失敗(終了コード {rc})。この wrangler では一覧が取れない場合は --keys で一覧を渡す')
         return [ln.strip() for ln in out.splitlines() if ln.strip().startswith(prefix)]
@@ -149,8 +163,11 @@ def _dedupe(ids):
 # ---- remove ----
 
 def remove_images(store, site_ids, apply=False, log=print):
-    """手順 ②: 各サイトの icon/thumb の 2 本を保存先から消す。戻り: (消した件数, 失敗したキーのリスト)。
-    dry-run では計画だけ出して何も消さない。1 本の失敗で全体は止めない(残りは消し、失敗は呼び出し側が終了コードで示す)。"""
+    """手順 ②: 各サイトの icon/thumb の 2 本を保存先から消す。戻り: (処理した件数, 失敗したキーのリスト)。
+    処理した件数には、保存先に無くて delete が False を返したキーも含む(無いものを消すのは冪等な成功扱い。
+    そのため件数の表示名は deleted ではなく deleted_or_absent)。
+    dry-run では計画だけ出して何も消さない。1 本の失敗で全体は止めないのは OSError のときだけ
+    (残りは消し、失敗は呼び出し側が終了コードで示す)。OSError 以外の例外はそのまま伝播して全体を止める。"""
     n = 0; failed = []
     for sid in site_ids:
         for key in site_keys(sid):
@@ -196,12 +213,15 @@ def plan_text(site_ids, sql):
 
 # ---- inspect(報告のみ。消す経路は無い) ----
 
-def load_site_rows(path):
+def load_site_rows(path, log=None):
     """運営者が渡す「存在するサイト」の入力を読む。戻り: 行のリスト(dict。id / favicon_path / thumb_path を持ちうる)。
     形式: wrangler d1 execute --json の出力([{results:[...]}] / {results:[...]} / 行の配列)、JSONL(1 行 1 オブジェクト)、
-    1 行 1 id のテキスト。rekey.py の D1 スナップショットの読み方と同じ流儀。"""
+    1 行 1 id のテキスト。rekey.py の D1 スナップショットの読み方と同じ流儀。
+    id の無い行・壊れた行は読み飛ばすが、黙って捨てずに読み飛ばした件数を log に出す
+    (入力が壊れていて行が 0 件になったのに「全キーが孤児」と誤読する事故を防ぐため)。"""
     text = Path(path).read_text(encoding='utf-8')
     rows = []
+    dropped = 0
     stripped = text.strip()
     if stripped.startswith(('[', '{')):
         try:
@@ -213,12 +233,20 @@ def load_site_rows(path):
                 data = [data]
             for part in data if isinstance(data, list) else []:
                 if isinstance(part, dict) and isinstance(part.get('results'), list):
-                    rows += part['results']
-                elif isinstance(part, dict):
+                    for r in part['results']:
+                        if isinstance(r, dict) and r.get('id'):
+                            rows.append(r)
+                        else:
+                            dropped += 1
+                elif isinstance(part, dict) and part.get('id'):
                     rows.append(part)
-                elif isinstance(part, str):
+                elif isinstance(part, str) and part:
                     rows.append({'id': part})
-            return [r for r in rows if isinstance(r, dict) and r.get('id')]
+                else:
+                    dropped += 1
+            if log is not None:
+                log(f'load_sites\t読み込み {len(rows)} 件 / 読み飛ばし {dropped} 件')
+            return rows
     for line in text.splitlines():
         line = line.strip()
         if not line:
@@ -227,11 +255,20 @@ def load_site_rows(path):
             try:
                 r = json.loads(line)
             except ValueError:
+                dropped += 1
                 continue
             if isinstance(r, dict) and r.get('id'):
                 rows.append(r)
+            else:
+                dropped += 1
         else:
-            rows.append({'id': line.split(',')[0].strip()})   # CSV の先頭列も id として受ける
+            sid = line.split(',')[0].strip()   # CSV の先頭列も id として受ける
+            if sid:
+                rows.append({'id': sid})
+            else:
+                dropped += 1
+    if log is not None:
+        log(f'load_sites\t読み込み {len(rows)} 件 / 読み飛ばし {dropped} 件')
     return rows
 
 
@@ -340,14 +377,25 @@ def main(argv=None):
         store = make_store(a)
         n, failed = remove_images(store, ids, a.apply)
         if a.apply:
-            mark_ledgers_excluded(ids, store.label, a.favicon_db, a.thumbnail_db)
-            print(f'deleted={n}')
+            print(f'deleted_or_absent={n}')   # 削除の記録は台帳処理より先に出す(台帳で失敗しても記録が残るように)
+            failed_keys = set(failed)
+            ok_ids = [sid for sid in ids if not any(k in failed_keys for k in site_keys(sid))]   # 2 本とも消えたサイトだけ台帳も除外にする
+            if ok_ids:
+                try:
+                    mark_ledgers_excluded(ok_ids, store.label, a.favicon_db, a.thumbnail_db)
+                except Exception as e:
+                    print(f'台帳の除外に失敗した(画像の削除自体は済んでいる: deleted_or_absent={n}、台帳未処理のサイト {", ".join(ok_ids)})。'
+                          f'台帳を直してから、除外だけをやり直すこと: {type(e).__name__}: {e}', file=sys.stderr)
+                    return 1
         else:
             print(f'[dry-run] 消すキー {len(ids) * 2} 件(--apply で実行。R2 は --d1-done も要る。本番は --r2-remote も明示)')
         return 1 if failed else 0
 
     # inspect
-    rows = load_site_rows(a.sites)
+    rows = load_site_rows(a.sites, log=lambda m: print(m, file=sys.stderr))
+    if not rows:
+        print('inspect: サイト行が 0 件のため点検できない(--sites の内容を確認する。このまま点検すると全キーが孤児になってしまう)', file=sys.stderr)
+        return 2
     lines = []
     if a.keys:
         orphans = inspect(load_keys(a.keys), rows, log=lines.append)
