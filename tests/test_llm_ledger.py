@@ -14,10 +14,11 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-for sub in ("scripts/llm", "scripts/pipeline"):
+for sub in ("scripts/llm", "scripts/pipeline", "scripts/enrich"):
     sys.path.insert(0, os.path.join(ROOT, sub))
 
 import counts_check  # noqa: E402
+import publish_stage  # noqa: E402
 import export_approved_sql  # noqa: E402
 import export_candidates  # noqa: E402
 import export_sites  # noqa: E402
@@ -759,6 +760,415 @@ class ExportTests(Base):
             self.assertEqual(export_approved_sql.main(["--db", self.path("none.sqlite"), "--out", self.sqlpath]), 1)
             c = sqlite3.connect(self.path("bare.sqlite")); c.execute("CREATE TABLE frontier (key TEXT)"); c.close()
             self.assertEqual(export_approved_sql.main(["--db", self.path("bare.sqlite"), "--out", self.sqlpath]), 1)
+
+
+class _FakeD1:
+    """Minimal media_online-style client on a real-migrations SQLite DB, for the enrich publish path (V5).
+    Mirrors tests/test_enrich_publish_stage.py's FakeD1: batch is ONE transaction, >100 params fails."""
+
+    def __init__(self, db):
+        self.db = db
+        self.db.isolation_level = None  # autocommit, like the enrich harness: batch() drives BEGIN/COMMIT itself
+        self.db.row_factory = sqlite3.Row
+
+    def _exec(self, sql, params):
+        params = list(params)
+        if len(params) > 100:
+            raise RuntimeError("too many SQL variables")
+        try:
+            return [dict(r) for r in self.db.execute(sql, params).fetchall()]
+        except sqlite3.Error as e:
+            raise RuntimeError(str(e))
+
+    def query(self, sql, params=()):
+        return self._exec(sql, params)
+
+    def batch(self, statements):
+        self.db.execute("BEGIN")
+        try:
+            out = [self._exec(s, p) for s, p in statements]
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+        self.db.execute("COMMIT")
+        return out
+
+
+class NightlyMediaJobsTests(Base):
+    """#176 viewpoints for the media-job safety net statements() appends to the nightly export.
+    The basic no-trigger-chain case is covered by
+    ExportTests.test_export_creates_media_jobs_even_when_the_trigger_chain_creates_none."""
+
+    URLS = {"alpha.example": "https://alpha.example/", "adultsite.example": "https://adultsite.example/",
+            "o'brien.example": "https://o'brien.example/", "gamma.example": "https://gamma.example/"}
+    # The claim statement of scripts/media_online.py run_kind, copied verbatim (only the
+    # favicon_path/thumb_path column is substituted, exactly as run_kind does).
+    CLAIM = ("UPDATE site_media_jobs SET lease_owner=?,lease_until=? WHERE rowid IN ("
+             "SELECT j.rowid FROM site_media_jobs j JOIN sites s ON s.id=j.site_id "
+             "WHERE j.kind=? AND j.excluded=0 AND j.state IN ('pending','failed','none') "
+             "AND (j.kind!='thumbnail' OR j.eligible=1) "
+             "AND (j.next_retry_at IS NULL OR j.next_retry_at<=?) AND s.{column} IS NULL "
+             "AND (j.lease_until IS NULL OR j.lease_until<=?) ORDER BY COALESCE(j.next_retry_at,''),j.site_id LIMIT ?) "
+             "RETURNING identity_key,site_id")
+    NOW = "2026-01-01T00:00:00Z"
+    LEASE_UNTIL = "2026-01-01T00:20:00Z"  # NOW + the 20 minutes of run_kind
+
+    def setUp(self):
+        super().setUp()
+        self.add("alpha.example", title="  Alpha   Site  ")
+        self.add("adultsite.example", title="Explicit title", adult="yes")
+        self.add("o'brien.example", title="O'Brien's page")
+        outs = {"alpha.example": out_pass(), "adultsite.example": out_pass(adult={"value": "yes", "evidence_quote": "活動の記録を公開しています"}),
+                "o'brien.example": out_pass(tags=["it's"]), "beta.example": out_pass(), "gamma.example": out_pass(), "delta.example": out_reject()}
+        self.imp(self.write_pipeline(outs))
+        review_state.set_state(self.db, ["alpha.example", "adultsite.example", "o'brien.example", "gamma.example"], "approved")
+        self.sqlpath = self.path("out.sql")
+        self.dbp = os.path.join(self.dir, "f.sqlite")
+
+    def export(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(export_approved_sql.main(["--db", self.dbp, "--out", self.sqlpath]), 0)
+        return read(self.sqlpath)
+
+    def target(self):
+        t = export_sites.load_db(ROOT)
+        self.addCleanup(t.close)
+        return t
+
+    def drop_triggers(self, t):
+        for trig in ("sites_media_jobs_ai", "sites_media_jobs_au", "sites_progress_ai"):
+            t.execute(f"DROP TRIGGER {trig}")
+
+    def site(self, t, url):
+        return t.execute("SELECT * FROM sites WHERE url=?", (url,)).fetchone()
+
+    def jobs(self, t, sid):
+        return {r[0]: r[1:] for r in t.execute(
+            "SELECT kind,identity_key,state,eligible,asset_key FROM site_media_jobs WHERE site_id=?", (sid,))}
+
+    def approve_new(self, key, out, name="rx.json", **cols):
+        self.add(key, **cols)
+        self.imp(self.write_pipeline({key: out}, name=name))
+        review_state.set_state(self.db, [key], "approved")
+
+    def claim(self, t, kind, owner, limit):
+        col = "favicon_path" if kind == "favicon" else "thumb_path"
+        return t.execute(self.CLAIM.format(column=col),
+                         (owner, self.LEASE_UNTIL, kind, self.NOW, self.NOW, limit)).fetchall()
+
+    # V1: triggers intact (production shape), applied twice.
+    def test_v1_triggers_intact_double_apply_two_jobs_per_site_keyed_on_progress_key(self):
+        t = self.target()
+        sql = self.export()
+        t.executescript(sql)
+        total = t.execute("SELECT count(*) FROM site_media_jobs").fetchone()[0]
+        t.executescript(sql)
+        self.assertEqual(t.execute("SELECT count(*) FROM site_media_jobs").fetchone()[0], total)
+        for key, url in self.URLS.items():
+            row = t.execute("SELECT id,progress_key FROM sites WHERE url=?", (url,)).fetchone()
+            self.assertIsNotNone(row, key)
+            sid, pkey = row
+            self.assertIsNotNone(pkey, key)
+            jobs = self.jobs(t, sid)
+            self.assertEqual(set(jobs), {"favicon", "thumbnail"}, key)
+            for kind, (ident, _state, _elig, _asset) in jobs.items():
+                self.assertEqual(ident, pkey, (key, kind))
+        ob = self.site(t, "https://o'brien.example/")
+        for ident, *_ in self.jobs(t, ob[0]).values():
+            self.assertEqual(ident, "o'brien.example/")
+        adult = self.site(t, "https://adultsite.example/")
+        aj = self.jobs(t, adult[0])
+        self.assertEqual(aj["thumbnail"][1:3], ("excluded", 0))
+        self.assertEqual(aj["favicon"][1:3], ("pending", 1))
+
+    # V2: claimability through the real claim statement of media_online.run_kind.
+    def test_v2_jobs_are_claimable_by_the_real_claim_statement(self):
+        t = self.target()
+        self.drop_triggers(t)
+        t.executescript(self.export())
+        sids = {k: self.site(t, u)[0] for k, u in self.URLS.items()}
+        # fresh-job defaults, before any claim (exclusion rides on state/eligible only)
+        for sid in sids.values():
+            for r in t.execute("SELECT excluded,next_retry_at,lease_owner,lease_until,attempts FROM site_media_jobs WHERE site_id=?", (sid,)):
+                self.assertEqual(r, (0, None, None, None, 0))
+        adult_thumb = t.execute("SELECT excluded FROM site_media_jobs WHERE site_id=? AND kind='thumbnail'",
+                                (sids["adultsite.example"],)).fetchone()
+        self.assertEqual(adult_thumb[0], 0)
+        # one claim per kind with a limit beyond the table size (run_kind's own shape); the target DB
+        # also holds the migrations' seed sites, so the assertions are scoped to the exported sites
+        exported = set(sids.values())
+        claimed = {kind: [r for r in self.claim(t, kind, "owner-1", 100000) if r[1] in exported]
+                   for kind in ("favicon", "thumbnail")}
+        self.assertEqual(set(claimed["favicon"]),
+                         {(f"{k}/", sids[k]) for k in self.URLS})
+        self.assertEqual(set(claimed["thumbnail"]),
+                         {(f"{k}/", sids[k]) for k in self.URLS if k != "adultsite.example"})
+        # the claim orders by site_id, so among the exported sites alpha's thumbnail is claimed first
+        self.assertEqual(claimed["thumbnail"][0], ("alpha.example/", sids["alpha.example"]))
+        self.assertIn(("alpha.example/", sids["alpha.example"]), claimed["favicon"])
+        for kind in ("favicon", "thumbnail"):
+            self.assertEqual(
+                t.execute("SELECT lease_owner,lease_until FROM site_media_jobs WHERE site_id=? AND kind=?",
+                          (sids["alpha.example"], kind)).fetchone(), ("owner-1", self.LEASE_UNTIL))
+        # everything claimable is leased now: a different owner gets nothing
+        for kind in ("favicon", "thumbnail"):
+            self.assertEqual(self.claim(t, kind, "owner-2", 10), [])
+        # the adult thumbnail was never claimed and stays unleased
+        self.assertEqual(
+            t.execute("SELECT state,eligible,lease_owner,lease_until FROM site_media_jobs WHERE site_id=? AND kind='thumbnail'",
+                      (sids["adultsite.example"],)).fetchone(), ("excluded", 0, None, None))
+        # the adult favicon WAS claimed
+        self.assertEqual(
+            t.execute("SELECT lease_owner,lease_until FROM site_media_jobs WHERE site_id=? AND kind='favicon'",
+                      (sids["adultsite.example"],)).fetchone(), ("owner-1", self.LEASE_UNTIL))
+
+    # V3: re-export preserves the state a media run has already written.
+    def test_v3_reexport_preserves_mutated_job_state_and_the_site_row(self):
+        t = self.target()
+        self.drop_triggers(t)
+        sql = self.export()
+        t.executescript(sql)
+        sid = self.site(t, "https://alpha.example/")[0]
+        t.execute("UPDATE site_media_jobs SET state='ok',asset_key='icon/<x>.webp',content_hash='h',attempts=3,"
+                  "last_checked_at='2026-01-02T00:00:00Z' WHERE site_id=? AND kind='favicon'", (sid,))
+        t.execute("UPDATE site_media_jobs SET state='failed',attempts=2,consecutive_failures=2,last_error='boom',"
+                  "next_retry_at='2999-01-01T00:00:00Z' WHERE site_id=? AND kind='thumbnail'", (sid,))
+        site_before = self.site(t, "https://alpha.example/")
+        cats_before = t.execute("SELECT category_id FROM site_categories WHERE site_id=?", (sid,)).fetchall()
+        tags_before = t.execute("SELECT label_ja,label_en FROM site_tags WHERE site_id=? ORDER BY label_en", (sid,)).fetchall()
+        self.assertTrue(cats_before and tags_before)
+        t.executescript(sql)
+        self.assertEqual(t.execute("SELECT count(*) FROM site_media_jobs WHERE site_id=?", (sid,)).fetchone()[0], 2)
+        self.assertEqual(
+            t.execute("SELECT state,asset_key,content_hash,attempts,last_checked_at FROM site_media_jobs WHERE site_id=? AND kind='favicon'",
+                      (sid,)).fetchone(), ("ok", "icon/<x>.webp", "h", 3, "2026-01-02T00:00:00Z"))
+        self.assertEqual(
+            t.execute("SELECT state,attempts,consecutive_failures,last_error,next_retry_at,eligible FROM site_media_jobs WHERE site_id=? AND kind='thumbnail'",
+                      (sid,)).fetchone(), ("failed", 2, 2, "boom", "2999-01-01T00:00:00Z", 1))
+        self.assertEqual(self.site(t, "https://alpha.example/"), site_before)
+        self.assertEqual(t.execute("SELECT category_id FROM site_categories WHERE site_id=?", (sid,)).fetchall(), cats_before)
+        self.assertEqual(t.execute("SELECT label_ja,label_en FROM site_tags WHERE site_id=? ORDER BY label_en", (sid,)).fetchall(), tags_before)
+
+    # V4: a site that already has its images gets 'ok' jobs pointing at them, never claimable ones.
+    def test_v4_site_with_existing_images_gets_ok_jobs_that_are_not_claimable(self):
+        t = self.target()
+        self.drop_triggers(t)
+        sid = export_approved_sql.site_id("alpha.example")
+        t.execute("INSERT INTO sites(id,url,name,description_ja,favicon_path,thumb_path,adult_content) "
+                  "VALUES(?,'https://alpha.example/','Alpha','説明','icon/alpha.webp','thumb/alpha.webp',0)", (sid,))
+        t.executescript(self.export())
+        self.assertEqual(t.execute("SELECT count(*) FROM sites WHERE url='https://alpha.example/'").fetchone()[0], 1)
+        self.assertEqual(t.execute("SELECT favicon_path,thumb_path FROM sites WHERE id=?", (sid,)).fetchone(),
+                         ("icon/alpha.webp", "thumb/alpha.webp"))
+        jobs = self.jobs(t, sid)
+        self.assertEqual(jobs, {"favicon": ("alpha.example/", "ok", 1, "icon/alpha.webp"),
+                                "thumbnail": ("alpha.example/", "ok", 1, "thumb/alpha.webp")})
+        for kind in ("favicon", "thumbnail"):
+            self.assertNotIn((jobs[kind][0], sid), self.claim(t, kind, "owner-1", 50))
+
+    def test_v4_partial_only_favicon_path_set(self):
+        t = self.target()
+        self.drop_triggers(t)
+        sid = export_approved_sql.site_id("alpha.example")
+        t.execute("INSERT INTO sites(id,url,name,description_ja,favicon_path,adult_content) "
+                  "VALUES(?,'https://alpha.example/','Alpha','説明','icon/alpha.webp',0)", (sid,))
+        t.executescript(self.export())
+        jobs = self.jobs(t, sid)
+        self.assertEqual(jobs["favicon"], ("alpha.example/", "ok", 1, "icon/alpha.webp"))
+        self.assertEqual(jobs["thumbnail"], ("alpha.example/", "pending", 1, None))
+
+    # V5: the same host through the enrich publish path and the nightly export, in both orders.
+    def enrich_alpha(self, d1):
+        row = dict(identity_key="alpha.example/", frontier_key="alpha.example", host="alpha.example",
+                   url="https://alpha.example/", final_url="https://alpha.example/", title="Alpha Page",
+                   description_ja="アルファの個人サイト。", description_en="Personal site of Alpha.",
+                   categories=json.dumps(["libraries"]), tags=json.dumps(["猫|cat", "犬|dog"]),
+                   adult="no", country_code="JP", region_code="JP-13", spam_verdict="pass",
+                   last_fetched_at="2026-11-24T11:26:33+00:00", review_state="approved")
+        cols = ",".join(row)
+        d1.db.execute(f"INSERT INTO url_candidates ({cols}) VALUES ({','.join('?' * len(row))})", list(row.values()))
+        d1.db.execute("INSERT INTO url_progress(identity_key,url,state) VALUES('alpha.example/','https://alpha.example/','approved') "
+                      "ON CONFLICT(identity_key) DO UPDATE SET state='approved'")
+
+    def job_snapshot(self, db, sid):
+        return db.execute("SELECT identity_key,kind,state,eligible,asset_key,attempts FROM site_media_jobs "
+                          "WHERE site_id=? ORDER BY kind", (sid,)).fetchall()
+
+    def test_v5_enrich_then_nightly_and_nightly_then_enrich_agree(self):
+        sid = export_approved_sql.site_id("alpha.example")
+        self.assertEqual(publish_stage.site_id("alpha.example"), sid)  # both paths derive the same site id
+        sql = self.export()
+        # order 1: enrich publish first, nightly export second
+        d1 = _FakeD1(export_sites.load_db(ROOT))
+        self.addCleanup(d1.db.close)
+        self.enrich_alpha(d1)
+        res = publish_stage.run(d1, limit=50, apply=True, log=lambda *a: None)
+        self.assertEqual(res["published"], 1, res)
+        snap = self.job_snapshot(d1.db, sid)
+        self.assertEqual(len(snap), 2)
+        d1.db.executescript(sql)
+        self.assertEqual(d1.db.execute("SELECT count(*) FROM sites WHERE url='https://alpha.example/'").fetchone()[0], 1)
+        self.assertEqual(self.job_snapshot(d1.db, sid), snap)
+        # order 2: nightly export first, enrich publish second
+        d2 = _FakeD1(export_sites.load_db(ROOT))
+        self.addCleanup(d2.db.close)
+        d2.db.executescript(sql)
+        snap = self.job_snapshot(d2.db, sid)
+        self.assertEqual(len(snap), 2)
+        self.enrich_alpha(d2)
+        res = publish_stage.run(d2, limit=50, apply=True, log=lambda *a: None)
+        self.assertEqual((res["published"], res["already_listed"]), (0, 1), res)
+        self.assertEqual(d2.db.execute("SELECT count(*) FROM sites WHERE url='https://alpha.example/'").fetchone()[0], 1)
+        self.assertEqual(self.job_snapshot(d2.db, sid), snap)
+
+    def test_v5_publish_stage_media_and_state_still_emits_its_own_safety_net(self):
+        """The enrich path was NOT changed by #176: media_and_state for a new site still emits its two
+        INSERT OR IGNORE statements keyed on progress_key IS NOT NULL / the path IS NULL."""
+        p = {"id": "fr-x", "keys": ["alpha.example"], "pkey": "alpha.example/",
+             "identity_key": "alpha.example/", "adult": None}
+        stmts = [s for s, _params in publish_stage.media_and_state(p)]
+        media = [s for s in stmts if "site_media_jobs" in s]
+        self.assertEqual(len(media), 2)
+        for s in media:
+            self.assertIn("INSERT OR IGNORE INTO site_media_jobs", s)
+            self.assertIn("progress_key IS NOT NULL", s)
+        self.assertIn("favicon_path IS NULL", media[0])
+        self.assertIn("thumb_path IS NULL", media[1])
+
+    # V6a: an adult site that already has a thumbnail keeps it, but the job stays ineligible.
+    def test_v6a_adult_site_with_thumb_path_gets_ok_but_ineligible_thumbnail_job(self):
+        t = self.target()
+        self.drop_triggers(t)
+        sid = export_approved_sql.site_id("adultsite.example")
+        t.execute("INSERT INTO sites(id,url,name,description_ja,thumb_path,adult_content) "
+                  "VALUES(?,'https://adultsite.example/','adultsite.example','説明','thumb/adult.webp',1)", (sid,))
+        t.executescript(self.export())  # the trailing backfill is part of the file: it must change neither job
+        jobs = self.jobs(t, sid)
+        self.assertEqual(jobs["thumbnail"], ("adultsite.example/", "ok", 0, "thumb/adult.webp"))
+        self.assertEqual(jobs["favicon"], ("adultsite.example/", "pending", 1, None))
+
+    # V6b: adult=unknown exports adult_content NULL; the trailing backfill makes the thumbnail eligible.
+    def test_v6b_unknown_adult_classification_leaves_thumbnail_pending_and_eligible(self):
+        self.db.execute("UPDATE llm_judgement SET adult='unknown' WHERE key='gamma.example'")
+        self.db.commit()
+        t = self.target()
+        self.drop_triggers(t)
+        t.executescript(self.export())
+        g = self.site(t, "https://gamma.example/")
+        self.assertIsNone(t.execute("SELECT adult_content FROM sites WHERE id=?", (g[0],)).fetchone()[0])
+        jobs = self.jobs(t, g[0])
+        self.assertEqual(jobs["thumbnail"][1:3], ("pending", 1))
+        self.assertEqual(jobs["favicon"][1:3], ("pending", 1))
+
+    # V7: identity keys for non-trivial URLs, and a pre-set progress_key wins (COALESCE order).
+    def test_v7_identity_keys_for_path_and_www_port_urls(self):
+        self.approve_new("sub.example/a", out_pass(), name="r-path.json", final_url="https://sub.example/a/")
+        self.approve_new("port.example", out_pass(), name="r-port.json", final_url="https://www.port.example:443/")
+        t = self.target()
+        self.drop_triggers(t)
+        t.executescript(self.export())
+        sub = self.site(t, "https://sub.example/a/")
+        self.assertEqual({r[0] for r in t.execute("SELECT identity_key FROM site_media_jobs WHERE site_id=?", (sub[0],))},
+                         {"sub.example/a/"})
+        self.assertEqual(t.execute("SELECT count(*) FROM site_media_jobs WHERE site_id=?", (sub[0],)).fetchone()[0], 2)
+        port = self.site(t, "https://www.port.example:443/")
+        self.assertEqual({r[0] for r in t.execute("SELECT identity_key FROM site_media_jobs WHERE site_id=?", (port[0],))},
+                         {"port.example/"})
+        self.assertEqual(t.execute("SELECT count(*) FROM site_media_jobs WHERE site_id=?", (port[0],)).fetchone()[0], 2)
+
+    def test_v7_preset_progress_key_wins_over_the_view_identity(self):
+        t = self.target()
+        self.drop_triggers(t)
+        sid = export_approved_sql.site_id("alpha.example")
+        t.execute("INSERT INTO sites(id,url,name,description_ja,progress_key,adult_content) "
+                  "VALUES(?,'https://alpha.example/','Alpha','説明','custom.example/kept/',0)", (sid,))
+        t.executescript(self.export())
+        jobs = self.jobs(t, sid)
+        self.assertEqual(set(jobs), {"favicon", "thumbnail"})
+        for ident, *_ in jobs.values():
+            self.assertEqual(ident, "custom.example/kept/")
+
+    # V8: sites the export skips get no jobs.
+    def test_v8_skipped_sites_get_no_jobs(self):
+        # (i) blocked host
+        t = self.target()
+        self.drop_triggers(t)
+        t.execute("INSERT INTO blocked_hosts (host,path_prefix,reason) VALUES ('alpha.example','','removal_request')")
+        t.executescript(self.export())
+        self.assertIsNone(self.site(t, "https://alpha.example/"))
+        fr_alpha = export_approved_sql.site_id("alpha.example")
+        self.assertEqual(t.execute("SELECT count(*) FROM site_media_jobs WHERE site_id=?", (fr_alpha,)).fetchone()[0], 0)
+        self.assertEqual(t.execute("SELECT count(*) FROM site_media_jobs WHERE identity_key='alpha.example/'").fetchone()[0], 0)
+        # (ii) host already listed under a different id: the old site's jobs are untouched, no fr- jobs appear
+        t = self.target()
+        t.execute("INSERT INTO sites (id,url,name,description_ja) VALUES ('old','http://WWW.Alpha.example','a','d')")
+        before = t.execute("SELECT identity_key,kind,state,eligible,asset_key,attempts FROM site_media_jobs "
+                           "WHERE site_id='old' ORDER BY kind").fetchall()
+        self.assertEqual(len(before), 2)
+        t.executescript(self.export())
+        self.assertEqual(t.execute("SELECT identity_key,kind,state,eligible,asset_key,attempts FROM site_media_jobs "
+                                   "WHERE site_id='old' ORDER BY kind").fetchall(), before)
+        self.assertEqual(t.execute("SELECT count(*) FROM site_media_jobs WHERE site_id=?", (fr_alpha,)).fetchone()[0], 0)
+        # (iii) a host skipped by build() (no valid category) emits no media-job block at all
+        self.approve_new("nocat.example", out_pass(categories=[], tags=["solo"]), name="r-nocat.json")
+        sql = self.export()
+        self.assertNotIn(export_approved_sql.site_id("nocat.example"), sql)
+        t = self.target()
+        self.drop_triggers(t)
+        t.executescript(sql)
+        self.assertIsNone(self.site(t, "https://nocat.example/"))
+        self.assertEqual(t.execute("SELECT count(*) FROM site_media_jobs WHERE identity_key='nocat.example/'").fetchone()[0], 0)
+
+    # V9a: a pre-existing job for the same site+kind (another identity) blocks only its own kind.
+    def test_v9a_conflicting_preexisting_job_is_untouched_and_thumbnail_is_added(self):
+        t = self.target()
+        self.drop_triggers(t)
+        sid = export_approved_sql.site_id("alpha.example")
+        t.execute("INSERT INTO site_media_jobs(identity_key,site_id,kind,state,attempts) "
+                  "VALUES('other.example/',?,'favicon','failed',5)", (sid,))
+        t.executescript(self.export())
+        s = self.site(t, "https://alpha.example/")
+        self.assertIsNotNone(s)
+        self.assertEqual(t.execute("SELECT count(*) FROM site_categories WHERE site_id=?", (sid,)).fetchone()[0], 1)
+        self.assertEqual(t.execute("SELECT count(*) FROM site_tags WHERE site_id=?", (sid,)).fetchone()[0], 2)
+        self.assertEqual(
+            t.execute("SELECT identity_key,state,attempts FROM site_media_jobs WHERE site_id=? AND kind='favicon'", (sid,)).fetchone(),
+            ("other.example/", "failed", 5))
+        jobs = self.jobs(t, sid)
+        self.assertEqual(jobs["thumbnail"], ("alpha.example/", "pending", 1, None))
+        self.assertEqual(t.execute("SELECT count(*) FROM site_media_jobs WHERE site_id=?", (sid,)).fetchone()[0], 2)
+
+    # V9b: a PK collision on (identity_key, kind) with another site's job is absorbed by OR IGNORE.
+    def test_v9b_identity_key_collision_with_another_sites_job_is_absorbed(self):
+        t = self.target()
+        t.execute("INSERT INTO sites (id,url,name,description_ja) VALUES ('other-site','https://other.example/','o','d')")
+        t.execute("INSERT INTO site_media_jobs(identity_key,site_id,kind,state,attempts) "
+                  "VALUES('alpha.example/','other-site','favicon','failed',7)")
+        before = t.execute("SELECT identity_key,site_id,kind,state,attempts FROM site_media_jobs "
+                           "WHERE identity_key='alpha.example/' AND kind='favicon'").fetchone()
+        t.executescript(self.export())  # must not raise
+        self.assertIsNotNone(self.site(t, "https://alpha.example/"))
+        self.assertEqual(t.execute("SELECT identity_key,site_id,kind,state,attempts FROM site_media_jobs "
+                                   "WHERE identity_key='alpha.example/' AND kind='favicon'").fetchone(), before)
+
+    # V9c: the integrity gate in main() accepts the new statements for the standard fixtures.
+    def test_v9c_main_returns_zero_for_the_standard_fixtures(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = export_approved_sql.main(["--db", self.dbp, "--out", self.sqlpath])
+        self.assertEqual(rc, 0)
+        self.assertIn("INSERT OR IGNORE INTO site_media_jobs", read(self.sqlpath))
+
+    # V10: per site, the two media-job INSERTs sit between the sites INSERT and the trailing backfill.
+    def test_v10_media_job_inserts_come_after_the_sites_insert_and_before_the_backfill(self):
+        sql = self.export()
+        lines = sql.splitlines()
+        backfill = next(i for i, ln in enumerate(lines) if ln.startswith("UPDATE site_media_jobs SET eligible=1"))
+        for key in self.URLS:
+            sid = export_approved_sql.site_id(key)
+            ins = next(i for i, ln in enumerate(lines) if ln.startswith("INSERT INTO sites") and sid in ln)
+            media = [i for i, ln in enumerate(lines) if "INSERT OR IGNORE INTO site_media_jobs" in ln and sid in ln]
+            self.assertEqual(len(media), 2, key)
+            self.assertTrue(all(ins < m < backfill for m in media), key)
 
 
 if __name__ == "__main__":
