@@ -9,7 +9,11 @@ adds nothing. Apply it to D1 with the site's normal SQL export workflow.
 
 Exported: review_state=approved with verdict pass / suspect and both descriptions, and only while the host is still
 frontier.state='candidate' (a host that moved to rejected / blocked_by_robots / deferred is not exported even if approved).
-Per site: sites (id, url, name, description_ja/en, country_code, region_code, adult_content) / site_categories (max 3) / site_tags (max 5).
+Per site: sites (id, url, name, description_ja/en, country_code, region_code, adult_content) / site_categories (max 3) / site_tags (max 5) /
+  site_media_jobs (favicon + thumbnail safety net, #176: the same safety-net role as enrich publish_stage.media_and_state, but
+  shaped like the migrations/0035 trigger bodies — it also creates 'ok' jobs carrying the existing asset for sites that already
+  have images, and falls back to the progress_identity_urls view when progress_key is NULL — so a new site gets its media jobs
+  from this SQL itself and not only from the sites trigger chain).
   - id = fr-<host with unsafe characters as '-'>-<8 hex of sha1(key)>; name = the frontier title as of the export (it can
     differ from the title the LLM saw), or the host when the title is empty or the site is adult=yes.
   - Skipped by the SQL itself when: the site is already listed (same host+path; scheme, a leading www., trailing slash, case
@@ -195,6 +199,25 @@ def statements(row, norm=None):
                                  for i, c in enumerate(cats))
         out.append(f"INSERT OR IGNORE INTO site_categories (site_id,category_id) SELECT * FROM ({sel}) "
                    f"WHERE changes()>0 AND category_id IN (SELECT id FROM categories);")
+    # Media jobs safety net (#176): the same safety-net role as enrich publish_stage.media_and_state, but shaped
+    # like the migrations/0035 trigger bodies: the sites INSERT above
+    # does not set progress_key, so sites_media_jobs_ai cannot fire for a new site and job creation would ride
+    # entirely on sites_progress_ai's nested UPDATE firing sites_media_jobs_au. Create the two jobs explicitly
+    # instead: identity is the site's progress identity (progress_key, or the same view expression the
+    # sites_progress_ai trigger fills it from), a site that already has the image keeps it (state 'ok' with its
+    # asset), adult=yes keeps the thumbnail excluded / eligible=0, and NOT EXISTS + OR IGNORE keep it idempotent.
+    ident = (f"COALESCE(s.progress_key,(SELECT identity_key FROM progress_identity_urls "
+             f"WHERE entity='site' AND id=s.id))")
+    out.append(f"INSERT OR IGNORE INTO site_media_jobs(identity_key,site_id,kind,state,asset_key,eligible) "
+               f"SELECT {ident},s.id,'favicon',CASE WHEN s.favicon_path IS NULL THEN 'pending' ELSE 'ok' END,s.favicon_path,1 "
+               f"FROM sites s WHERE s.id={q(sid)} AND {ident} IS NOT NULL "
+               f"AND NOT EXISTS (SELECT 1 FROM site_media_jobs WHERE site_id=s.id AND kind='favicon');")
+    out.append(f"INSERT OR IGNORE INTO site_media_jobs(identity_key,site_id,kind,state,asset_key,eligible) "
+               f"SELECT {ident},s.id,'thumbnail',"
+               f"CASE WHEN s.thumb_path IS NOT NULL THEN 'ok' WHEN s.adult_content=1 THEN 'excluded' ELSE 'pending' END,"
+               f"s.thumb_path,CASE WHEN s.adult_content=1 THEN 0 ELSE 1 END "
+               f"FROM sites s WHERE s.id={q(sid)} AND {ident} IS NOT NULL "
+               f"AND NOT EXISTS (SELECT 1 FROM site_media_jobs WHERE site_id=s.id AND kind='thumbnail');")
     return out
 
 
