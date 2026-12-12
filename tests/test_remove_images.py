@@ -751,10 +751,35 @@ class CliLevelFlows(unittest.TestCase):
             self.assertIn('deleted_or_absent=2', stdout)   # 削除の要約は台帳処理より先に出ている
             self.assertIn('失敗した台帳は thumbnail', stderr)   # どの台帳で失敗したかが分かる
             self.assertIn('favicon 台帳の除外は済んでいる', stderr)   # 前段は処理済みで、やり直しは thumbnail だけと分かる
+            self.assertIn('やり直しが要るのは thumbnail 台帳についてサイト a', stderr)   # やり直し対象は thumbnail だけと分かる
+            self.assertNotIn('まだ試していない台帳も含む', stderr)   # 未試行の台帳は無いので、その旨は言わない
+            self.assertIn('台帳の除外は冪等なので、全部をやり直しても安全', stderr)   # 冪等なので再実行が安全な点は残る
             self.assertNotIn('Traceback', stderr)
             fdb = R.favicon.connect(fpath)
             self.assertEqual(fdb.execute("SELECT exclude FROM favicons WHERE site_id='a'").fetchone()[0], 1)   # favicon 側の除外は実際に済んでいる
             fdb.close()
+            self.assertFalse(any((store_dir / k).exists() for k in R.site_keys('a')))
+
+    def test_cli_single_ledger_failure_has_no_unattempted_claim(self):
+        with tempfile.TemporaryDirectory() as d:
+            fpath, _ = make_ledgers(d)
+            Path(fpath).write_bytes(b'this is not a sqlite file at all' * 4)   # 存在する台帳は favicon だけ(thumbnail は無い)で、それが失敗する
+            store_dir = Path(d) / 'media'
+            for key in R.site_keys('a'):
+                p = store_dir / key
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b'x')
+            rc, stdout, stderr = run_main(['remove', '--site', 'a', '--apply', '--store', 'local',
+                                           '--store-dir', str(store_dir),
+                                           '--favicon-db', fpath, '--thumbnail-db', str(Path(d) / 'none.sqlite')])
+            self.assertEqual(rc, 1)
+            self.assertIn('deleted_or_absent=2', stdout)
+            self.assertIn('失敗した台帳は favicon', stderr)
+            self.assertIn('済んでいる台帳はない', stderr)
+            self.assertIn('やり直しが要るのは favicon 台帳についてサイト a', stderr)   # やり直し対象は失敗した台帳だけと分かる
+            self.assertNotIn('まだ試していない台帳も含む', stderr)   # 未試行の台帳は無いので、その旨は言わない
+            self.assertIn('台帳の除外は冪等なので、全部をやり直しても安全', stderr)   # 冪等なので再実行が安全な点は残る
+            self.assertNotIn('Traceback', stderr)
             self.assertFalse(any((store_dir / k).exists() for k in R.site_keys('a')))
 
     def test_cli_first_ledger_failure_names_both_ledgers_as_redo(self):
@@ -774,6 +799,7 @@ class CliLevelFlows(unittest.TestCase):
             self.assertIn('失敗した台帳は favicon', stderr)
             self.assertIn('済んでいる台帳はない', stderr)   # 先行台帳の失敗なので済んだ台帳は無い
             self.assertIn('やり直しが要るのは favicon・thumbnail 台帳', stderr)   # 未試行の thumbnail もやり直しが要ると分かる
+            self.assertIn('まだ試していない台帳も含む', stderr)   # 未試行の thumbnail があるので、その旨を言う
             self.assertIn('全部をやり直しても安全', stderr)   # 冪等なので一括の再実行が安全だと分かる
             self.assertNotIn('favicon 台帳についてサイト a だけ', stderr)   # 「favicon だけ」という不正確な言い方をしない
             self.assertNotIn('Traceback', stderr)

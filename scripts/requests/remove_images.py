@@ -413,9 +413,12 @@ def main(argv=None):
                         redo_kinds = getattr(e, 'ledger_redo_kinds', None) or [kind]
                         done_note = (f'{"・".join(done_kinds)} 台帳の除外は済んでいる。' if done_kinds
                                      else '済んでいる台帳はない。')
+                        unattempted_kinds = [k for k in redo_kinds if k != kind]   # やり直し対象のうち失敗した台帳以外 = まだ試していない台帳
+                        redo_note = ('(失敗した台帳だけでなく、まだ試していない台帳も含む。台帳の除外は冪等なので、全部をやり直しても安全)'
+                                     if unattempted_kinds else '(台帳の除外は冪等なので、全部をやり直しても安全)')
                         detail = (f'失敗した台帳は {kind}({getattr(e, "ledger_path", "")})。'
                                   f'{done_note}やり直しが要るのは {"・".join(redo_kinds)} 台帳についてサイト {", ".join(ok_ids)}'
-                                  f'(失敗した台帳だけでなく、まだ試していない台帳も含む。台帳の除外は冪等なので、全部をやり直しても安全)')
+                                  f'{redo_note}')
                     else:
                         detail = f'台帳未処理のサイト {", ".join(ok_ids)}'
                     print(f'台帳の除外に失敗した(画像の削除自体は済んでいる: deleted_or_absent={n}、{detail})。'
