@@ -416,6 +416,29 @@ class InspectCannotDelete(unittest.TestCase):
                     store.delete(key)
             self.assertFalse(outside.exists())
 
+    def test_local_store_delete_rejects_traversal_inside_prefix(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / 'media'
+            (root / 'icon').mkdir(parents=True)
+            (root / 'thumb').mkdir(parents=True)
+            secret = root / 'secret.txt'          # icon/../ で届く、保存先ルート直下のファイル
+            secret.write_bytes(b'secret')
+            victim = Path(d) / 'victim.txt'      # icon/../../ で届く、保存先ルートの外のファイル
+            victim.write_bytes(b'victim')
+            dotted = root / 'thumb' / 'x.webp'    # thumb/./x.webp の正規化先(消えてはいけない)
+            dotted.write_bytes(b'x')
+            store = R.LocalImageStore(root)
+            for key in ('icon/../secret.txt', 'icon/../../victim.txt', 'thumb/./x.webp', 'icon//x.webp', 'icon/./x.webp'):
+                with self.assertRaises(ValueError):
+                    store.delete(key)
+            self.assertEqual(secret.read_bytes(), b'secret')
+            self.assertEqual(victim.read_bytes(), b'victim')
+            self.assertEqual(dotted.read_bytes(), b'x')
+            legit = root / 'icon' / 'a.webp'      # 正規のキーはこれまでどおり消える
+            legit.write_bytes(b'a')
+            self.assertTrue(store.delete('icon/a.webp'))
+            self.assertFalse(legit.exists())
+
     def test_local_store_list_direct_files_only_sorted(self):
         with tempfile.TemporaryDirectory() as d:
             store = R.LocalImageStore(d)
@@ -694,6 +717,28 @@ class CliLevelFlows(unittest.TestCase):
             self.assertIn('削除自体は済んでいる', stderr)   # 何が消えて何が残ったかが分かる
             self.assertNotIn('Traceback', stderr)   # 生のトレースバックだけが記録になることはない
             self.assertFalse(any((store_dir / k).exists() for k in R.site_keys('a')))   # 画像は実際に消えている
+
+    def test_cli_second_ledger_failure_names_thumbnail_and_favicon_is_done(self):
+        with tempfile.TemporaryDirectory() as d:
+            fpath, tpath = make_ledgers(d)
+            Path(tpath).write_bytes(b'this is not a sqlite file at all' * 4)   # 後段の thumbnail 台帳だけ壊す
+            store_dir = Path(d) / 'media'
+            for key in R.site_keys('a'):
+                p = store_dir / key
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b'x')
+            rc, stdout, stderr = run_main(['remove', '--site', 'a', '--apply', '--store', 'local',
+                                           '--store-dir', str(store_dir),
+                                           '--favicon-db', fpath, '--thumbnail-db', tpath])
+            self.assertEqual(rc, 1)
+            self.assertIn('deleted_or_absent=2', stdout)   # 削除の要約は台帳処理より先に出ている
+            self.assertIn('失敗した台帳は thumbnail', stderr)   # どの台帳で失敗したかが分かる
+            self.assertIn('favicon 台帳の除外は済んでいる', stderr)   # 前段は処理済みで、やり直しは thumbnail だけと分かる
+            self.assertNotIn('Traceback', stderr)
+            fdb = R.favicon.connect(fpath)
+            self.assertEqual(fdb.execute("SELECT exclude FROM favicons WHERE site_id='a'").fetchone()[0], 1)   # favicon 側の除外は実際に済んでいる
+            fdb.close()
+            self.assertFalse(any((store_dir / k).exists() for k in R.site_keys('a')))
 
 
 if __name__ == '__main__':

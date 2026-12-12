@@ -75,7 +75,9 @@ class LocalImageStore:
         self.root = Path(root)
 
     def delete(self, key):
-        if not key.startswith(PREFIXES):   # R2ImageStore.delete と同じガード(対象外キーで保存先ルートの外へ出ない)
+        # 接頭辞だけでは不十分: 'icon/../secret.txt' は接頭辞を満たしたまま保存先ルートの外を指す。
+        # 区切り要素に '' / '.' / '..' を含むキーも弾く(正規のキーは icon/<名前>.webp の形だけ)。
+        if not key.startswith(PREFIXES) or any(p in ('', '.', '..') for p in key.split('/')):
             raise ValueError(f'対象外のキー: {key}')
         f = self.root / key
         if f.is_file():
@@ -185,18 +187,29 @@ def mark_ledgers_excluded(site_ids, store_label, favicon_db=None, thumbnail_db=N
     """手元に台帳があれば、各ツールの delete_sites(台帳専用ダミー保存先つき)で台帳側も除外にする。
     台帳が無いサイト・台帳ファイル自体が無い場合は何もしない(オンライン経路は台帳を持たないため。失敗にはしない)。戻り: 処理した台帳の数。"""
     done = 0
+    done_kinds = []
     jobs = ((favicon_db, favicon, 'favicon'), (thumbnail_db, thumbnail, 'thumbnail'))
     for path, mod, kind in jobs:
         if not path or not Path(path).is_file():
             continue
-        db = mod.connect(path)
+        db = None
         try:
+            db = mod.connect(path)
             quiet = lambda *a: None  # noqa: E731  台帳側の行は remove 本体のログと重複するので出さない
             mod.delete_sites(db, _LedgerOnlyStore(store_label), list(site_ids), apply=True, log=quiet)
             done += 1
+            done_kinds.append(kind)
             log(f'ledger\t{kind}\t{path}')
+        except Exception as e:
+            # 例外の型はそのまま伝播させつつ、どの台帳で・どこまで進んで失敗したかを呼び出し側へ運ぶ
+            # (台帳は favicon → thumbnail の順なので、後段の失敗では前段は処理済み。メッセージで区別できるように)。
+            e.ledger_kind = kind
+            e.ledger_path = str(path)
+            e.ledger_done_kinds = list(done_kinds)
+            raise
         finally:
-            db.close()
+            if db is not None:
+                db.close()
     return done
 
 
@@ -384,7 +397,15 @@ def main(argv=None):
                 try:
                     mark_ledgers_excluded(ok_ids, store.label, a.favicon_db, a.thumbnail_db)
                 except Exception as e:
-                    print(f'台帳の除外に失敗した(画像の削除自体は済んでいる: deleted_or_absent={n}、台帳未処理のサイト {", ".join(ok_ids)})。'
+                    kind = getattr(e, 'ledger_kind', None)
+                    if kind:
+                        done_kinds = getattr(e, 'ledger_done_kinds', [])
+                        done_note = f'{"・".join(done_kinds)} 台帳の除外は済んでいるので、' if done_kinds else ''
+                        detail = (f'失敗した台帳は {kind}({getattr(e, "ledger_path", "")})。'
+                                  f'{done_note}やり直しが要るのは {kind} 台帳についてサイト {", ".join(ok_ids)} だけ')
+                    else:
+                        detail = f'台帳未処理のサイト {", ".join(ok_ids)}'
+                    print(f'台帳の除外に失敗した(画像の削除自体は済んでいる: deleted_or_absent={n}、{detail})。'
                           f'台帳を直してから、除外だけをやり直すこと: {type(e).__name__}: {e}', file=sys.stderr)
                     return 1
         else:
