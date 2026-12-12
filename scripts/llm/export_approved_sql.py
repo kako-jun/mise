@@ -10,8 +10,10 @@ adds nothing. Apply it to D1 with the site's normal SQL export workflow.
 Exported: review_state=approved with verdict pass / suspect and both descriptions, and only while the host is still
 frontier.state='candidate' (a host that moved to rejected / blocked_by_robots / deferred is not exported even if approved).
 Per site: sites (id, url, name, description_ja/en, country_code, region_code, adult_content) / site_categories (max 3) / site_tags (max 5) /
-  site_media_jobs (favicon + thumbnail safety net, #176: the same explicit INSERT OR IGNORE the enrich publish path uses, so a new
-  site gets its media jobs from this SQL itself and not only from the sites trigger chain).
+  site_media_jobs (favicon + thumbnail safety net, #176: the same safety-net role as enrich publish_stage.media_and_state, but
+  shaped like the migrations/0035 trigger bodies — it also creates 'ok' jobs carrying the existing asset for sites that already
+  have images, and falls back to the progress_identity_urls view when progress_key is NULL — so a new site gets its media jobs
+  from this SQL itself and not only from the sites trigger chain).
   - id = fr-<host with unsafe characters as '-'>-<8 hex of sha1(key)>; name = the frontier title as of the export (it can
     differ from the title the LLM saw), or the host when the title is empty or the site is adult=yes.
   - Skipped by the SQL itself when: the site is already listed (same host+path; scheme, a leading www., trailing slash, case
@@ -197,7 +199,8 @@ def statements(row, norm=None):
                                  for i, c in enumerate(cats))
         out.append(f"INSERT OR IGNORE INTO site_categories (site_id,category_id) SELECT * FROM ({sel}) "
                    f"WHERE changes()>0 AND category_id IN (SELECT id FROM categories);")
-    # Media jobs safety net (#176), the same shape as enrich publish_stage.media_and_state: the sites INSERT above
+    # Media jobs safety net (#176): the same safety-net role as enrich publish_stage.media_and_state, but shaped
+    # like the migrations/0035 trigger bodies: the sites INSERT above
     # does not set progress_key, so sites_media_jobs_ai cannot fire for a new site and job creation would ride
     # entirely on sites_progress_ai's nested UPDATE firing sites_media_jobs_au. Create the two jobs explicitly
     # instead: identity is the site's progress identity (progress_key, or the same view expression the
