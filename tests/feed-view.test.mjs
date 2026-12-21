@@ -566,12 +566,66 @@ test('surfWave(#353): 泡は全位相で孤立 1×1(斜め隣接もなし)・本
   }
 });
 
+test('surfBig(#397): 高い波は最大 +6 行、両端固定のまま通常の ±1 行を超えて盛り上がる', () => {
+  assert.equal(lib.SURF_BIG_MAX, 6, '盛り上がりの最大は 6 行');
+  assert.ok(lib.surfBigEnv(0) < 0.01, '左端では足し分ほぼ 0(丸めで水深には出ない)');
+  assert.ok(lib.surfBigEnv(lib.SURF_W - 1) < 0.01, '右端では足し分ほぼ 0');
+  const peakX = Array.from({ length: lib.SURF_W }, (_, x) => x).reduce((a, b) => (lib.surfBigEnv(b) > lib.surfBigEnv(a) ? b : a), 0);
+  assert.ok(peakX >= 14 && peakX <= 18, `包絡の山は猫の下 x≒16(実測 ${peakX})`);
+  for (let p = 0; p < lib.SURF_PERIOD; p++) {
+    let maxLift = 0;
+    for (const sw of [0.25, 0.5, 0.75, 1]) {
+      assert.equal(lib.surfDepth(0, p, sw), 0, `位相 ${p} swell ${sw}: 左端の水深は 0(下隅)`);
+      assert.equal(lib.surfDepth(lib.SURF_W - 1, p, sw), 14, `位相 ${p} swell ${sw}: 右端の水深は 14(約半分)`);
+      for (let x = 0; x < lib.SURF_W; x++) {
+        const d = lib.surfDepth(x, p, sw), normal = lib.surfDepth(x, p);
+        assert.ok(d >= normal, `位相 ${p} x=${x} swell ${sw}: 高い波は通常波を掘らない`);
+        assert.ok(d >= 0 && d <= lib.SURF_H, `位相 ${p} x=${x} swell ${sw}: 水深は 0〜14 の範囲`);
+        if (lib.surfBaseDepth(x) >= 1) assert.ok(d >= 1, `位相 ${p} x=${x} swell ${sw}: 濡れた列は乾かない`);
+        if (sw === 1) maxLift = Math.max(maxLift, d - normal);
+      }
+    }
+    assert.ok(maxLift >= 4, `位相 ${p}: swell 1 では通常波より最大 ${maxLift} 行盛り上がる(±1 行の範囲を超える)`);
+  }
+  // swell 省略時は #353 の従来動作と完全一致
+  for (let p = 0; p < lib.SURF_PERIOD; p++) assert.equal(lib.surfWave(p).body, lib.surfWave(p, 0).body, `位相 ${p}: swell 省略 = swell 0`);
+});
+
+test('surfWave(#397): swell 付きの本体 path も surfDepth の列どおり・ストリップ内に描かれる', () => {
+  for (const p of [0, 17, 30, 45]) {
+    const w = lib.surfWave(p, 1);
+    const cells = surfCells(w.body);
+    for (const c of cells) {
+      const [x, y] = c.split(',').map(Number);
+      assert.ok(x >= 0 && x < lib.SURF_W && y >= lib.SURF_TOP && y < lib.SURF_BOT, `位相 ${p}: セル ${c} はストリップ内`);
+    }
+    for (let x = 0; x < lib.SURF_W; x++) {
+      const d = lib.surfDepth(x, p, 1);
+      const col = [...cells].filter(c => Number(c.split(',')[0]) === x).map(c => Number(c.split(',')[1])).sort((a, b) => a - b);
+      const expect = d === 0 ? [] : Array.from({ length: d }, (_, i) => lib.SURF_BOT - d + i);
+      assert.deepEqual(col, expect, `位相 ${p} x=${x}: swell 1 の本体は水深 ${d} の列`);
+    }
+    // 泡は swell 中も孤立 1×1 で本体の上にある
+    const foamCells = surfCells(w.foam);
+    for (const comp of surfComponents(foamCells)) assert.equal(comp.length, 1, `位相 ${p}: swell 中も泡は孤立 1×1`);
+    for (const c of foamCells) assert.ok(cells.has(c), `位相 ${p}: swell 中も泡 ${c} は本体セルの上`);
+  }
+});
+
+test('feed.js(#397): 高い波はカード切り替わり(surfHopRig)のたびに発動し、ticker が swell を重ねる', () => {
+  const hop = appJs.slice(appJs.indexOf('function surfHopRig()'), appJs.indexOf('function surfNumPop()'));
+  assert.match(hop, /surfBigStart = performance\.now\(\)/, '切り替わりのたびに高い波の開始時刻を記録する');
+  assert.match(appJs, /const SURF_BIG_MS = 1900;/, '高い波の持続は 1900ms');
+  const counter = appJs.slice(appJs.indexOf('function surfCounter()'), appJs.indexOf('function hopEl'));
+  assert.match(counter, /const w = L\.surfWave\(phase, sw\);/, 'ticker は swell が変わったら現在の位相に盛り上がりを重ね直す');
+});
+
 test('feed.js(#353): 波は ticker が 55ms 刻み(3.3s/60)で位相を進めて生成し直し、f-surf-flow は廃止済み', () => {
   const counter = appJs.slice(appJs.indexOf('function surfCounter()'), appJs.indexOf('function hopEl'));
   assert.ok(counter.includes('surfCounter'), '切り出し対象が surfCounter 本体である');
   assert.match(counter, /const p = Math\.floor\(\(\(performance\.now\(\) - t0\) % 3300\) \/ 55\);/, '位相は時計から 55ms 刻みで決める');
   assert.match(counter, /\}, 55\);/, 'setInterval は 55ms');
-  assert.match(counter, /const w = L\.surfWave\(p\); bodyEl\.setAttribute\('d', w\.body\); foamEl\.setAttribute\('d', w\.foam\);/, '位相が変わったら surfWave で path を差し替える');
+  assert.match(counter, /const w = L\.surfWave\(p, swellShown\); bodyEl\.setAttribute\('d', w\.body\); foamEl\.setAttribute\('d', w\.foam\);/, '位相が変わったら surfWave で path を差し替える(swell 中は盛り上がりを保つ #397)');
   // nit 3: 開始条件のガードは廃止され、ticker は常時張る(reduced-motion でも起動する)
   assert.ok(!counter.includes('if (!reduced.matches)'), 'ticker に開始条件のガード(if (!reduced.matches))は無い');
   assert.match(counter, /const timer = setInterval\(\(\) => \{/, 'setInterval は無条件に張る');
@@ -579,7 +633,7 @@ test('feed.js(#353): 波は ticker が 55ms 刻み(3.3s/60)で位相を進めて
   assert.match(counter, /if \(!b\.isConnected\) \{ clearInterval\(timer\); return; \}/, '要素が外れたら clearInterval で止める');
   assert.equal((counter.match(/clearInterval/g) || []).length, 1, 'clearInterval は isConnected の分岐だけ(他では止めない)');
   // nit 3: reduced-motion の間は位相 0 の静止画に留まり、タイマーは止めない。解除されれば位相 0 から再開する(次テストで固定)
-  assert.match(counter, /if \(reduced\.matches\) \{ wasReduced = true; if \(phase !== 0\) \{ phase = 0; const w = L\.surfWave\(0\); bodyEl\.setAttribute\('d', w\.body\); foamEl\.setAttribute\('d', w\.foam\); \} return; \}/, 'reduced の間は wasReduced を立てて位相 0 に戻して留まる(止めない)');
+  assert.match(counter, /if \(reduced\.matches\) \{ wasReduced = true; if \(phase !== 0 \|\| swellShown !== 0\) \{ phase = 0; swellShown = 0; surfBigStart = -1; const w = L\.surfWave\(0\); bodyEl\.setAttribute\('d', w\.body\); foamEl\.setAttribute\('d', w\.foam\); \} return; \}/, 'reduced の間は wasReduced を立てて位相 0・swell 0 に戻して留まる(止めない)');
   assert.ok(counter.indexOf('if (reduced.matches)') < counter.indexOf('const p = Math.floor'), 'reduced 判定は位相の計算より前');
   assert.ok(!/f-surf-flow/.test(css), 'feed.css に f-surf-flow は残らない');
   assert.ok(!/f-surf-flow/.test(appJs), 'feed.js に f-surf-flow は残らない');

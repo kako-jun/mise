@@ -163,9 +163,23 @@
   // 包絡: 両端 8 列で 0→1 に漸増・漸減させ、端ではうねりを消す(左端の水深 0 と右端の
   // 約半分を全位相で保つため)
   const surfEnv = x => Math.min(1, x / 8, (SURF_W - x) / 8);
+  // 高い波(#397): 通常のうねり(±1 行)を超える盛り上がり。強さ swell(0〜1)で最大
+  // SURF_BIG_MAX 行を、猫の下(左寄り中央 x≒16)で最大・両端で 0 になる鐘形の包絡
+  // (sin^2、右端 8 列は 0)で足す。中心を右へ寄せると基本斜面が高いぶん水面が天井
+  // (水深 SURF_H)に張り付いて台形になるため、盛り上がりは猫の下に置く。両端で
+  // 足し分が 0 になるので、左端=下隅(水深 0)・右端=約半分(水深 SURF_H)の三角形の
+  // 基本形は swell 中も崩れない。足し分は非負なので濡れた列が乾くこともない。
+  const SURF_BIG_MAX = 6;
+  const surfBigEnv = x => { const t = (x + 0.5) / (SURF_W - 8); if (t >= 1) return 0; const s = Math.sin(Math.PI * t); return s * s; };
   // 位相 p での列 x の水深。うねりの谷が来ても、濡れている列(基本水深 >= 1)は乾かさない
-  // (水深 0 の穴が斜面の途中に開いて三角形が崩れるのを防ぐ)
-  const surfDepth = (x, p) => { const b = surfBaseDepth(x); return Math.max(b >= 1 ? 1 : 0, Math.min(SURF_H, b + Math.round(surfUnd(x + p) * surfEnv(x)))); };
+  // (水深 0 の穴が斜面の途中に開いて三角形が崩れるのを防ぐ)。swell 省略時(0)は従来どおり
+  const surfDepth = (x, p, swell = 0) => {
+    const b = surfBaseDepth(x);
+    const base = Math.max(b >= 1 ? 1 : 0, Math.min(SURF_H, b + Math.round(surfUnd(x + p) * surfEnv(x))));
+    if (!(swell > 0)) return base;
+    const big = Math.round(SURF_BIG_MAX * Math.min(1, swell) * surfBigEnv(x));
+    return Math.max(base, Math.min(SURF_H, b + big));
+  };
   // 行ごとに連続する列をまとめて path 化する(従来のタイルと同じ M…h…v… の 1px セル記法)
   const surfRunsD = cells => {
     const rows = new Map();
@@ -181,10 +195,10 @@
   // 表面ドットは (x+p)%13==4 の列の水面セル、面下ドットは (x+p)%11==7 で水深 4 以上の
   // 列の水面+2 行。斜め隣接も含め、泡同士が接しないよう貪欲に間引く(しぶきの雫形と
   // 見分けるための約束 #351)
-  function surfWave(phase) {
+  function surfWave(phase, swell = 0) {
     const p = ((phase % SURF_PERIOD) + SURF_PERIOD) % SURF_PERIOD, body = [], surf = [], sub = [];
     for (let x = 0; x < SURF_W; x++) {
-      const d = surfDepth(x, p); if (!d) continue;
+      const d = surfDepth(x, p, swell); if (!d) continue;
       for (let y = SURF_BOT - d; y < SURF_BOT; y++) body.push([x, y]);
       if ((x + p) % 13 === 4) surf.push([x, SURF_BOT - d]);
       if ((x + p) % 11 === 7 && d >= 4) sub.push([x, SURF_BOT - d + 2]);
@@ -194,5 +208,5 @@
     return { body: surfRunsD(body), foam: surfRunsD(foam) };
   }
 
-  g.MiseFeedLib = { windowRange, settleTarget, releaseVelocity, settleMs, easeOutCubic, makeAutoAdvance, panGeometry, fmtCount, navPosition, isPending, safeHttpUrl, thumbOf, hash32, rngOf, updatedOf, order, inScope, covers, validSeenKey, cleanSeen, parseSeenImport, SEEN_MAX_BYTES, SURF_W, SURF_TOP, SURF_BOT, SURF_H, SURF_PERIOD, surfBaseDepth, surfUnd, surfDepth, surfWave, bubblesOf, bubbleDelayMs, BUBBLE_STEP_MS };
+  g.MiseFeedLib = { windowRange, settleTarget, releaseVelocity, settleMs, easeOutCubic, makeAutoAdvance, panGeometry, fmtCount, navPosition, isPending, safeHttpUrl, thumbOf, hash32, rngOf, updatedOf, order, inScope, covers, validSeenKey, cleanSeen, parseSeenImport, SEEN_MAX_BYTES, SURF_W, SURF_TOP, SURF_BOT, SURF_H, SURF_PERIOD, SURF_BIG_MAX, surfBigEnv, surfBaseDepth, surfUnd, surfDepth, surfWave, bubblesOf, bubbleDelayMs, BUBBLE_STEP_MS };
 })(globalThis);

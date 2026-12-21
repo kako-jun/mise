@@ -23,6 +23,21 @@
   const storage = { get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
     sget(k) { try { return sessionStorage.getItem(k); } catch (_) { return null; } }, sset(k, v) { try { sessionStorage.setItem(k, v); } catch (_) {} } };
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  // 高い波(#397)の発動状態: カードが切り替わるたび(surfHopRig)に開始時刻を記録し、
+  // surfCounter の ticker が経過時間から強さ swell(0〜1)を読む。盛り上がりの形は
+  // feed-lib の surfWave(phase, swell)が正本。持続は SURF_BIG_MS で、立ち上がり
+  // 25%・山の維持 30%・引き 45% のなめらかな包絡にする
+  const SURF_BIG_MS = 1900;
+  let surfBigStart = -1;
+  const surfSwellAt = now => {
+    if (surfBigStart < 0) return 0;
+    const t = (now - surfBigStart) / SURF_BIG_MS;
+    if (t >= 1) { surfBigStart = -1; return 0; }
+    const smooth = u => u * u * (3 - 2 * u);
+    if (t < 0.25) return smooth(t / 0.25);
+    if (t < 0.55) return 1;
+    return 1 - smooth((t - 0.55) / 0.45);
+  };
   const landLow = matchMedia('(orientation: landscape) and (max-height: 500px)'); // 横向き・低丈(#260。feed.css の同条件と揃える)
   // 長文欄(.f-long)のフォーカス可否: 展開時はいつも可。折りたたみ時は、横向き・低丈で枠内スクロールになる間だけ可にする
   // (縦向きの折りたたみ時は行クランプでスクロールできないため、従来どおり -1)
@@ -429,12 +444,16 @@
     {
       const bodyEl = $('.f-surf-body', b), foamEl = $('.f-surf-foam', b);
       let t0 = performance.now(), phase = 0, wasReduced = reduced.matches;
+      let swellShown = 0;
       const timer = setInterval(() => {
         if (!b.isConnected) { clearInterval(timer); return; }
-        if (reduced.matches) { wasReduced = true; if (phase !== 0) { phase = 0; const w = L.surfWave(0); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); } return; }
+        if (reduced.matches) { wasReduced = true; if (phase !== 0 || swellShown !== 0) { phase = 0; swellShown = 0; surfBigStart = -1; const w = L.surfWave(0); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); } return; }
         if (wasReduced) { wasReduced = false; t0 = performance.now(); }
         const p = Math.floor(((performance.now() - t0) % 3300) / 55);
-        if (p !== phase) { phase = p; const w = L.surfWave(p); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); }
+        if (p !== phase) { phase = p; const w = L.surfWave(p, swellShown); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); }
+        // 高い波(#397): swell が 1/20 刻みで変わったときだけ、現在の位相のまま盛り上がりを重ね直す
+        const sw = Math.round(surfSwellAt(performance.now()) * 20) / 20;
+        if (sw !== swellShown) { swellShown = sw; const w = L.surfWave(phase, sw); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); }
       }, 55);
     }
     return b;
@@ -442,7 +461,7 @@
   // 猫の跳ねと数字のふくらみは契機が別(#315)。猫は「現在のカードが切り替わった瞬間」(start の IntersectionObserver)、
   // 数字は件数が変わる契機(markSeen)で出す。reduced-motion ではどちらも何もしない(数字の更新だけ)
   function hopEl(el) { if (!el) return; el.classList.remove('is-hop'); void el.getBoundingClientRect(); el.classList.add('is-hop'); }
-  function surfHopRig() { if (reduced.matches) return; hopEl($('.f-surf-rig')); }
+  function surfHopRig() { if (reduced.matches) return; surfBigStart = performance.now(); hopEl($('.f-surf-rig')); }
   function surfNumPop() { if (reduced.matches) return; hopEl($('.f-surf-num')); }
 
   // 全カードの空の枠(高さ固定・snap の位置を持つ)を先に並べ、中身は窓(現在の前 WIN_BEHIND 枚〜後 WIN_AHEAD 枚)だけ描く(#278)。窓の外は捨てる
