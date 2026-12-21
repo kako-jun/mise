@@ -125,7 +125,7 @@ test('ケース12 expandQuery: 1 語も変換できなければ入力をその�
 // ---- C. 配線（静的） ----
 test('配線: index.html は romaji.js を app.js より前に読み、package.json の check に入っている', () => {
   const html = read('public/index.html');
-  const romajiAt = html.indexOf('/romaji.js?v=2'), appAt = html.indexOf('/app.js?v=78');
+  const romajiAt = html.indexOf('/romaji.js?v=2'), appAt = html.indexOf('/app.js?v=79');
   assert.ok(romajiAt >= 0, 'index.html に /romaji.js?v=2 がある');
   assert.ok(appAt > romajiAt, 'romaji.js を app.js より前に読む（defer は記載順に実行される）');
   const pkg = JSON.parse(read('package.json'));

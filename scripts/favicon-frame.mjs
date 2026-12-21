@@ -30,7 +30,7 @@ export function icoFrame(ico, size) {
 
 // 16px フレームが「M」として成立しているかを調べ、問題の一覧を返す（空なら OK）。RGBA 必須。
 // 座標は 16px の実フレームに固定した回帰ロックで、デザイン（M の大きさ・位置・太さ）を少しでも変えたら座標の更新が要る。
-// 座標は 16px の実フレームに基づく: 脚は列 3〜5 と 10〜12、中央の切れ込みは列 6〜9、下の脚の隙間は列 4〜6 と 9〜11。
+// 座標は 16px の実フレームに基づく（#395 の横長 M で更新）: 脚は列 2〜4 と 10〜12、中央の切れ込みは列 6〜9、下の脚の隙間は列 4〜6 と 9〜11。
 export function faviconProblems({ w, h, bpp, px }) {
   if (w !== 16 || h !== 16 || bpp !== 4) return ['16x16 の RGBA ではない'];
   const at = (x, y) => { const o = (y * w + x) * 4; return { r: px[o], g: px[o + 1], b: px[o + 2], a: px[o + 3] }; };
@@ -42,16 +42,16 @@ export function faviconProblems({ w, h, bpp, px }) {
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const c = at(x, y); if (c.a > 128) { visible++; colors.add(`${c.r >> 4},${c.g >> 4},${c.b >> 4}`); } }
   if (visible < 100) problems.push(`見える画素が少なすぎる（${visible}）`);
   if (colors.size < 4) problems.push(`色数が少なすぎる（${colors.size}）`);
-  // 脚: 切れ込みの左右の脚は不透明で暗くない（クリーム・橙・茶の面）
-  for (const [name, xs] of [['左脚', [3, 4, 5]], ['右脚', [10, 11, 12]]]) {
+  // 脚: 切れ込みの左右の脚は不透明で暗くない（クリーム・橙・茶の面）。行 1 は上端の輪郭で半透明になるため行 2 から見る
+  for (const [name, xs] of [['左脚', [2, 3, 4]], ['右脚', [10, 11, 12]]]) {
     const bad = [];
-    for (let y = 1; y <= 5; y++) for (const x of xs) { const c = at(x, y); if (c.a < 250 || veryDark(c)) bad.push(`(${x},${y})`); }
+    for (let y = 2; y <= 5; y++) for (const x of xs) { const c = at(x, y); if (c.a < 250 || veryDark(c)) bad.push(`(${x},${y})`); }
     if (bad.length) problems.push(`${name}の面が不透明・明色でない: ${bad.slice(0, 3).join('')}`);
   }
-  // 下の脚: 行 9〜14 の列 3 と 11〜12 が（左は 1 列だけ: 1px 左にずれても脚の隙間（列 5）に入らないように）不透明で暗くない（M の下半分が存在する）
-  for (const [name, xs] of [['左', [3]], ['右', [11, 12]]]) {
+  // 下の脚: 行 9〜13 の列 2 と 13 が（どちらも 1 列だけ: 1px 左にずれても脚の隙間や外側の輪郭に入らないように）不透明で暗くない（M の下半分が存在する）
+  for (const [name, xs] of [['左', [2]], ['右', [13]]]) {
     const bad = [];
-    for (let y = 9; y <= 14; y++) for (const x of xs) { const c = at(x, y); if (c.a < 250 || veryDark(c)) bad.push(`(${x},${y})`); }
+    for (let y = 9; y <= 13; y++) for (const x of xs) { const c = at(x, y); if (c.a < 250 || veryDark(c)) bad.push(`(${x},${y})`); }
     if (bad.length) problems.push(`下の${name}脚の面が不透明・明色でない: ${bad.slice(0, 3).join('')}`);
   }
   // 上端の切れ込みが上から 6 行とも中央に見える

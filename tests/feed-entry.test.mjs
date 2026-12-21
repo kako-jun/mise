@@ -63,6 +63,15 @@ test('SSR: 新着が最初で縦ビューへ入り、隣に別リンクはない
   assert.doesNotMatch(html, /class="recent-list"/);
 });
 
+test('SSR: 進捗への入口は新着の直下にだけ出て、フッタには無い (#415)', async () => {
+  const html = await ssr('/jp/');
+  assert.match(html, /<\/h2><\/div><\/div><div class="category category-progress">/, '新着ブロックの直後に進捗ブロックが続く');
+  assert.match(html, /<a class="progress-entry" href="\/progress\/">Under review<\/a>/);
+  assert.doesNotMatch(html, /progress-link/, 'フッタ下部の仮リンクは廃止');
+  const sub = await ssr(folder);
+  assert.doesNotMatch(sub, /category-progress/, '下の階層には出さない（新着フォルダのあるトップ階層だけ）');
+});
+
 test('SSR: 縦ビューの切り替えは範囲トップ・フォルダ・検索結果のすべてに表示する（#178）', async () => {
   for (const [url, link] of [
     ['/jp/', '/jp/?view=feed'],
