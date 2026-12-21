@@ -344,9 +344,9 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenHtml, /class="bg-cat bg-cat-top"/);
   assert.match(screenHtml, /class="bg-cat bg-cat-bl"/);
   assert.match(screenHtml, /class="bg-cat bg-cat-br"/);
-  assert.match(screenHtml, /src="\/progress-bg-shiro\.png"/);
-  assert.match(screenHtml, /src="\/progress-bg-kuro\.png"/);
-  assert.match(screenHtml, /src="\/progress-bg-yomogi\.png"/);
+  assert.match(screenHtml, /src="\/progress-bg-shiro\.png\?v=2"/);
+  assert.match(screenHtml, /src="\/progress-bg-kuro\.png\?v=2"/);
+  assert.match(screenHtml, /src="\/progress-bg-yomogi\.png\?v=2"/);
   assert.doesNotMatch(screenHtml, /bgcat-/);
   assert.match(screenCss, /\.progress-bg\{position:fixed/);
   assert.match(screenCss, /\.bg-cat-top\{[^}]*rotate\(180deg\)/);
