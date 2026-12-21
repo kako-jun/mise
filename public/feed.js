@@ -282,7 +282,8 @@
       const href = path.length && !filtered
         ? globalThis.MiseFeedEntry.continueListHref(scope, path, startPage, loadedCount)
         : filtered ? filteredContinueHref() : directoryHref();
-      const more = mk('a', 'f-continue', { href }); more.textContent = t('moreInList'); row.append(more);
+      // 範囲トップ（path 無し・絞り込み無し）の一覧にはサイト行が無いので、続きリンクは出さない（#178 レビュー。再抽選ボタンで読み直せる）
+      if (path.length || filtered) { const more = mk('a', 'f-continue', { href }); more.textContent = t('moreInList'); row.append(more); }
     }
     body.append(row); sec.append(body);
     return sec;

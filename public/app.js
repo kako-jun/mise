@@ -444,13 +444,14 @@ updateBackToTop();
 // 離れる瞬間の再保存は、未保存の変化があるときだけ。離脱時にレイアウトが変わる環境（Playwright の hasTouch で (pointer: coarse) が外れ、行が縮んで scrollY が約 2000px 小さくなる）で、直前の正しい位置を縮んだ値で上書きしない。
 addEventListener('pagehide',()=>{ if(listDirty || !(history.state && history.state.mise && activeList && history.state.mise.key===activeList.key)) saveListState(); });
 // 画面を移る前（pushState の直前）に今の件数とスクロール位置を同期で保存する（scroll の遅延保存は遷移に間に合わないことがある）。
-// フォルダの一覧から、同じ階層・範囲の縦ビューへ切り替える。
+// フォルダの一覧から、同じ階層・範囲の縦ビューへ切り替える。範囲トップ（フォルダも検索も無い状態）でも出す（#178）:
+// 絞り込み無しの縦ビューは範囲全体のミックス表示としてフィード側が対応しているので、隠す理由が無い。
 function syncFeedEntry() {
   const a=$('#feed-entry');
-  a.hidden=currentSearch===null && !currentPath.length;
-  if(a.hidden) return;
+  a.hidden=false;
   const url = new URL(currentSearch!==null ? stateUrl() : categoryUrl(currentPath), location.origin);
-  if(pageFromLocation()>1) url.searchParams.set('page',String(pageFromLocation()));
+  // ページはフォルダ・絞り込みのある一覧だけの概念（範囲トップの一覧にページは無く、フィードもトップでは page を読まない。#178 レビュー）
+  if((currentSearch!==null || currentPath.length) && pageFromLocation()>1) url.searchParams.set('page',String(pageFromLocation()));
   url.searchParams.set('view','feed');
   a.href=url.pathname+url.search;
 }
