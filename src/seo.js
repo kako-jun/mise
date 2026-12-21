@@ -199,7 +199,8 @@ export async function renderIndex(c, assetResponse, scope, scopes) {
       }).join('')
     : '';
   const cats = children.map(ch => {
-    if (ch === recentFolder) return `<div class="category category-recent"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a class="recent-feed" href="${esc(feedEntryHref(scope, [ch.id]))}" rel="nofollow">${esc(categoryName(ch))}</a></h2></div></div>`;
+    // 進捗への入口（#415）は新着の直下に「審査中」のリンクとして出す。SSR は英語固定（SSR_LANG）なので文言も英語で直書きする（app.js の renderProgressEntry と同じ並び・同じ形）。
+    if (ch === recentFolder) return `<div class="category category-recent"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a class="recent-feed" href="${esc(feedEntryHref(scope, [ch.id]))}" rel="nofollow">${esc(categoryName(ch))}</a></h2></div></div><div class="category category-progress"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a class="progress-entry" href="/progress/">Under review</a></h2></div></div>`;
     const sub = path.length ? '' : `<p class="sub">${categories.filter(x => x.parent_id === ch.id).map(x => `<span>${esc(categoryName(x))}</span>`).join(' / ')}</p>`;
     return `<div class="category${ch.site_count ? '' : ' is-empty'}"><div class="site-head"><span class="site-bullet" aria-hidden="true"></span><span class="site-icon cat-icon" aria-hidden="true"></span><h2><a href="${esc(categoryHref([...path, ch.id], scope))}">${esc(categoryName(ch))} (${fmtCount(ch.site_count)})</a></h2></div>${sub}</div>`;
   }).join('');

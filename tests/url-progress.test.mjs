@@ -240,7 +240,7 @@ test('migration 0032 backfills legacy published rows with NULL registered_at', (
   assert.equal(row.updated_at, row.discovered_at);
 });
 
-test('GET /progress redirects bare path and the screen is linked from the footer in both languages', async () => {
+test('GET /progress redirects bare path and the screen is linked as Under review under New arrivals in both languages (#415)', async () => {
   const db = fixture();
   const redirect = await api(db, '/progress');
   assert.equal(redirect.status, 301); assert.equal(redirect.headers.get('location'), '/progress/');
@@ -251,10 +251,18 @@ test('GET /progress redirects bare path and the screen is linked from the footer
   assert.doesNotMatch(csp, /default-src 'none'; frame-ancestors 'none'; base-uri 'none'$/);
   const index = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const appJs = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
-  assert.match(index, /href="\/progress\/" data-i18n="progress"/);
-  assert.match(appJs, /progress:'進捗'/); assert.match(appJs, /progress:'Progress'/);
-  assert.match(index, /footer-meta[^>]*>[\s\S]*?class="progress-link"/);
-  assert.match(readFileSync(new URL('../public/style.css', import.meta.url), 'utf8'), /\.footer-meta \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto minmax\(0, 1fr\)/);
+  // #415: フッタ下部の仮リンクは廃止し、入口は新着フォルダの直下に「審査中 / Under review」のリンクとして出す
+  assert.doesNotMatch(index, /progress-link/);
+  assert.doesNotMatch(index, /href="\/progress\/"/);
+  assert.match(appJs, /underReview:'審査中'/); assert.match(appJs, /underReview:'Under review'/);
+  assert.match(appJs, /box\.append\(renderRecentFolder\(c\), renderProgressEntry\(\)\)/, '新着の直下に出す');
+  assert.match(appJs, /link\.href='\/progress\/'; link\.textContent=t\('underReview'\)/);
+  const seoJs = readFileSync(new URL('../src/seo.js', import.meta.url), 'utf8');
+  assert.match(seoJs, /<a class="progress-entry" href="\/progress\/">Under review<\/a>/, 'JS 無効時も SSR で入口が出る');
+  assert.ok(seoJs.indexOf('recent-feed') < seoJs.indexOf('category-progress'), 'SSR でも新着の直下');
+  const styleCss = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(styleCss, /\.progress-link/);
+  assert.match(styleCss, /\.footer-meta \{ display: grid; grid-template-columns: minmax\(0, 1fr\) auto minmax\(0, 1fr\)/);
   const screenHtml = readFileSync(new URL('../public/progress.html', import.meta.url), 'utf8');
   const screenJs = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
   assert.match(screenHtml, /id="filters"/); assert.match(screenHtml, /id="missing"/); assert.match(screenHtml, /data-page-action="last"/); assert.match(screenHtml, /class="page-size-select"/);
