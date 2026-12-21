@@ -359,13 +359,17 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenCss, /\.progress-bg\{position:fixed/);
   assert.match(screenCss, /\.bg-cat-top\{[^}]*rotate\(180deg\)/);
   assert.doesNotMatch(screenCss, /\.paint-|\.cat-stripes/);
-  assert.match(screenCss, /\.bg-cat-bl\{[^}]*opacity:\.13/);
+  assert.match(screenCss, /\.bg-cat-bl\{[^}]*opacity:\.1/);
   // ダークでは黒猫を明るく持ち上げ、三角形の構図が両テーマで読めるようにする
-  assert.match(screenCss, /html\[data-theme="dark"\] \.bg-cat-bl\{opacity:\.5;filter:brightness\(2\.1\)\}/);
+  assert.match(screenCss, /html\[data-theme="dark"\] \.bg-cat-bl\{opacity:\.4;filter:blur\(3px\) brightness\(2\.1\)\}/);
   // 上の白猫は真上から見た頭部のみの素材で、表示幅は他の2匹とそろえ(460px)、
   // 純白でない色味の素材をライトでも輪郭が読める濃さで置く
   assert.match(screenCss, /\.bg-cat-top\{[^}]*width:min\(460px/);
-  assert.match(screenCss, /\.bg-cat-top\{[^}]*opacity:\.55/);
+  assert.match(screenCss, /\.bg-cat-top\{[^}]*opacity:\.44/);
+  // 3匹とも一段薄くし、輪郭には弱いぼかしを掛ける。下の2匹は首が見えない程度まで沈める
+  assert.match(screenCss, /\.progress-bg \.bg-cat\{[^}]*filter:blur\(3px\)/);
+  assert.match(screenCss, /\.bg-cat-bl\{[^}]*bottom:-300px/);
+  assert.match(screenCss, /\.bg-cat-br\{[^}]*bottom:-210px/);
   // 縦長(ポートレート)ではビューポートの比率に応じて猫を小さくし、3匹が重ならないようにする
   assert.match(screenCss, /@media \(max-aspect-ratio:1\/1\)\{\s*\.bg-cat-top\{width:50vw/);
   assert.match(screenCss, /@media \(max-aspect-ratio:1\/1\)\{[\s\S]*?\.bg-cat-bl\{width:46vw/);
