@@ -63,7 +63,10 @@ const icoSizes = ico.readUInt16LE(0) === 0 && ico.readUInt16LE(2) === 1 ? Array.
 check('favicon.ico に 16・32・48 が入っている', icoSizes.join() === '16,32,48');
 check('favicon.ico の各フレームが PNG で寸法が宣言と一致', icoSizes.length === 3 && icoSizes.every((s, i) => { const off = ico.readUInt32LE(6 + i * 16 + 12); return ico.readUInt32BE(off) === 0x89504e47 && ico.readUInt32BE(off + 16) === s && ico.readUInt32BE(off + 20) === s; }));
 
-// maskable の安全領域: 背景色（四隅の色）と違う画素が、中央の半径 40% の円に収まること（PNG を自前で復号。scripts/favicon-frame.mjs）
+// maskable の安全領域（地色差分）: 背景色（四隅の色）と違う画素が、中央の半径 40% の円に収まること（PNG を自前で復号。scripts/favicon-frame.mjs）
+// 注意: この方式は塗り（fill）しか捉えられない。輪郭 line は地色 #202831 と同色のため差分に出ず、
+// 実測値は真の外接半径より小さくなる（過小評価）。真の外接半径は直後の alpha 実測（背景なし fixture）が正本で、
+// こちらの数字だけを根拠に M を拡大してはいけない。
 {
   const { w, h, bpp, px } = decodePng(fs.readFileSync(root + 'public/pwa/icon-maskable-512.png'));
   const at = (x, y) => [0, 1, 2].map(k => px[(y * w + x) * bpp + k]);
@@ -73,6 +76,17 @@ check('favicon.ico の各フレームが PNG で寸法が宣言と一致', icoSi
     if (Math.abs(c[0] - bg[0]) + Math.abs(c[1] - bg[1]) + Math.abs(c[2] - bg[2]) > 24) { inside++; maxR = Math.max(maxR, Math.hypot(x + .5 - w / 2, y + .5 - h / 2)); }
   }
   check(`maskable-512: M が背景と違う画素で存在し、すべて中央 80%（半径 ${(w * .4).toFixed(1)}px）に収まる（最大 ${maxR.toFixed(1)}）`, inside > 5000 && maxR <= w * .4);
+}
+{
+  // maskable の安全領域（alpha 実測・正本）: build-pwa-icons.mjs が同じデザインを背景なしで描いた fixture
+  // （tests/fixtures/icon-maskable-content-512.png。地の rect だけが違う）の alpha から、輪郭込みの真の外接半径を測る。
+  // 配送物の PNG 自体は不透明（RGB）で alpha を持たず、同色の輪郭と地を画素からは区別できないため、この fixture 経由で測る。
+  const { w, h, bpp, px } = decodePng(fs.readFileSync(root + 'tests/fixtures/icon-maskable-content-512.png'));
+  let maxR = 0, inside = 0;
+  if (bpp === 4) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (px[(y * w + x) * 4 + 3] > 8) { inside++; maxR = Math.max(maxR, Math.hypot(x + .5 - w / 2, y + .5 - h / 2)); }
+  }
+  check(`maskable-512（alpha 実測）: 輪郭込みの真の外接半径が中央 80%（半径 ${(w * .4).toFixed(1)}px）に収まる（最大 ${maxR.toFixed(1)}）`, inside > 5000 && maxR <= w * .4);
 }
 {
   // apple-touch-icon は不透明（iOS は透過を黒で塗るため）
