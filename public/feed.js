@@ -25,18 +25,14 @@
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   // 高い波(#397)の発動状態: カードが切り替わるたび(surfHopRig)に開始時刻を記録し、
   // surfCounter の ticker が経過時間から強さ swell(0〜1)を読む。盛り上がりの形は
-  // feed-lib の surfWave(phase, swell)が正本。持続は SURF_BIG_MS で、立ち上がり
-  // 25%・山の維持 30%・引き 45% のなめらかな包絡にする
-  const SURF_BIG_MS = 1900;
+  // feed-lib の surfWave(phase, swell)、時間包絡は feed-lib の surfSwell(割合→強さ)
+  // が正本で、ここは開始時刻の保持と終了時のクリアだけを持つ
   let surfBigStart = -1;
-  const surfSwellAt = now => {
+  const surfSwellNow = now => {
     if (surfBigStart < 0) return 0;
-    const t = (now - surfBigStart) / SURF_BIG_MS;
+    const t = (now - surfBigStart) / L.SURF_BIG_MS;
     if (t >= 1) { surfBigStart = -1; return 0; }
-    const smooth = u => u * u * (3 - 2 * u);
-    if (t < 0.25) return smooth(t / 0.25);
-    if (t < 0.55) return 1;
-    return 1 - smooth((t - 0.55) / 0.45);
+    return L.surfSwell(t);
   };
   const landLow = matchMedia('(orientation: landscape) and (max-height: 500px)'); // 横向き・低丈(#260。feed.css の同条件と揃える)
   // 長文欄(.f-long)のフォーカス可否: 展開時はいつも可。折りたたみ時は、横向き・低丈で枠内スクロールになる間だけ可にする
@@ -447,13 +443,13 @@
       let swellShown = 0;
       const timer = setInterval(() => {
         if (!b.isConnected) { clearInterval(timer); return; }
-        if (reduced.matches) { wasReduced = true; if (phase !== 0 || swellShown !== 0) { phase = 0; swellShown = 0; surfBigStart = -1; const w = L.surfWave(0); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); } return; }
+        if (reduced.matches) { wasReduced = true; surfBigStart = -1; if (phase !== 0 || swellShown !== 0) { phase = 0; swellShown = 0; const w = L.surfWave(0); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); } return; }
         if (wasReduced) { wasReduced = false; t0 = performance.now(); }
         const p = Math.floor(((performance.now() - t0) % 3300) / 55);
-        if (p !== phase) { phase = p; const w = L.surfWave(p, swellShown); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); }
-        // 高い波(#397): swell が 1/20 刻みで変わったときだけ、現在の位相のまま盛り上がりを重ね直す
-        const sw = Math.round(surfSwellAt(performance.now()) * 20) / 20;
-        if (sw !== swellShown) { swellShown = sw; const w = L.surfWave(phase, sw); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); }
+        // 高い波(#397): swell は 1/20 刻みに量子化し、位相か swell のどちらかが
+        // 変わったときだけ 1 回だけ生成し直す(二重生成で最終状態は同じでも無駄)
+        const sw = Math.round(surfSwellNow(performance.now()) * 20) / 20;
+        if (p !== phase || sw !== swellShown) { phase = p; swellShown = sw; const w = L.surfWave(p, sw); bodyEl.setAttribute('d', w.body); foamEl.setAttribute('d', w.foam); }
       }, 55);
     }
     return b;

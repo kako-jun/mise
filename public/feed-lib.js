@@ -164,13 +164,26 @@
   // 約半分を全位相で保つため)
   const surfEnv = x => Math.min(1, x / 8, (SURF_W - x) / 8);
   // 高い波(#397): 通常のうねり(±1 行)を超える盛り上がり。強さ swell(0〜1)で最大
-  // SURF_BIG_MAX 行を、猫の下(左寄り中央 x≒16)で最大・両端で 0 になる鐘形の包絡
+  // SURF_BIG_MAX 行(基本水深比。通常波比ではうねりの谷の列で最大 +7 行になる)を、
+  // 猫の下(左寄り中央 x≒16)で最大・両端で 0 になる鐘形の包絡
   // (sin^2、右端 8 列は 0)で足す。中心を右へ寄せると基本斜面が高いぶん水面が天井
   // (水深 SURF_H)に張り付いて台形になるため、盛り上がりは猫の下に置く。両端で
   // 足し分が 0 になるので、左端=下隅(水深 0)・右端=約半分(水深 SURF_H)の三角形の
   // 基本形は swell 中も崩れない。足し分は非負なので濡れた列が乾くこともない。
   const SURF_BIG_MAX = 6;
   const surfBigEnv = x => { const t = (x + 0.5) / (SURF_W - 8); if (t >= 1) return 0; const s = Math.sin(Math.PI * t); return s * s; };
+  // 高い波の時間包絡(#397): 持続 SURF_BIG_MS、経過割合 t(0〜1)に対する強さ swell。
+  // 立ち上がり 25%・山の維持 30%・引き 45%、境界は smoothstep でなめらかにする。
+  // t が [0,1] の外では 0(開始前・終了後は通常波)。発動の契機と開始時刻の保持は
+  // feed.js 側の責務で、ここは純粋な割合→強さの対応だけを持つ(実測テストのため)
+  const SURF_BIG_MS = 1900;
+  const surfSwell = t => {
+    if (!(t > 0) || t >= 1) return 0;
+    const smooth = u => u * u * (3 - 2 * u);
+    if (t < 0.25) return smooth(t / 0.25);
+    if (t < 0.55) return 1;
+    return 1 - smooth((t - 0.55) / 0.45);
+  };
   // 位相 p での列 x の水深。うねりの谷が来ても、濡れている列(基本水深 >= 1)は乾かさない
   // (水深 0 の穴が斜面の途中に開いて三角形が崩れるのを防ぐ)。swell 省略時(0)は従来どおり
   const surfDepth = (x, p, swell = 0) => {
@@ -208,5 +221,5 @@
     return { body: surfRunsD(body), foam: surfRunsD(foam) };
   }
 
-  g.MiseFeedLib = { windowRange, settleTarget, releaseVelocity, settleMs, easeOutCubic, makeAutoAdvance, panGeometry, fmtCount, navPosition, isPending, safeHttpUrl, thumbOf, hash32, rngOf, updatedOf, order, inScope, covers, validSeenKey, cleanSeen, parseSeenImport, SEEN_MAX_BYTES, SURF_W, SURF_TOP, SURF_BOT, SURF_H, SURF_PERIOD, SURF_BIG_MAX, surfBigEnv, surfBaseDepth, surfUnd, surfDepth, surfWave, bubblesOf, bubbleDelayMs, BUBBLE_STEP_MS };
+  g.MiseFeedLib = { windowRange, settleTarget, releaseVelocity, settleMs, easeOutCubic, makeAutoAdvance, panGeometry, fmtCount, navPosition, isPending, safeHttpUrl, thumbOf, hash32, rngOf, updatedOf, order, inScope, covers, validSeenKey, cleanSeen, parseSeenImport, SEEN_MAX_BYTES, SURF_W, SURF_TOP, SURF_BOT, SURF_H, SURF_PERIOD, SURF_BIG_MAX, SURF_BIG_MS, surfBigEnv, surfSwell, surfBaseDepth, surfUnd, surfDepth, surfWave, bubblesOf, bubbleDelayMs, BUBBLE_STEP_MS };
 })(globalThis);
