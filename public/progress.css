@@ -10,20 +10,22 @@ main{max-width:1500px;margin:0 auto;padding:8px 16px 24px;position:relative;z-in
    溶けるため、ダークでは明るく持ち上げて三角形の構図が両テーマで読めるようにする。配置はマギへの
    オマージュの三角形: 真上から見た白猫(猫耳が逆さま)を上、黒猫を左下、縞模様のよもぎ猫を右下に、
    いずれも画面中心へ向ける。本文の裏で主張しない薄さにし、可読性は損なわない。
-   縦長(ポートレート)では比率に応じて小さくし、3匹が重ならないようにする */
+   縦長(ポートレート)では比率に応じて小さくし、3匹が重ならないようにする。
+   下の2匹は首が見えない程度まで沈め、頭だけが覗く配置にする。全体を一段薄くし、輪郭には
+   弱いぼかしを掛けてエッジが線として立たないようにする */
 .progress-bg{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:linear-gradient(180deg,#f5fcfc,#e0f2f3)}
-.progress-bg .bg-cat{position:absolute;display:block}
-.bg-cat-top{width:min(460px,110vw);left:50%;top:-200px;transform:translateX(-50%) rotate(180deg);opacity:.55}
-.bg-cat-bl{width:min(460px,110vw);left:-105px;bottom:-250px;transform:rotate(17deg);opacity:.13}
-.bg-cat-br{width:min(460px,110vw);right:-105px;bottom:-130px;transform:scaleX(-1) rotate(17deg);opacity:.16}
+.progress-bg .bg-cat{position:absolute;display:block;filter:blur(3px)}
+.bg-cat-top{width:min(460px,110vw);left:50%;top:-200px;transform:translateX(-50%) rotate(180deg);opacity:.44}
+.bg-cat-bl{width:min(460px,110vw);left:-105px;bottom:-300px;transform:rotate(17deg);opacity:.1}
+.bg-cat-br{width:min(460px,110vw);right:-105px;bottom:-210px;transform:scaleX(-1) rotate(17deg);opacity:.13}
 html[data-theme="dark"] .progress-bg{background:linear-gradient(180deg,#07141c,#0b212d)}
-html[data-theme="dark"] .bg-cat-top{opacity:.16}
-html[data-theme="dark"] .bg-cat-bl{opacity:.5;filter:brightness(2.1)}
-html[data-theme="dark"] .bg-cat-br{opacity:.22}
+html[data-theme="dark"] .bg-cat-top{opacity:.13}
+html[data-theme="dark"] .bg-cat-bl{opacity:.4;filter:blur(3px) brightness(2.1)}
+html[data-theme="dark"] .bg-cat-br{opacity:.18}
 @media (max-aspect-ratio:1/1){
 .bg-cat-top{width:50vw;top:-90px}
-.bg-cat-bl{width:46vw;left:-13vw;bottom:-110px}
-.bg-cat-br{width:46vw;right:-13vw;bottom:-55px}
+.bg-cat-bl{width:46vw;left:-13vw;bottom:-120px}
+.bg-cat-br{width:46vw;right:-13vw;bottom:-90px}
 }
 /* ロゴはトップページの .logo そのまま(style.css の .logo / .logo-row が中央に置く)。
    テーマ・言語ボタンも style.css の .preferences(右上)の作りに従う。 */
