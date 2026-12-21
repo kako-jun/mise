@@ -3,6 +3,9 @@
 // 意匠: Anton の M を三毛猫のパッチ（橙・クリーム・茶）で塗り、外側にクリーム色の太い縁、その内側に濃色の輪郭（ステッカー風）。
 // タブ用ファビコンはクリームの外縁を省き、濃色の輪郭を残す。PWA アイコンは従来の外縁を保持する。
 // M は文字でなく path（ロゴと同じ自己ホスト Anton サブセットのグリフ輪郭。フォント非依存）。
+// 字形はロゴに合わせ横長（#395）: ロゴの M は logo-layout で scaleX(1.5) の横伸ばし（style.css / index.html の __miseLogo）。
+// アイコンもグリフを横 1.5 倍にし、縦横比が変わるぶん各デザインの高さを詰め直して 512 キャンバスと maskable 安全領域に収める。
+// 背景は通常版（favicon / icon-192 / icon-512）は透過（地の rect を置かない）。濃色地は apple-touch-icon と maskable だけ（#395）。
 // 出力: public/favicon.svg（小サイズ版）/ public/favicon.ico（16・32 は小サイズ版、48 は通常サイズ、いずれも外縁なし）/
 //       public/pwa/icon-180.png（濃色地。iOS は透過を黒で塗るため）/ icon-192.png / icon-512.png（透過）/ icon-maskable-512.png（濃色地）
 // 実行: node scripts/build-pwa-icons.mjs（playwright と Chromium が必要。package.json の依存には入れていない。
@@ -14,12 +17,17 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const M = 'M78 0V1760H614L762 687L909 1760H1450V0H1128V1268L926 0H610L396 1268V0Z'; // グリフ座標（高さ 1760、中心 x=764）
 const GH = 1760;
 const DARK = '#202831', CREAM = '#fff8ea';
-const GRAD = '<linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ee8a3c"/><stop offset=".30" stop-color="#ee8a3c"/><stop offset=".31" stop-color="#fff1d6"/><stop offset=".57" stop-color="#fff1d6"/><stop offset=".58" stop-color="#8a5a37"/><stop offset=".72" stop-color="#8a5a37"/><stop offset=".73" stop-color="#ee8a3c"/><stop offset="1" stop-color="#ee8a3c"/></linearGradient>';
+// 帯の位置（30/31/57/58/72/73%）と向きはロゴの linear-gradient(135deg) と同じ（左上→右下。#395）。
+// パスには Y 反転（scale(s,-s)）が掛かるため、グリフ座標では y を逆向き（y1=1 → y2=0）に置くと画面では左上→右下になる。
+// 旧い x1=0,y1=0 → x2=1,y2=1 は反転で左下→右上になり、ロゴと斜め線が左右逆だった。
+const GRAD = '<linearGradient id="g" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#ee8a3c"/><stop offset=".30" stop-color="#ee8a3c"/><stop offset=".31" stop-color="#fff1d6"/><stop offset=".57" stop-color="#fff1d6"/><stop offset=".58" stop-color="#8a5a37"/><stop offset=".72" stop-color="#8a5a37"/><stop offset=".73" stop-color="#ee8a3c"/><stop offset="1" stop-color="#ee8a3c"/></linearGradient>';
 
 // h: 512 キャンバス上での M の高さ。rim / line: 縁と輪郭の太さ（512 キャンバス上の px。パスを中心に両側へ半分ずつ広がる）
+// WIDE: ロゴの M と同じ横伸ばし倍率（#395）。横の輪郭・縁はロゴの scaleX と同様に横方向へ WIDE 倍の太さで描かれる。
+const WIDE = 1.5;
 function icon({ h, rim, line, bg = null, rx = 0 }) {
-  const s = h / GH, tx = 256 - s * 764, ty = 256 + h / 2;
-  const t = `transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${s.toFixed(5)} ${(-s).toFixed(5)})"`;
+  const s = h / GH, sx = s * WIDE, tx = 256 - sx * 764, ty = 256 + h / 2;
+  const t = `transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${sx.toFixed(5)} ${(-s).toFixed(5)})"`;
   const w = px => (px / s).toFixed(1);
   const p = extra => `<path d="${M}" ${t} ${extra}/>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs>${GRAD}</defs>`
@@ -29,17 +37,19 @@ function icon({ h, rim, line, bg = null, rx = 0 }) {
     + p('fill="url(#g)"') + '</svg>\n';
 }
 // 通常版（180/192/512）と、16/32px 用の小サイズ版（濃色の輪郭を太く・M を大きく）
-const NORMAL = { h: 420, rim: 44, line: 22 };
+// 高さは横伸ばし（WIDE）後に 512 キャンバスへ収まるよう決めた（#395）: 生成物の alpha 実測では通常版が幅 476（縁込み）・高さ 394、小サイズ版が幅 498・高さ 416。
+const NORMAL = { h: 350, rim: 44, line: 22 };
 // 輪郭 line=32（512 基準）は 16px で濃色が約 0.5px、32px で約 1px。白いタブでクリーム色の塗りが溶けても M の外形が読める（#151 レビュー）
 // ファビコンには外側のクリーム縁を付けない（#216）。
-const SMALL = { h: 468, rim: 0, line: 32 };
+const SMALL = { h: 384, rim: 0, line: 32 };
 const designs = {
   small: icon(SMALL),
   large: icon(NORMAL),
   faviconLarge: icon({ ...NORMAL, rim: 0 }),
-  apple: icon({ h: 360, rim: 38, line: 19, bg: DARK }),
-  maskable: icon({ h: 280, rim: 29, line: 15, bg: DARK }),
-  maskableContent: icon({ h: 280, rim: 29, line: 15 }), // 安全領域の実測用（背景なし）
+  apple: icon({ h: 350, rim: 38, line: 19, bg: DARK }),
+  // maskable は横伸ばしで脚の隅が安全領域（半径 204.8）に触れるため高さを 230 まで下げる（実測は下の安全領域チェックが担保）
+  maskable: icon({ h: 230, rim: 29, line: 15, bg: DARK }),
+  maskableContent: icon({ h: 230, rim: 29, line: 15 }), // 安全領域の実測用（背景なし）
 };
 
 const PW = process.env.PLAYWRIGHT_MODULE;
