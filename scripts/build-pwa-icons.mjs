@@ -47,7 +47,7 @@ const designs = {
   apple: icon({ h: 350, line: 19, bg: DARK }),
   // maskable は横伸ばしで脚の隅が安全領域（半径 204.8）に触れるため高さを抑える。クリーム縁が無くなったぶん #422 で 230 → 250 に拡大（実測は下の安全領域チェックが担保）
   maskable: icon({ h: 250, line: 15, bg: DARK }),
-  maskableContent: icon({ h: 250, line: 15 }), // 安全領域の実測用（背景なし）
+  maskableContent: icon({ h: 250, line: 15 }), // 安全領域の実測用（背景なし）。check-pwa の alpha 実測用に fixture としても書き出す
 };
 
 const PW = process.env.PLAYWRIGHT_MODULE;
@@ -56,6 +56,7 @@ const { chromium } = mod.default ?? mod;
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox', '--disable-gpu'] } : {});
 const page = await browser.newPage({ viewport: { width: 512, height: 512 }, deviceScaleFactor: 1 });
 const outputs = {};
+let maskableContentPng = null;
 try {
 async function render(svg, size) {
   const uri = 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
@@ -83,6 +84,9 @@ const maxR = await page.evaluate(() => {
 });
 console.log(`maskable 安全領域: 最大半径 ${maxR.toFixed(1)} / 上限 204.8`);
 if (maxR > 204.8) throw new Error('maskable の内容が安全領域を超えている');
+// 背景なし描画を fixture として残す: 配送物 icon-maskable-512.png は輪郭 line が地色と同色で、
+// check-pwa が地色差分で測ると line を捉えられず過小評価になる。fixture の alpha から真の外接半径を測る。
+maskableContentPng = await render(designs.maskableContent, 512);
 
 // ICO: PNG 埋め込み形式（Vista 以降・全モダンブラウザで可）。16/32 は小サイズ版、48 は通常版
 const frames = [[16, await render(designs.small, 16)], [32, await render(designs.small, 32)], [48, await render(designs.large, 48)]];
@@ -98,4 +102,5 @@ outputs['favicon.ico'] = Buffer.concat([head, ...dir, ...frames.map(f => f[1])])
 }
 outputs['favicon.svg'] = designs.small;
 for (const [name, data] of Object.entries(outputs)) fs.writeFileSync(root + 'public/' + name, data);
-console.log('wrote favicon.svg favicon.ico pwa/icon-*.png');
+fs.writeFileSync(root + 'tests/fixtures/icon-maskable-content-512.png', maskableContentPng);
+console.log('wrote favicon.svg favicon.ico pwa/icon-*.png tests/fixtures/icon-maskable-content-512.png');
