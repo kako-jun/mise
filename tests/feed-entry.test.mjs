@@ -67,6 +67,11 @@ test('SSR: 縦ビューの切り替えは範囲トップ・フォルダ・検索
   for (const [url, link] of [
     ['/jp/', '/jp/?view=feed'],
     ['/', '/jp/?view=feed'],
+    ['/?q=blog', '/jp/?q=blog&view=feed'],
+    ['/jp/?tag=blog', '/jp/?tag=blog&view=feed'],
+    ['/jp/13/', '/jp/13/?view=feed'],
+    ['/jp/?page=2', '/jp/?view=feed'],
+    ['/all/?q=blog&page=2', '/all/?q=blog&page=2&view=feed'],
     ['/all/', '/all/?view=feed'],
     ['/all/?q=blog', '/all/?q=blog&view=feed'],
     [folder + '&tag=blog', folder + '&tag=blog&view=feed'],
@@ -87,6 +92,7 @@ test('app.js: syncFeedEntry は範囲トップでも入口を隠さない（#178
   assert.match(block, /a\.hidden=false;/, '状態によらず表示する');
   assert.doesNotMatch(block, /currentSearch===null && !currentPath\.length/, '範囲トップで隠す条件は残っていない');
   assert.match(block, /url\.searchParams\.set\('view','feed'\)/, 'href に view=feed を付ける');
+  assert.match(block, /\(currentSearch!==null \|\| currentPath\.length\) && pageFromLocation\(\)>1/, 'ページの引き継ぎはフォルダ・絞り込みがあるときだけ（範囲トップでは付けない）');
 });
 
 test('新着 API は登録日時で絞り、同日時でもページをまたいで順序を維持する', async () => {

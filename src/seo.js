@@ -243,6 +243,8 @@ export async function renderIndex(c, assetResponse, scope, scopes) {
       // 範囲トップ（フォルダも検索も無い状態）でも出す（#178。絞り込み無しの縦ビューは範囲全体のミックス表示）
       // ルート `/` は JS 側（categoryUrl）が `/jp/` に寄せるので、SSR も同じ宛先に寄せる（parity 一致のため）
       const feedUrl = new URL((url.pathname === '/' ? categoryHref([], scope) + url.search : url.pathname + url.search), ORIGIN);
+      // 範囲トップの一覧にページは無い（フィードもトップでは page を読まない）ので、トップでは落とす（#178 レビュー）
+      if (!path.length && !isSearch) feedUrl.searchParams.delete('page');
       feedUrl.searchParams.set('view', 'feed');
       e.setAttribute('href', feedUrl.pathname + feedUrl.search);
       e.removeAttribute('hidden');

@@ -54,6 +54,10 @@ try {
     await page.locator('.f-directory').click();
     await page.waitForURL(BASE + '/jp/');
     assert.equal(await shown(page, '#feed-entry'), true);
+    // 範囲トップでは page を引き継がない（トップの一覧にページは無く、フィードも読まない。#178 レビュー）
+    await goto(page, '/jp/?page=2');
+    assert.equal(await page.locator('#feed-entry').getAttribute('href'), '/jp/?view=feed');
+    await goto(page, '/jp/');
     assert.equal(await page.locator('#categories > :first-child .recent-feed').textContent(), lang === 'ja' ? '新着' : 'New arrivals');
     assert.equal(await page.locator('.recent-feed').getAttribute('href'), feedUrl(recent));
     assert.equal(await page.locator('.recent-list').count(), 0);
@@ -122,6 +126,8 @@ try {
   assert.equal(await page.locator('#feed-entry').getAttribute('href'), feedUrl(category));
   await page.goto(BASE + '/jp/');
   assert.equal(await shown(page, '#feed-entry'), true);
+  assert.equal(await page.locator('#feed-entry').getAttribute('href'), '/jp/?view=feed');
+  await page.goto(BASE + '/jp/?page=2');
   assert.equal(await page.locator('#feed-entry').getAttribute('href'), '/jp/?view=feed');
   assert.equal(await page.locator('#categories > :first-child .recent-feed').getAttribute('href'), feedUrl(recent));
   await context.close();

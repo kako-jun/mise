@@ -450,7 +450,8 @@ function syncFeedEntry() {
   const a=$('#feed-entry');
   a.hidden=false;
   const url = new URL(currentSearch!==null ? stateUrl() : categoryUrl(currentPath), location.origin);
-  if(pageFromLocation()>1) url.searchParams.set('page',String(pageFromLocation()));
+  // ページはフォルダ・絞り込みのある一覧だけの概念（範囲トップの一覧にページは無く、フィードもトップでは page を読まない。#178 レビュー）
+  if((currentSearch!==null || currentPath.length) && pageFromLocation()>1) url.searchParams.set('page',String(pageFromLocation()));
   url.searchParams.set('view','feed');
   a.href=url.pathname+url.search;
 }
