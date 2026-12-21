@@ -276,7 +276,7 @@ test('progress screen follows the top page design and opens the council delibera
   const screenJs = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
   const screenCss = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
   // トップページと共通の style.css・テーマ/言語の初期化を引き継ぎ、地球の背景は持たない
-  assert.match(screenHtml, /\/style\.css\?v=70/);
+  assert.match(screenHtml, /\/style\.css\?v=71/);
   assert.match(screenHtml, /mise:theme/);
   // ロゴはトップページの .logo そのまま(.logo-row でセンタリング、実測スクリプトも本体と同一)
   assert.match(screenHtml, /class="logo-row"><a href="\/jp\/" id="home-link" class="logo" aria-label="MISE Home"><span>M<\/span><span>I<\/span><span>S<\/span><span>E<\/span><\/a>/);
