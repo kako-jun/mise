@@ -44,7 +44,16 @@ try {
     const page = await context.newPage(), errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await goto(page, '/jp/');
-    assert.equal(await shown(page, '#feed-entry'), false);
+    // 範囲トップでも入口を出す（#178）。絞り込み無しのフィード（範囲全体のミックス）へ入り、一覧表示で戻れる
+    assert.equal(await shown(page, '#feed-entry'), true);
+    assert.equal(await page.locator('#feed-entry').getAttribute('href'), '/jp/?view=feed');
+    await page.locator('#feed-entry').click();
+    await page.waitForURL(BASE + '/jp/?view=feed');
+    await page.waitForSelector('#feed .f-card');
+    assert.equal(await page.locator('.f-directory').getAttribute('href'), '/jp/');
+    await page.locator('.f-directory').click();
+    await page.waitForURL(BASE + '/jp/');
+    assert.equal(await shown(page, '#feed-entry'), true);
     assert.equal(await page.locator('#categories > :first-child .recent-feed').textContent(), lang === 'ja' ? '新着' : 'New arrivals');
     assert.equal(await page.locator('.recent-feed').getAttribute('href'), feedUrl(recent));
     assert.equal(await page.locator('.recent-list').count(), 0);
@@ -112,6 +121,8 @@ try {
   assert.equal(await shown(page, '#feed-entry'), true);
   assert.equal(await page.locator('#feed-entry').getAttribute('href'), feedUrl(category));
   await page.goto(BASE + '/jp/');
+  assert.equal(await shown(page, '#feed-entry'), true);
+  assert.equal(await page.locator('#feed-entry').getAttribute('href'), '/jp/?view=feed');
   assert.equal(await page.locator('#categories > :first-child .recent-feed').getAttribute('href'), feedUrl(recent));
   await context.close();
 } finally {

@@ -240,8 +240,9 @@ export async function renderIndex(c, assetResponse, scope, scopes) {
     .on('link[hreflang]', { element: e => e.setAttribute('href', canonical) })
     .on('#home-link', { element: e => e.setAttribute('href', categoryHref([], scope)) })
     .on('#feed-entry', { element: e => {
-      if (!path.length && !isSearch) return;
-      const feedUrl = new URL(url.pathname + url.search, ORIGIN);
+      // 範囲トップ（フォルダも検索も無い状態）でも出す（#178。絞り込み無しの縦ビューは範囲全体のミックス表示）
+      // ルート `/` は JS 側（categoryUrl）が `/jp/` に寄せるので、SSR も同じ宛先に寄せる（parity 一致のため）
+      const feedUrl = new URL((url.pathname === '/' ? categoryHref([], scope) + url.search : url.pathname + url.search), ORIGIN);
       feedUrl.searchParams.set('view', 'feed');
       e.setAttribute('href', feedUrl.pathname + feedUrl.search);
       e.removeAttribute('hidden');
