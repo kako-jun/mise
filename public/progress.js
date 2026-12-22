@@ -14,7 +14,6 @@
   const sizes = [...document.querySelectorAll('.page-size-select')], pages = [...document.querySelectorAll('.page-count')];
   const pageInputs = [...document.querySelectorAll('.page-input')], pageButtons = [...document.querySelectorAll('[data-page-action]')];
   const validSources = ['all','discovered','request'], validMissing = ['all','favicon','thumbnail','media'], validLimits = [25,50,100];
-  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   // スマホ幅では表を積み上げて見せる(progress.css の media query)。列見出しは thead から取る
   // (上の多言語化で現在の言語になっている)。各セルに data-label で付けておき、CSS が表示する。
   const colLabels = [...document.querySelectorAll('thead th')].map(th => th.textContent.trim());
@@ -23,6 +22,7 @@
   // 来訪者向けの状態チップ(#416): 内部の10状態を4グループに束ねる。対応は docs/design/ui.md の進捗ページ節。
   // approved は審査中グループに入り、行バッジだけ「掲載待ち」で区別する。
   // この区画は純関数だけにし、実ブラウザ無しでテストする(tests/url-progress.test.mjs)。
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const validStates = ['all','discovered','queued','fetched','candidate','reviewing','approved','rejected','failed','blocked','published'];
   const groups = { prep:['discovered','queued','fetched','candidate'], review:['reviewing','approved'], live:['published'], skip:['rejected','failed','blocked'] };
   const validGroups = ['all', ...Object.keys(groups)];
@@ -38,14 +38,20 @@
   const resolveGroup = (groupParam, stateParam) => validGroups.includes(groupParam) ? groupParam
     : stateParam === 'all' ? 'all'
     : validStates.includes(stateParam) ? groupOfState(stateParam) : 'review';
-  // API の状態別件数(counts)をチップのグループに合算する。all は全状態の合計。
+  // API の状態別件数(counts)をチップのグループに合算する。all は4グループの合計(未知キーは数えない)。
   const summarizeCounts = counts => {
     const per = { all: 0 };
     for (const g of Object.keys(groups)) per[g] = groups[g].reduce((n, s) => n + (counts[s] || 0), 0);
-    per.all = Object.values(counts).reduce((a, b) => a + b, 0);
+    per.all = Object.keys(groups).reduce((n, g) => n + per[g], 0);
     return per;
   };
-  window.__miseProgress = { validStates, groups, validGroups, groupOfState, badgeOf, resolveGroup, summarizeCounts };
+  // 詳細行に出す説明全文の HTML(#416): 一覧で最大2行に省略した説明を、列見出しのラベル付きで全文出す。
+  // labels は [日本語の説明, 英語の説明]。説明が無い言語は出さず、両方無ければ空文字。
+  const descFullHtml = (item, labels) => {
+    const pairs = item ? [[labels[0], item.description_ja], [labels[1], item.description_en]].filter(([, t]) => t) : [];
+    return pairs.length ? `<div class="desc-full">${pairs.map(([label, text]) => `<p class="desc-line"><span class="desc-label">${esc(label)}</span>${esc(text)}</p>`).join('')}</div>` : '';
+  };
+  window.__miseProgress = { validStates, groups, validGroups, groupOfState, badgeOf, resolveGroup, summarizeCounts, descFullHtml };
 // progress-groups:end
   const groupLabels = lang === 'ja' ? {all:'すべて', prep:'準備中', review:'審査中', live:'掲載済み', skip:'見送り'} : {all:'All', prep:'Preparing', review:'In review', live:'Published', skip:'Passed over'};
   let total = 0, page = 1, pageSize = 50, loadSeq = 0;
@@ -204,9 +210,7 @@
     const controls = row.getAttribute('aria-controls');
     if (controls) detail.id = controls;
     // 説明は一覧では最大2行に省略するので、全文はここで出す(#416)。
-    const item = rowsByUrl.get(row.dataset.url);
-    const descs = item ? [[L(2), item.description_ja], [L(3), item.description_en]].filter(([, t]) => t) : [];
-    const descHtml = descs.length ? `<div class="desc-full">${descs.map(([label, text]) => `<p class="desc-line"><span class="desc-label">${esc(label)}</span>${esc(text)}</p>`).join('')}</div>` : '';
+    const descHtml = descFullHtml(rowsByUrl.get(row.dataset.url), [L(2), L(3)]);
     detail.innerHTML = `<td colspan="6">${descHtml}<div class="council-box">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</div></td>`;
     row.after(detail);
     row.setAttribute('aria-expanded', 'true');

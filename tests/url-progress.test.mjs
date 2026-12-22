@@ -347,7 +347,7 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
   assert.match(screenHtml, /progress\.css\?v=10/);
-  assert.match(screenHtml, /progress\.js\?v=12/);
+  assert.match(screenHtml, /progress\.js\?v=13/);
   // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
   assert.doesNotMatch(screenHtml, /右端の公開/);
   assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
@@ -528,10 +528,21 @@ test('progress chip mapping, URL resolution, badges and count summary run as pur
   assert.deepEqual(plain(P.badgeOf('published', 'ja')), ['live', '掲載済み']);
   assert.deepEqual(plain(P.badgeOf('failed', 'en')), ['skip', 'Passed over']);
   assert.deepEqual(plain(P.badgeOf('queued', 'ja')), ['prep', '準備中']);
-  // 状態別件数のグループ合算
+  // 状態別件数のグループ合算(all は4グループの合計。未知キーは数えない)
   assert.deepEqual(plain(P.summarizeCounts({ discovered: 1, queued: 2, fetched: 3, candidate: 4, reviewing: 5, approved: 6, published: 7, rejected: 8, failed: 9, blocked: 10 })),
     { all: 55, prep: 10, review: 11, live: 7, skip: 27 });
   assert.deepEqual(plain(P.summarizeCounts({ reviewing: 3 })), { all: 3, prep: 0, review: 3, live: 0, skip: 0 });
+  assert.deepEqual(plain(P.summarizeCounts({ reviewing: 3, bogus: 99 })), { all: 3, prep: 0, review: 3, live: 0, skip: 0 });
+  // 詳細行の説明全文: ラベル対応・空の除外・エスケープまで
+  const labels = ['日本語の説明', '英語の説明'];
+  assert.equal(P.descFullHtml({ description_ja: '本文', description_en: 'Body' }, labels),
+    '<div class="desc-full"><p class="desc-line"><span class="desc-label">日本語の説明</span>本文</p><p class="desc-line"><span class="desc-label">英語の説明</span>Body</p></div>');
+  assert.equal(P.descFullHtml({ description_ja: '本文', description_en: null }, labels),
+    '<div class="desc-full"><p class="desc-line"><span class="desc-label">日本語の説明</span>本文</p></div>');
+  assert.equal(P.descFullHtml({ description_ja: '', description_en: '' }, labels), '');
+  assert.equal(P.descFullHtml(null, labels), '');
+  assert.equal(P.descFullHtml({ description_ja: '<b>&"x"', description_en: null }, labels),
+    '<div class="desc-full"><p class="desc-line"><span class="desc-label">日本語の説明</span>&lt;b&gt;&amp;&quot;x&quot;</p></div>');
 });
 
 test('GET /api/progress sets the browser API cache policy and database failures are not cached', async () => {
