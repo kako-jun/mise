@@ -34,23 +34,54 @@ h1{margin:.6rem 0 .25rem;font-size:clamp(1.4rem,3.5vw,2rem)}
 main>header{text-align:left}
 header p{margin:.4rem 0}
 .table-wrap{overflow:auto;margin-top:0;border:1px solid #b9c0c2;border-radius:8px;container-type:inline-size}
-table{border-collapse:collapse;min-width:1050px;width:100%}
-th,td{padding:10px 12px;border-bottom:1px solid #d8dcdc;text-align:left;vertical-align:top}
+/* 列は6列に絞り、固定レイアウトで画面幅に収める(#416: 横スクロールなしで全列が見える) */
+table{border-collapse:collapse;table-layout:fixed;width:100%}
+.col-state{width:104px}
+.col-url{width:272px}
+.col-tags{width:138px}
+.col-media{width:150px}
+th,td{padding:9px 12px;border-bottom:1px solid #d8dcdc;text-align:left;vertical-align:top}
 th{position:sticky;top:0;background:#f2f2f2;white-space:nowrap}
 tbody tr:hover{background:#f7f7f5}
-td.url{min-width:220px;max-width:340px;overflow-wrap:anywhere}
-td.desc{min-width:200px;max-width:300px}
+td.url{overflow-wrap:anywhere}
+.src-sub{display:block;color:#555;font-size:.88em;margin-top:2px}
+/* 説明は最大2行で省略する(全文は行クリックの詳細で) */
+.clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.media{display:flex;flex-direction:column;gap:2px;white-space:nowrap}
+.media b{font-weight:700}
+/* 行頭の状態バッジ(#416): 色は既存トークン(.wait の黄・.done の緑・フォーカス色の青緑・罫線の灰)から取る */
+.badge{display:inline-block;padding:1px 10px;border:1px solid;border-radius:999px;font-size:.92em;white-space:nowrap;background:rgba(255,255,255,.85)}
+.b-review{color:#9a6a00;border-color:#9a6a00;background:#fdf6e0}
+.b-soon{color:#075364;border-color:#007f98;background:#e6f5f8}
+.b-live{color:#177245;border-color:#177245;background:#e9f6ee}
+.b-skip{color:#6b7280;border-color:#b9c0c2;background:#f2f2f2}
+.b-prep{color:#555;border-color:#94b5be;background:rgba(255,255,255,.85)}
 .done{color:#177245}
 .wait{color:#9a6a00}
 .pager{display:flex;justify-content:center;align-items:center;gap:1rem;padding:1rem}
 
 /* 絞り込みとページ移動の部品は、トップページのフォーム部品(style.css の button / input / .request-form の欄)とそろえる。囲みのパネルは持たない。 */
-.filters{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:22px 0 12px}
+/* 状態は10択セレクトでなく来訪者向けの5チップ(#416)。各チップに件数を併記する */
+.filters{margin:18px 0 8px}
+.stage-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.stage-chips .chip{padding:6px 16px;border:1px solid #94b5be;border-radius:999px;background:rgba(255,255,255,.94);color:#12272c;font:inherit;cursor:pointer}
+.stage-chips .chip:hover{background:#d7f0f3}
+.stage-chips .chip.is-on{background:#007f98;border-color:#007f98;color:#fff;font-weight:700}
+.chip-n{font-size:.88em;opacity:.75;font-variant-numeric:tabular-nums}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.d-prep{background:#94b5be}.d-review{background:#d99a06}.d-live{background:#177245}.d-skip{background:#b9c0c2}
+.chip.is-on .d-review{background:#ffd97a}
+.chip.is-on .d-prep{background:#d7f0f3}
+.chip.is-on .d-live{background:#7bd79b}
+.chip.is-on .d-skip{background:#fff}
+/* 検索と発見元は横1行。画像フィルタは「くわしい絞り込み」に畳む。絞り込みは即時反映でボタンは持たない */
+.filter-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 .filters label,.pager label{display:flex;align-items:center;gap:6px}
-.filters label{flex-direction:column;align-items:stretch;gap:3px}
 .filters input,.filters select,.pager input,.pager select{padding:6px 8px;border:1px solid #94b5be;border-radius:6px;background:rgba(255,255,255,.94);color:#12272c;font:inherit;box-sizing:border-box}
-.filters #query{width:min(34vw,360px);min-width:220px}
-.filters button[type="submit"]{margin-left:auto}
+.filter-row .search input{width:min(34vw,360px);min-width:220px}
+.advanced summary{cursor:pointer;color:#075364;padding:6px 4px}
+.advanced label{margin-top:6px}
+.filter-row .quiet{margin-left:auto}
 .filters .quiet{background:transparent;border-color:transparent;color:inherit}
 .filters .quiet:hover{background:rgba(8,123,144,.14)}
 .summary{margin:10px 2px;color:#555;font-variant-numeric:tabular-nums}
@@ -73,6 +104,10 @@ td.desc{min-width:200px;max-width:300px}
    (cqw。詳細セルの左右 padding 分を差し引く)に制限し、横スクロールしても左端に留まるよう
    sticky にする。コンテナ単位に未対応のブラウザでは従来どおり表の幅いっぱいに広がる */
 .council-box{position:sticky;left:12px;width:min(100%,calc(100cqw - 24px))}
+/* 詳細行の説明全文(#416): 一覧では2行に省略した説明を、行クリックの詳細で全文出す。幅の制限は審議と同じ */
+.desc-full{position:sticky;left:12px;width:min(100%,calc(100cqw - 24px));margin-bottom:10px}
+.desc-line{margin:.2rem 0}
+.desc-label{display:block;font-size:.78rem;color:#555;margin-bottom:1px}
 .council-head{margin:.2rem 0}
 .council-host{color:#555}
 .council-decision{margin:.2rem 0 .8rem;font-weight:700}
@@ -100,6 +135,17 @@ html[data-theme="dark"] .summary,html[data-theme="dark"] .council-host,html[data
 html[data-theme="dark"] .filters input,html[data-theme="dark"] .filters select,html[data-theme="dark"] .pager input,html[data-theme="dark"] .pager select{background:#0d2430;border-color:#3d6674;color:#effaff}
 html[data-theme="dark"] .filters .quiet{background:transparent;border-color:transparent;color:inherit}
 html[data-theme="dark"] .filters .quiet:hover{background:rgba(130,221,234,.18)}
+/* ダークのチップ・バッジ色は既存のダークトークン(.done/.wait のダーク値・リンク色)から派生させる(#416) */
+html[data-theme="dark"] .stage-chips .chip{background:#0d2430;border-color:#3d6674;color:#effaff}
+html[data-theme="dark"] .stage-chips .chip:hover{background:#123646}
+html[data-theme="dark"] .stage-chips .chip.is-on{background:#007f98;border-color:#007f98;color:#fff}
+html[data-theme="dark"] .advanced summary{color:#82ddea}
+html[data-theme="dark"] .src-sub{color:#c6cecb}
+html[data-theme="dark"] .b-review{color:#e6ad60;border-color:#e6ad60;background:rgba(230,173,96,.12)}
+html[data-theme="dark"] .b-soon{color:#82ddea;border-color:#82ddea;background:rgba(130,221,234,.1)}
+html[data-theme="dark"] .b-live{color:#91d5a8;border-color:#91d5a8;background:rgba(145,213,168,.1)}
+html[data-theme="dark"] .b-skip{color:#c6cecb;border-color:#3d6674;background:rgba(255,255,255,.04)}
+html[data-theme="dark"] .b-prep{color:#c6cecb;border-color:#3d6674;background:rgba(255,255,255,.04)}
 html[data-theme="dark"] .site-row[aria-expanded="true"]{background:#0d2a38}
 html[data-theme="dark"] .detail-row td{background:#0a1e29}
 html[data-theme="dark"] .council-cat{background:#0d2430;border-color:#2a4550}
@@ -108,11 +154,20 @@ html[data-theme="dark"] .vote-approve{color:#91d5a8;border-color:#91d5a8}
 html[data-theme="dark"] .vote-hold{color:#e6ad60;border-color:#e6ad60}
 html[data-theme="dark"] .vote-reject{color:#ff9aa8;border-color:#ff9aa8}
 html[data-theme="dark"] .council-adult{color:#e6ad60}
+html[data-theme="dark"] .desc-label{color:#c6cecb}
 
-@media(max-width:700px){main{padding:8px 8px 16px}.filters{align-items:stretch}.filters label{flex:1 1 145px}.filters #query{width:100%;min-width:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}.council-cats{grid-template-columns:1fr}
+/* 中間幅(〜1000px)では固定幅の列を詰め、説明2列に幅を残す(#416) */
+@media(max-width:1000px){
+.col-state{width:92px}
+.col-url{width:190px}
+.col-tags{width:108px}
+.col-media{width:118px}
+}
+
+@media(max-width:700px){main{padding:8px 8px 16px}.filter-row .search{flex:1 1 100%}.filter-row .search input{width:100%;min-width:0}.filter-row .quiet{margin-left:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}.council-cats{grid-template-columns:1fr}
 /* スマホでは横スクロール前提にしない(#53): 表は1行=1カードに積み上げ、列見出しは各セルの data-label で出す。審議の詳細も電話幅に収める */
 .table-wrap{overflow:visible;border:0;border-radius:0}
-table,tbody{display:block;min-width:0;width:auto}
+table,tbody{display:block;min-width:0;width:auto;table-layout:auto}
 thead{display:none}
 tbody tr{display:block}
 .site-row{border:1px solid #b9c0c2;border-radius:8px;margin-bottom:10px;padding:8px 12px}

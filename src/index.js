@@ -67,25 +67,30 @@ app.get('/api/progress', async c => {
   const offset = Number(raw), limit = Number(limitRaw);
   if (limit < 1 || limit > 100 || offset > 1000000) return c.json({ error: 'invalid pagination' }, 400);
   const q = (c.req.query('q') ?? '').trim();
-  const source = c.req.query('source') ?? 'all', state = c.req.query('state') ?? 'all', missing = c.req.query('missing') ?? 'all';
+  const source = c.req.query('source') ?? 'all', stateRaw = c.req.query('state') ?? 'all', missing = c.req.query('missing') ?? 'all';
   const states = ['discovered','queued','fetched','candidate','reviewing','approved','rejected','failed','blocked','published'];
-  if (q.length > 100 || !['all','discovered','request'].includes(source) || !['all', ...states].includes(state) || !['all','favicon','thumbnail','media'].includes(missing)) return c.json({ error: 'invalid filter' }, 400);
+  // state は内部状態のカンマ区切り複数指定も受ける(#416: 進捗画面の来訪者向けチップが複数の内部状態を束ねて引く)。単一指定は従来どおり。
+  const stateList = stateRaw === 'all' ? null : [...new Set(stateRaw.split(','))];
+  if (q.length > 100 || !['all','discovered','request'].includes(source) || (stateList !== null && stateList.some(s => !states.includes(s))) || !['all','favicon','thumbnail','media'].includes(missing)) return c.json({ error: 'invalid filter' }, 400);
   // Migration collision fallbacks preserve legacy rows losslessly; their canonical summary
   // row is what the public one-row-per-URL table exposes.
-  const where = ["p.identity_key NOT LIKE '#collision#%'"];
-  const values = [];
+  // state 以外の絞り込みは base として分けておく(状態別件数 counts は state を軸に数えるため、state 絞り込みを除いた条件で数える)。
+  const baseWhere = ["p.identity_key NOT LIKE '#collision#%'"];
+  const baseValues = [];
   if (q) {
     const escaped = `%${q.replace(/[\\%_]/g, c => `\\${c}`)}%`;
-    where.push("(p.url LIKE ? ESCAPE '\\' OR COALESCE(s.name,'') LIKE ? ESCAPE '\\' OR COALESCE(s.description_ja,'') LIKE ? ESCAPE '\\' OR COALESCE(s.description_en,'') LIKE ? ESCAPE '\\')");
-    values.push(escaped, escaped, escaped, escaped);
+    baseWhere.push("(p.url LIKE ? ESCAPE '\\' OR COALESCE(s.name,'') LIKE ? ESCAPE '\\' OR COALESCE(s.description_ja,'') LIKE ? ESCAPE '\\' OR COALESCE(s.description_en,'') LIKE ? ESCAPE '\\')");
+    baseValues.push(escaped, escaped, escaped, escaped);
   }
-  if (source !== 'all') { where.push('p.source=?'); values.push(source); }
-  if (state !== 'all') { where.push("(CASE WHEN s.id IS NOT NULL THEN 'published' ELSE p.state END)=?"); values.push(state); }
-  if (missing === 'favicon') where.push('(s.id IS NULL OR s.favicon_path IS NULL)');
-  if (missing === 'thumbnail') where.push('(s.id IS NULL OR s.thumb_path IS NULL)');
-  if (missing === 'media') where.push('(s.id IS NULL OR s.favicon_path IS NULL OR s.thumb_path IS NULL)');
+  if (source !== 'all') { baseWhere.push('p.source=?'); baseValues.push(source); }
+  if (missing === 'favicon') baseWhere.push('(s.id IS NULL OR s.favicon_path IS NULL)');
+  if (missing === 'thumbnail') baseWhere.push('(s.id IS NULL OR s.thumb_path IS NULL)');
+  if (missing === 'media') baseWhere.push('(s.id IS NULL OR s.favicon_path IS NULL OR s.thumb_path IS NULL)');
   const from = "FROM url_progress p LEFT JOIN sites s ON s.id=(SELECT s2.id FROM sites s2 WHERE s2.progress_key=p.identity_key ORDER BY s2.registered_at DESC LIMIT 1)";
-  const filterSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+  const baseFilterSql = ` WHERE ${baseWhere.join(' AND ')}`;
+  const where = [...baseWhere], values = [...baseValues];
+  if (stateList) { where.push(`(CASE WHEN s.id IS NOT NULL THEN 'published' ELSE p.state END) IN (${stateList.map(() => '?').join(',')})`); values.push(...stateList); }
+  const filterSql = ` WHERE ${where.join(' AND ')}`;
   const { results } = await c.env.DB.prepare(`
     SELECT p.url AS url, s.name AS name, s.description_ja AS description_ja, s.description_en AS description_en,
       (SELECT COUNT(*) FROM site_tags t WHERE t.site_id=s.id) AS tags_count,
@@ -99,7 +104,15 @@ app.get('/api/progress', async c => {
     ${from}${filterSql}
     ORDER BY datetime(p.updated_at) DESC, p.identity_key LIMIT ? OFFSET ?`).bind(...values, limit, offset).all();
   const total = await c.env.DB.prepare(`SELECT COUNT(*) AS total ${from}${filterSql}`).bind(...values).first();
-  return c.json({ results, total: total.total, offset, limit });
+  // 状態別件数(#416): 進捗画面のチップに件数を併記するための、内部状態ごとの件数。
+  // q・発見元・画像の絞り込みは効かせるが、state 絞り込み自体は数え分けの軸なので効かせない。
+  const counts = Object.fromEntries(states.map(s => [s, 0]));
+  const { results: countRows } = await c.env.DB.prepare(`
+    SELECT CASE WHEN s.id IS NOT NULL THEN 'published' ELSE p.state END AS state, COUNT(*) AS n
+    ${from}${baseFilterSql}
+    GROUP BY 1`).bind(...baseValues).all();
+  for (const row of countRows) if (row.state in counts) counts[row.state] = row.n;
+  return c.json({ results, total: total.total, counts, offset, limit });
 });
 // 審議コーナー(#53)の公開投影(council_posts、0046)。合議の内部記録は公開コードから絶対に読まない:
 // ここが読むのは、公開してよい項目だけを合議段の後段(council_stage)が写した表だけ。
