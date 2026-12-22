@@ -71,7 +71,7 @@ app.get('/api/progress', async c => {
   const states = ['discovered','queued','fetched','candidate','reviewing','approved','rejected','failed','blocked','published'];
   // state は内部状態のカンマ区切り複数指定も受ける(#416: 進捗画面の来訪者向けチップが複数の内部状態を束ねて引く)。単一指定は従来どおり。
   const stateList = stateRaw === 'all' ? null : [...new Set(stateRaw.split(','))];
-  if (q.length > 100 || !['all','discovered','request'].includes(source) || (stateList !== null && (stateList.length > states.length || stateList.some(s => !states.includes(s)))) || !['all','favicon','thumbnail','media'].includes(missing)) return c.json({ error: 'invalid filter' }, 400);
+  if (q.length > 100 || !['all','discovered','request'].includes(source) || (stateList !== null && stateList.some(s => !states.includes(s))) || !['all','favicon','thumbnail','media'].includes(missing)) return c.json({ error: 'invalid filter' }, 400);
   // Migration collision fallbacks preserve legacy rows losslessly; their canonical summary
   // row is what the public one-row-per-URL table exposes.
   // state 以外の絞り込みは base として分けておく(状態別件数 counts は state を軸に数えるため、state 絞り込みを除いた条件で数える)。

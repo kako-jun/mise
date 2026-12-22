@@ -13,25 +13,41 @@
   const chips = [...document.querySelectorAll('.stage-chips .chip')];
   const sizes = [...document.querySelectorAll('.page-size-select')], pages = [...document.querySelectorAll('.page-count')];
   const pageInputs = [...document.querySelectorAll('.page-input')], pageButtons = [...document.querySelectorAll('[data-page-action]')];
-  const validStates = ['all','discovered','queued','fetched','candidate','reviewing','approved','rejected','failed','blocked','published'];
   const validSources = ['all','discovered','request'], validMissing = ['all','favicon','thumbnail','media'], validLimits = [25,50,100];
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   // スマホ幅では表を積み上げて見せる(progress.css の media query)。列見出しは thead から取る
   // (上の多言語化で現在の言語になっている)。各セルに data-label で付けておき、CSS が表示する。
   const colLabels = [...document.querySelectorAll('thead th')].map(th => th.textContent.trim());
   const L = i => colLabels[i] || '';
+// progress-groups:begin
   // 来訪者向けの状態チップ(#416): 内部の10状態を4グループに束ねる。対応は docs/design/ui.md の進捗ページ節。
   // approved は審査中グループに入り、行バッジだけ「掲載待ち」で区別する。
+  // この区画は純関数だけにし、実ブラウザ無しでテストする(tests/url-progress.test.mjs)。
+  const validStates = ['all','discovered','queued','fetched','candidate','reviewing','approved','rejected','failed','blocked','published'];
   const groups = { prep:['discovered','queued','fetched','candidate'], review:['reviewing','approved'], live:['published'], skip:['rejected','failed','blocked'] };
   const validGroups = ['all', ...Object.keys(groups)];
   const groupOfState = s => Object.keys(groups).find(g => groups[g].includes(s)) || 'all';
-  const groupLabels = lang === 'ja' ? {all:'すべて', prep:'準備中', review:'審査中', live:'掲載済み', skip:'見送り'} : {all:'All', prep:'Preparing', review:'In review', live:'Published', skip:'Passed over'};
   // 行頭の状態バッジ: [CSS クラス, 表示文]。内部状態から来訪者向けの言葉に写す。
-  const badgeOf = s => s === 'published' ? ['live', lang === 'ja' ? '掲載済み' : 'Published']
+  const badgeOf = (s, lang) => s === 'published' ? ['live', lang === 'ja' ? '掲載済み' : 'Published']
     : s === 'approved' ? ['soon', lang === 'ja' ? '掲載待ち' : 'Publishing soon']
     : s === 'reviewing' ? ['review', lang === 'ja' ? '審査中' : 'In review']
     : groups.prep.includes(s) ? ['prep', lang === 'ja' ? '準備中' : 'Preparing']
     : ['skip', lang === 'ja' ? '見送り' : 'Passed over'];
+  // URL の group / state パラメータからチップ選択を決める。group が優先。従来の ?state=<内部状態> は
+  // チップへ写像し、どちらも無い・不正なときは初期表示の審査中に倒れる。
+  const resolveGroup = (groupParam, stateParam) => validGroups.includes(groupParam) ? groupParam
+    : stateParam === 'all' ? 'all'
+    : validStates.includes(stateParam) ? groupOfState(stateParam) : 'review';
+  // API の状態別件数(counts)をチップのグループに合算する。all は全状態の合計。
+  const summarizeCounts = counts => {
+    const per = { all: 0 };
+    for (const g of Object.keys(groups)) per[g] = groups[g].reduce((n, s) => n + (counts[s] || 0), 0);
+    per.all = Object.values(counts).reduce((a, b) => a + b, 0);
+    return per;
+  };
+  window.__miseProgress = { validStates, groups, validGroups, groupOfState, badgeOf, resolveGroup, summarizeCounts };
+// progress-groups:end
+  const groupLabels = lang === 'ja' ? {all:'すべて', prep:'準備中', review:'審査中', live:'掲載済み', skip:'見送り'} : {all:'All', prep:'Preparing', review:'In review', live:'Published', skip:'Passed over'};
   let total = 0, page = 1, pageSize = 50, loadSeq = 0;
   // 初期表示は審査中(#416): 「審査中」入口(#415)からでも直接開いても同じ。
   let filters = { q:'', source:'all', group:'review', missing:'all' };
@@ -55,21 +71,16 @@
   function readUrl() {
     const p = new URLSearchParams(location.search), lim = Number(p.get('limit'));
     // 従来の ?state=<内部状態> のリンクは生き続け、チップのグループへ写像する(#416)。
-    // group パラメータがあればそちらを優先し、どちらも無ければ初期表示の審査中。
-    const groupParam = p.get('group'), stateParam = p.get('state');
-    const group = validGroups.includes(groupParam) ? groupParam
-      : stateParam === 'all' ? 'all'
-      : validStates.includes(stateParam) ? groupOfState(stateParam) : 'review';
-    filters = { q:(p.get('q') || '').slice(0,100), source:validSources.includes(p.get('source')) ? p.get('source') : 'all', group, missing:validMissing.includes(p.get('missing')) ? p.get('missing') : 'all' };
+    filters = { q:(p.get('q') || '').slice(0,100), source:validSources.includes(p.get('source')) ? p.get('source') : 'all', group:resolveGroup(p.get('group'), p.get('state')), missing:validMissing.includes(p.get('missing')) ? p.get('missing') : 'all' };
     pageSize = validLimits.includes(lim) ? lim : 50;
     page = Math.max(1, Math.min(Math.floor(1000000 / pageSize) + 1, Math.trunc(Number(p.get('page')) || 1)));
     syncForm();
+    // 画像フィルタが効いた状態で開いたら、畳んだ中身が見えるよう最初だけ開いておく(以後の開閉は利用者に任せる)。
+    if (advanced && filters.missing !== 'all') advanced.open = true;
   }
   function syncForm() {
     queryInput.value = filters.q; sourceSelect.value = filters.source; missingSelect.value = filters.missing;
     chips.forEach(ch => { const on = ch.dataset.group === filters.group; ch.classList.toggle('is-on', on); ch.setAttribute('aria-pressed', String(on)); });
-    // 画像フィルタが効いているときは、畳んだ中身が見えるよう開いておく(閉じる操作は妨げない)。
-    if (advanced && filters.missing !== 'all') advanced.open = true;
     sizes.forEach(s => { s.value = String(pageSize); }); pageInputs.forEach(i => { i.value = String(page); });
   }
   function updateUrl(push) {
@@ -86,11 +97,11 @@
   // チップの件数: API の状態別件数(counts)をグループに合算して出す。counts が無い応答では触らない。
   function renderCounts(counts) {
     if (!counts) return;
-    const per = { all: 0 };
-    for (const g of Object.keys(groups)) per[g] = groups[g].reduce((n, s) => n + (counts[s] || 0), 0);
-    per.all = Object.values(counts).reduce((a, b) => a + b, 0);
+    const per = summarizeCounts(counts);
     chips.forEach(ch => { const n = ch.querySelector('.chip-n'); if (n) n.textContent = (per[ch.dataset.group] || 0).toLocaleString(); });
   }
+  // 表示中のページの行データ(URL→結果)。詳細行で説明の全文を出すために引く。
+  let rowsByUrl = new Map();
   function updatePager() {
     const pageTotal = Math.max(1, Math.ceil(total / pageSize));
     pageInputs.forEach(i => { i.value = String(page); i.max = String(pageTotal); });
@@ -110,13 +121,14 @@
       const r = await fetch(`/api/progress?${p}`); if (!r.ok) throw new Error();
       const data = await r.json(); if (seq !== loadSeq) return;
       total = data.total;
+      rowsByUrl = new Map(data.results.map(x => [x.url, x]));
       renderCounts(data.counts);
       const pageTotal = Math.max(1, Math.ceil(total / pageSize));
       if (page > pageTotal) { page = pageTotal; syncForm(); return load(false); }
       tbody.innerHTML = data.results.map((x, i) => {
         const kinds = lang === 'ja' ? {add:'追加',remove:'取り下げ',correct:'訂正'} : {add:'Add',remove:'Remove',correct:'Correct'};
         const statuses = lang === 'ja' ? {pending:'審査待ち',approved:'承認',rejected:'却下'} : {pending:'Pending',approved:'Approved',rejected:'Rejected'};
-        const [badgeClass, badgeLabel] = badgeOf(x.state);
+        const [badgeClass, badgeLabel] = badgeOf(x.state, lang);
         // 画像は「完了 / 未収集」を言葉で出す(#416)。収集ジョブの状態が無い行(未掲載など)は未収集として扱う。
         const mediaWord = (state, present) => {
           const value = state || (present ? 'ok' : 'pending');
@@ -191,7 +203,11 @@
     detail.className = 'detail-row';
     const controls = row.getAttribute('aria-controls');
     if (controls) detail.id = controls;
-    detail.innerHTML = `<td colspan="6"><div class="council-box">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</div></td>`;
+    // 説明は一覧では最大2行に省略するので、全文はここで出す(#416)。
+    const item = rowsByUrl.get(row.dataset.url);
+    const descs = item ? [[L(2), item.description_ja], [L(3), item.description_en]].filter(([, t]) => t) : [];
+    const descHtml = descs.length ? `<div class="desc-full">${descs.map(([label, text]) => `<p class="desc-line"><span class="desc-label">${esc(label)}</span>${esc(text)}</p>`).join('')}</div>` : '';
+    detail.innerHTML = `<td colspan="6">${descHtml}<div class="council-box">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</div></td>`;
     row.after(detail);
     row.setAttribute('aria-expanded', 'true');
     const url = row.dataset.url;
@@ -228,7 +244,8 @@
   missingSelect.addEventListener('change', () => { filters.missing = missingSelect.value; page = 1; load(true); });
   chips.forEach(ch => ch.addEventListener('click', () => { if (filters.group === ch.dataset.group) return; filters.group = ch.dataset.group; page = 1; syncForm(); load(true); }));
   form.addEventListener('submit', e => { e.preventDefault(); clearTimeout(queryTimer); filters.q = queryInput.value.trim(); filters.source = sourceSelect.value; filters.missing = missingSelect.value; page = 1; load(true); });
-  document.querySelector('#clear-filters').addEventListener('click', () => { filters = {q:'',source:'all',group:'review',missing:'all'}; page=1; syncForm(); load(true); });
+  // クリアは絞り込みの全解除(状態チップも「すべて」に戻す)。初期表示の審査中とは別扱いにする。
+  document.querySelector('#clear-filters').addEventListener('click', () => { filters = {q:'',source:'all',group:'all',missing:'all'}; page=1; syncForm(); load(true); });
   sizes.forEach(s => s.addEventListener('change', () => { pageSize=Number(s.value); page=1; syncForm(); load(true); }));
   pageButtons.forEach(b => b.addEventListener('click', () => {
     const last = Math.max(1, Math.ceil(total / pageSize)), action = b.dataset.pageAction;

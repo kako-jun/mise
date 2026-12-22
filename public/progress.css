@@ -71,6 +71,9 @@ td.url{overflow-wrap:anywhere}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}
 .d-prep{background:#94b5be}.d-review{background:#d99a06}.d-live{background:#177245}.d-skip{background:#b9c0c2}
 .chip.is-on .d-review{background:#ffd97a}
+.chip.is-on .d-prep{background:#d7f0f3}
+.chip.is-on .d-live{background:#7bd79b}
+.chip.is-on .d-skip{background:#fff}
 /* 検索と発見元は横1行。画像フィルタは「くわしい絞り込み」に畳む。絞り込みは即時反映でボタンは持たない */
 .filter-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 .filters label,.pager label{display:flex;align-items:center;gap:6px}
@@ -101,6 +104,10 @@ td.url{overflow-wrap:anywhere}
    (cqw。詳細セルの左右 padding 分を差し引く)に制限し、横スクロールしても左端に留まるよう
    sticky にする。コンテナ単位に未対応のブラウザでは従来どおり表の幅いっぱいに広がる */
 .council-box{position:sticky;left:12px;width:min(100%,calc(100cqw - 24px))}
+/* 詳細行の説明全文(#416): 一覧では2行に省略した説明を、行クリックの詳細で全文出す。幅の制限は審議と同じ */
+.desc-full{position:sticky;left:12px;width:min(100%,calc(100cqw - 24px));margin-bottom:10px}
+.desc-line{margin:.2rem 0}
+.desc-label{display:block;font-size:.78rem;color:#555;margin-bottom:1px}
 .council-head{margin:.2rem 0}
 .council-host{color:#555}
 .council-decision{margin:.2rem 0 .8rem;font-weight:700}
@@ -147,6 +154,15 @@ html[data-theme="dark"] .vote-approve{color:#91d5a8;border-color:#91d5a8}
 html[data-theme="dark"] .vote-hold{color:#e6ad60;border-color:#e6ad60}
 html[data-theme="dark"] .vote-reject{color:#ff9aa8;border-color:#ff9aa8}
 html[data-theme="dark"] .council-adult{color:#e6ad60}
+html[data-theme="dark"] .desc-label{color:#c6cecb}
+
+/* 中間幅(〜1000px)では固定幅の列を詰め、説明2列に幅を残す(#416) */
+@media(max-width:1000px){
+.col-state{width:92px}
+.col-url{width:190px}
+.col-tags{width:108px}
+.col-media{width:118px}
+}
 
 @media(max-width:700px){main{padding:8px 8px 16px}.filter-row .search{flex:1 1 100%}.filter-row .search input{width:100%;min-width:0}.filter-row .quiet{margin-left:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}.council-cats{grid-template-columns:1fr}
 /* スマホでは横スクロール前提にしない(#53): 表は1行=1カードに積み上げ、列見出しは各セルの data-label で出す。審議の詳細も電話幅に収める */
