@@ -9,7 +9,8 @@
 
   const tbody = document.querySelector('#rows'), form = document.querySelector('#filters');
   const queryInput = document.querySelector('#query'), sourceSelect = document.querySelector('#source');
-  const stateSelect = document.querySelector('#state'), missingSelect = document.querySelector('#missing');
+  const missingSelect = document.querySelector('#missing'), advanced = document.querySelector('.advanced');
+  const chips = [...document.querySelectorAll('.stage-chips .chip')];
   const sizes = [...document.querySelectorAll('.page-size-select')], pages = [...document.querySelectorAll('.page-count')];
   const pageInputs = [...document.querySelectorAll('.page-input')], pageButtons = [...document.querySelectorAll('[data-page-action]')];
   const validStates = ['all','discovered','queued','fetched','candidate','reviewing','approved','rejected','failed','blocked','published'];
@@ -19,11 +20,21 @@
   // (上の多言語化で現在の言語になっている)。各セルに data-label で付けておき、CSS が表示する。
   const colLabels = [...document.querySelectorAll('thead th')].map(th => th.textContent.trim());
   const L = i => colLabels[i] || '';
-  const cell = (ok, yes, no='…', label) => `<td${label ? ` data-label="${esc(label)}"` : ''} class="${ok ? 'done' : 'wait'}">${ok ? yes : no}</td>`;
-  const states = {discovered:0,queued:1,fetched:2,candidate:3,reviewing:4,approved:5,rejected:5,failed:2,blocked:2,published:8};
-  const done = (ok, dash=false, label) => cell(ok, '✓', dash ? '—' : '…', label);
+  // 来訪者向けの状態チップ(#416): 内部の10状態を4グループに束ねる。対応は docs/design/ui.md の進捗ページ節。
+  // approved は審査中グループに入り、行バッジだけ「掲載待ち」で区別する。
+  const groups = { prep:['discovered','queued','fetched','candidate'], review:['reviewing','approved'], live:['published'], skip:['rejected','failed','blocked'] };
+  const validGroups = ['all', ...Object.keys(groups)];
+  const groupOfState = s => Object.keys(groups).find(g => groups[g].includes(s)) || 'all';
+  const groupLabels = lang === 'ja' ? {all:'すべて', prep:'準備中', review:'審査中', live:'掲載済み', skip:'見送り'} : {all:'All', prep:'Preparing', review:'In review', live:'Published', skip:'Passed over'};
+  // 行頭の状態バッジ: [CSS クラス, 表示文]。内部状態から来訪者向けの言葉に写す。
+  const badgeOf = s => s === 'published' ? ['live', lang === 'ja' ? '掲載済み' : 'Published']
+    : s === 'approved' ? ['soon', lang === 'ja' ? '掲載待ち' : 'Publishing soon']
+    : s === 'reviewing' ? ['review', lang === 'ja' ? '審査中' : 'In review']
+    : groups.prep.includes(s) ? ['prep', lang === 'ja' ? '準備中' : 'Preparing']
+    : ['skip', lang === 'ja' ? '見送り' : 'Passed over'];
   let total = 0, page = 1, pageSize = 50, loadSeq = 0;
-  let filters = { q:'', source:'all', state:'all', missing:'all' };
+  // 初期表示は審査中(#416): 「審査中」入口(#415)からでも直接開いても同じ。
+  let filters = { q:'', source:'all', group:'review', missing:'all' };
   // 審議(#53): 行を開いたときにだけ GET /api/council(公開投影)を読む。結果は URL ごとに覚える。
   const councilCache = new Map();
   // 審議のページング: 1ページは API の上限の100件。同じホストの審議が100件を超える共有ホスト
@@ -43,25 +54,42 @@
 
   function readUrl() {
     const p = new URLSearchParams(location.search), lim = Number(p.get('limit'));
-    filters = { q:(p.get('q') || '').slice(0,100), source:validSources.includes(p.get('source')) ? p.get('source') : 'all', state:validStates.includes(p.get('state')) ? p.get('state') : 'all', missing:validMissing.includes(p.get('missing')) ? p.get('missing') : 'all' };
+    // 従来の ?state=<内部状態> のリンクは生き続け、チップのグループへ写像する(#416)。
+    // group パラメータがあればそちらを優先し、どちらも無ければ初期表示の審査中。
+    const groupParam = p.get('group'), stateParam = p.get('state');
+    const group = validGroups.includes(groupParam) ? groupParam
+      : stateParam === 'all' ? 'all'
+      : validStates.includes(stateParam) ? groupOfState(stateParam) : 'review';
+    filters = { q:(p.get('q') || '').slice(0,100), source:validSources.includes(p.get('source')) ? p.get('source') : 'all', group, missing:validMissing.includes(p.get('missing')) ? p.get('missing') : 'all' };
     pageSize = validLimits.includes(lim) ? lim : 50;
     page = Math.max(1, Math.min(Math.floor(1000000 / pageSize) + 1, Math.trunc(Number(p.get('page')) || 1)));
     syncForm();
   }
   function syncForm() {
-    queryInput.value = filters.q; sourceSelect.value = filters.source; stateSelect.value = filters.state; missingSelect.value = filters.missing;
+    queryInput.value = filters.q; sourceSelect.value = filters.source; missingSelect.value = filters.missing;
+    chips.forEach(ch => { const on = ch.dataset.group === filters.group; ch.classList.toggle('is-on', on); ch.setAttribute('aria-pressed', String(on)); });
+    // 画像フィルタが効いているときは、畳んだ中身が見えるよう開いておく(閉じる操作は妨げない)。
+    if (advanced && filters.missing !== 'all') advanced.open = true;
     sizes.forEach(s => { s.value = String(pageSize); }); pageInputs.forEach(i => { i.value = String(page); });
   }
   function updateUrl(push) {
     const url = new URL(location.href), p = new URLSearchParams();
     if (filters.q) p.set('q', filters.q);
     if (filters.source !== 'all') p.set('source', filters.source);
-    if (filters.state !== 'all') p.set('state', filters.state);
+    if (filters.group !== 'review') p.set('group', filters.group);
     if (filters.missing !== 'all') p.set('missing', filters.missing);
     if (pageSize !== 50) p.set('limit', String(pageSize));
     if (page !== 1) p.set('page', String(page));
     url.search = p.toString();
     history[push ? 'pushState' : 'replaceState']({}, '', url);
+  }
+  // チップの件数: API の状態別件数(counts)をグループに合算して出す。counts が無い応答では触らない。
+  function renderCounts(counts) {
+    if (!counts) return;
+    const per = { all: 0 };
+    for (const g of Object.keys(groups)) per[g] = groups[g].reduce((n, s) => n + (counts[s] || 0), 0);
+    per.all = Object.values(counts).reduce((a, b) => a + b, 0);
+    chips.forEach(ch => { const n = ch.querySelector('.chip-n'); if (n) n.textContent = (per[ch.dataset.group] || 0).toLocaleString(); });
   }
   function updatePager() {
     const pageTotal = Math.max(1, Math.ceil(total / pageSize));
@@ -75,40 +103,49 @@
   async function load(push=false) {
     const seq = ++loadSeq;
     updateUrl(push);
-    tbody.innerHTML = `<tr><td colspan="12">${lang === 'ja' ? '読み込み中…' : 'Loading…'}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6">${lang === 'ja' ? '読み込み中…' : 'Loading…'}</td></tr>`;
     try {
-      const p = new URLSearchParams({limit:String(pageSize),offset:String((page-1)*pageSize),source:filters.source,state:filters.state,missing:filters.missing});
+      const p = new URLSearchParams({limit:String(pageSize),offset:String((page-1)*pageSize),source:filters.source,state:filters.group === 'all' ? 'all' : groups[filters.group].join(','),missing:filters.missing});
       if (filters.q) p.set('q', filters.q);
       const r = await fetch(`/api/progress?${p}`); if (!r.ok) throw new Error();
       const data = await r.json(); if (seq !== loadSeq) return;
       total = data.total;
+      renderCounts(data.counts);
       const pageTotal = Math.max(1, Math.ceil(total / pageSize));
       if (page > pageTotal) { page = pageTotal; syncForm(); return load(false); }
       tbody.innerHTML = data.results.map((x, i) => {
-        const rank = states[x.state] ?? 0, live = x.state === 'published';
         const kinds = lang === 'ja' ? {add:'追加',remove:'取り下げ',correct:'訂正'} : {add:'Add',remove:'Remove',correct:'Correct'};
         const statuses = lang === 'ja' ? {pending:'審査待ち',approved:'承認',rejected:'却下'} : {pending:'Pending',approved:'Approved',rejected:'Rejected'};
-        const mediaStates = lang === 'ja' ? {pending:'待機',failed:'再試行待ち',none:'なし',ok:'完了',excluded:'除外'} : {pending:'Queued',failed:'Retrying',none:'None',ok:'Ready',excluded:'Excluded'};
-        const mediaCell = (state, present, label) => {
-          if (!state && !live) return `<td data-label="${esc(label)}" class="">—</td>`;
+        const [badgeClass, badgeLabel] = badgeOf(x.state);
+        // 画像は「完了 / 未収集」を言葉で出す(#416)。収集ジョブの状態が無い行(未掲載など)は未収集として扱う。
+        const mediaWord = (state, present) => {
           const value = state || (present ? 'ok' : 'pending');
-          return `<td data-label="${esc(label)}" class="${value === 'ok' || value === 'none' || value === 'excluded' ? 'done' : 'wait'}">${esc(mediaStates[value] || '—')}</td>`;
+          if (value === 'ok') return `<b class="done">${lang === 'ja' ? '完了' : 'Done'}</b>`;
+          if (value === 'excluded') return `<b>${lang === 'ja' ? '対象外' : 'Excluded'}</b>`;
+          if (value === 'none') return `<b>${lang === 'ja' ? 'なし' : 'None'}</b>`;
+          return `<b class="wait">${lang === 'ja' ? '未収集' : 'Not collected'}</b>`;
         };
-        const request = x.request_type ? `${kinds[x.request_type]}: ${statuses[x.request_status]}` : '—';
-        return `<tr class="site-row" data-url="${esc(x.url)}" tabindex="0" role="button" aria-expanded="false" aria-controls="progress-detail-${i}" aria-label="${lang === 'ja' ? `${esc(x.url)} の審議の詳細` : `Deliberation details for ${esc(x.url)}`}"><td class="url"><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a></td>`+
-          `<td data-label="${esc(L(1))}">${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</td>`+
-          `${done(rank >= 2, false, L(2))}${done(rank >= 5, false, L(3))}`+
-          `<td data-label="${esc(L(4))}" class="desc ${x.description_ja || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_ja || (rank >= 5 ? '✓' : '…'))}</td><td data-label="${esc(L(5))}" class="desc ${x.description_en || rank >= 5 ? 'done' : 'wait'}">${esc(x.description_en || (rank >= 5 ? '✓' : '…'))}</td>`+
-          `${cell(x.tags_count > 0 || rank >= 5, x.tags_count ? `${x.tags_count}${lang === 'ja' ? '件' : ''}` : rank >= 5 ? '✓' : '…', '…', L(6))}`+
-          `${cell(x.categories_count > 0 || rank >= 5, x.categories_count ? `${x.categories_count}${lang === 'ja' ? '件' : ''}` : rank >= 5 ? '✓' : '…', '…', L(7))}`+
-          `<td data-label="${esc(L(8))}" class="${x.request_status === 'pending' ? 'wait' : x.request_status ? 'done' : ''}">${esc(request)}</td>`+
-          `${mediaCell(x.favicon_state, !!x.favicon, L(9))}${mediaCell(x.thumbnail_state, !!x.thumbnail, L(10))}${cell(live, lang === 'ja' ? '掲載済み' : 'Live', '…', L(11))}</tr>`;
-      }).join('') || `<tr><td colspan="12">${lang === 'ja' ? '該当するURLはありません。' : 'No matching URLs.'}</td></tr>`;
+        const media = `<span class="media"><span>${lang === 'ja' ? 'アイコン' : 'Icon'} ${mediaWord(x.favicon_state, !!x.favicon)}</span><span>${lang === 'ja' ? 'サムネイル' : 'Thumbnail'} ${mediaWord(x.thumbnail_state, !!x.thumbnail)}</span></span>`;
+        // 説明は通常の文字色で最大2行まで(clamp)。未記入だけ黄で「これから書きます」。
+        const desc = text => text ? `<span class="clamp">${esc(text)}</span>` : `<span class="wait">${lang === 'ja' ? 'これから書きます' : 'Not written yet'}</span>`;
+        const tagsCell = (x.tags_count > 0 || x.categories_count > 0)
+          ? [x.tags_count > 0 ? `${lang === 'ja' ? 'タグ' : 'Tags'} ${x.tags_count}${lang === 'ja' ? '件' : ''}` : '', x.categories_count > 0 ? `${lang === 'ja' ? 'カテゴリ' : 'Categories'} ${x.categories_count}${lang === 'ja' ? '件' : ''}` : ''].filter(Boolean).join('<br>')
+          : `<span class="wait">${lang === 'ja' ? 'これから付けます' : 'Not added yet'}</span>`;
+        const request = x.request_type ? `<span class="src-sub">${esc(kinds[x.request_type] || '')}${lang === 'ja' ? '申請・' : ' request · '}${esc(statuses[x.request_status] || '')}</span>` : '';
+        return `<tr class="site-row" data-url="${esc(x.url)}" tabindex="0" role="button" aria-expanded="false" aria-controls="progress-detail-${i}" aria-label="${lang === 'ja' ? `${esc(x.url)} の審議の詳細` : `Deliberation details for ${esc(x.url)}`}"><td data-label="${esc(L(0))}"><span class="badge b-${badgeClass}">${badgeLabel}</span></td>`+
+          `<td class="url"><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a><span class="src-sub">${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</span>${request}</td>`+
+          `<td data-label="${esc(L(2))}" class="desc">${desc(x.description_ja)}</td><td data-label="${esc(L(3))}" class="desc">${desc(x.description_en)}</td>`+
+          `<td data-label="${esc(L(4))}">${tagsCell}</td>`+
+          `<td data-label="${esc(L(5))}">${media}</td></tr>`;
+      }).join('') || `<tr><td colspan="6">${lang === 'ja' ? '該当するURLはありません。' : 'No matching URLs.'}</td></tr>`;
       const start = total ? (page - 1) * pageSize + 1 : 0, end = Math.min(page * pageSize, total);
-      document.querySelector('#summary').textContent = lang === 'ja' ? `${start.toLocaleString()}〜${end.toLocaleString()} 件 / ${total.toLocaleString()} 件` : `Showing ${start.toLocaleString()}–${end.toLocaleString()} of ${total.toLocaleString()}`;
+      const groupLabel = groupLabels[filters.group];
+      document.querySelector('#summary').textContent = total === 0
+        ? (lang === 'ja' ? `${groupLabel} 0件` : `${groupLabel}: 0`)
+        : (lang === 'ja' ? `${groupLabel} ${total.toLocaleString()}件のうち ${start.toLocaleString()}〜${end.toLocaleString()}件を表示` : `${groupLabel}: showing ${start.toLocaleString()}–${end.toLocaleString()} of ${total.toLocaleString()}`);
       updatePager();
     } catch {
-      if (seq === loadSeq) tbody.innerHTML = `<tr><td colspan="12">${lang === 'ja' ? '読み込めませんでした。再読み込みしてください。' : 'Could not load. Reload the page.'}</td></tr>`;
+      if (seq === loadSeq) tbody.innerHTML = `<tr><td colspan="6">${lang === 'ja' ? '読み込めませんでした。再読み込みしてください。' : 'Could not load. Reload the page.'}</td></tr>`;
     }
   }
   function councilHtml(post) {
@@ -154,7 +191,7 @@
     detail.className = 'detail-row';
     const controls = row.getAttribute('aria-controls');
     if (controls) detail.id = controls;
-    detail.innerHTML = `<td colspan="12"><div class="council-box">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</div></td>`;
+    detail.innerHTML = `<td colspan="6"><div class="council-box">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</div></td>`;
     row.after(detail);
     row.setAttribute('aria-expanded', 'true');
     const url = row.dataset.url;
@@ -181,8 +218,17 @@
     e.preventDefault();
     toggleDetail(row);
   });
-  form.addEventListener('submit', e => { e.preventDefault(); filters = {q:queryInput.value.trim(),source:sourceSelect.value,state:stateSelect.value,missing:missingSelect.value}; page=1; load(true); });
-  document.querySelector('#clear-filters').addEventListener('click', () => { filters = {q:'',source:'all',state:'all',missing:'all'}; page=1; syncForm(); load(true); });
+  // 絞り込みはボタンで確定せず、入力・選択・チップ切替のたびに即時反映する(#416)。
+  let queryTimer = 0;
+  queryInput.addEventListener('input', () => {
+    clearTimeout(queryTimer);
+    queryTimer = setTimeout(() => { const q = queryInput.value.trim(); if (q === filters.q) return; filters.q = q; page = 1; load(false); }, 300);
+  });
+  sourceSelect.addEventListener('change', () => { filters.source = sourceSelect.value; page = 1; load(true); });
+  missingSelect.addEventListener('change', () => { filters.missing = missingSelect.value; page = 1; load(true); });
+  chips.forEach(ch => ch.addEventListener('click', () => { if (filters.group === ch.dataset.group) return; filters.group = ch.dataset.group; page = 1; syncForm(); load(true); }));
+  form.addEventListener('submit', e => { e.preventDefault(); clearTimeout(queryTimer); filters.q = queryInput.value.trim(); filters.source = sourceSelect.value; filters.missing = missingSelect.value; page = 1; load(true); });
+  document.querySelector('#clear-filters').addEventListener('click', () => { filters = {q:'',source:'all',group:'review',missing:'all'}; page=1; syncForm(); load(true); });
   sizes.forEach(s => s.addEventListener('change', () => { pageSize=Number(s.value); page=1; syncForm(); load(true); }));
   pageButtons.forEach(b => b.addEventListener('click', () => {
     const last = Math.max(1, Math.ceil(total / pageSize)), action = b.dataset.pageAction;

@@ -122,6 +122,48 @@ test('GET /api/progress validates filter values and bounds search text', async (
   for (const qs of ['?source=other','?state=other','?missing=other',`?q=${'x'.repeat(101)}`]) assert.equal((await api(db, `/api/progress${qs}`)).status, 400, qs.slice(0,40));
 });
 
+test('GET /api/progress accepts several comma-separated states for the visitor chips (#416)', async () => {
+  const db = fixture();
+  site(db, 'pub', 'https://pub.example/');
+  const ins = db.prepare('INSERT INTO url_progress(identity_key,url,source,state) VALUES(?,?,?,?)');
+  ins.run('rev.example', 'https://rev.example/', 'discovered', 'reviewing');
+  ins.run('app.example', 'https://app.example/', 'discovered', 'approved');
+  ins.run('can.example', 'https://can.example/', 'discovered', 'candidate');
+  // 審査中チップ = reviewing + approved
+  let body = await (await api(db, '/api/progress?state=reviewing,approved')).json();
+  assert.equal(body.total, 2);
+  assert.deepEqual(body.results.map(x => x.state).sort(), ['approved', 'reviewing']);
+  // 重複指定は畳む。published は sites との結合で決まる側も IN で引ける
+  body = await (await api(db, '/api/progress?state=reviewing,reviewing,published')).json();
+  assert.equal(body.total, 2);
+  assert.deepEqual(body.results.map(x => x.state).sort(), ['published', 'reviewing']);
+  // 不正な混在(all との併記・未知の状態・空要素)は 400
+  for (const qs of ['?state=all,reviewing', '?state=reviewing,other', '?state=reviewing,', '?state=,reviewing']) {
+    assert.equal((await api(db, `/api/progress${qs}`)).status, 400, qs);
+  }
+});
+
+test('GET /api/progress returns per-state counts that ignore the state filter itself (#416)', async () => {
+  const db = fixture();
+  site(db, 'pub', 'https://pub.example/', 'Needle description');
+  const ins = db.prepare('INSERT INTO url_progress(identity_key,url,source,state) VALUES(?,?,?,?)');
+  ins.run('rev.example', 'https://rev.example/', 'discovered', 'reviewing');
+  ins.run('app.example', 'https://app.example/', 'request', 'approved');
+  ins.run('can.example', 'https://can.example/', 'discovered', 'candidate');
+  ins.run('rej.example', 'https://rej.example/', 'discovered', 'rejected');
+  let body = await (await api(db, '/api/progress')).json();
+  assert.deepEqual(body.counts, { discovered: 0, queued: 0, fetched: 0, candidate: 1, reviewing: 1, approved: 1, rejected: 1, failed: 0, blocked: 0, published: 1 });
+  // state 絞り込みは counts に効かない(チップの件数は切替えても変わらない)
+  body = await (await api(db, '/api/progress?state=reviewing,approved')).json();
+  assert.equal(body.total, 2);
+  assert.equal(body.counts.candidate, 1); assert.equal(body.counts.published, 1);
+  // q・発見元の絞り込みは counts にも効く
+  body = await (await api(db, '/api/progress?q=needle')).json();
+  assert.equal(body.counts.published, 1); assert.equal(body.counts.reviewing, 0);
+  body = await (await api(db, '/api/progress?source=request')).json();
+  assert.equal(body.counts.approved, 1); assert.equal(body.counts.reviewing, 0);
+});
+
 test('GET /api/progress returns an empty page after the last row', async () => {
   const db = fixture(); db.prepare("INSERT INTO url_progress(identity_key,url) VALUES('one.example','https://one.example/')").run();
   const body = await (await api(db, '/api/progress?offset=1')).json();
@@ -288,8 +330,8 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /class="note"/);
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
-  assert.match(screenHtml, /progress\.css\?v=8/);
-  assert.match(screenHtml, /progress\.js\?v=10/);
+  assert.match(screenHtml, /progress\.css\?v=9/);
+  assert.match(screenHtml, /progress\.js\?v=11/);
   // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
   assert.doesNotMatch(screenHtml, /右端の公開/);
   assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
@@ -338,11 +380,11 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenJs, /council-box/);
   assert.match(screenCss, /\.table-wrap\{[^}]*container-type:inline-size/);
   assert.match(screenCss, /\.council-box\{position:sticky;left:12px;width:min\(100%,calc\(100cqw - 24px\)\)\}/);
-  // 絞り込みのボタン(絞り込む・クリア)は右寄せ
-  assert.match(screenCss, /\.filters button\[type="submit"\]\{margin-left:auto\}/);
+  // クリアボタンは右寄せ(絞り込むボタンは廃止し即時反映)
+  assert.match(screenCss, /\.filter-row \.quiet\{margin-left:auto\}/);
   // スマホ幅では横スクロール前提にしない: 表は1行=1カードに積み上げ、列見出しはセルの data-label で出す
   assert.match(screenJs, /colLabels/);
-  assert.match(screenJs, /data-label="\$\{esc\(L\(1\)\)\}"/);
+  assert.match(screenJs, /data-label="\$\{esc\(L\(0\)\)\}"/);
   assert.match(screenCss, /@media\(max-width:700px\)\{[\s\S]*?\.table-wrap\{overflow:visible/);
   assert.match(screenCss, /thead\{display:none\}/);
   assert.match(screenCss, /content:attr\(data-label\)/);
@@ -376,6 +418,60 @@ test('progress screen follows the top page design and opens the council delibera
   assert.match(screenCss, /@media \(max-aspect-ratio:1\/1\)\{[\s\S]*?\.bg-cat-br\{width:46vw/);
   // 表と上下のページャーの距離は詰めて上下でそろえる(表は上に余白を持たず、ページャーの padding でそろう)
   assert.match(screenCss, /\.table-wrap\{overflow:auto;margin-top:0/);
+});
+
+test('progress screen uses visitor chips, badges and a 6-column table (#416)', async () => {
+  const screenHtml = readFileSync(new URL('../public/progress.html', import.meta.url), 'utf8');
+  const screenJs = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
+  const screenCss = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
+  // 段階の10択セレクトと「絞り込む」ボタンは廃止し、状態チップ5つ+検索/発見元の横1行+画像は折りたたみ
+  assert.doesNotMatch(screenHtml, /id="state"/);
+  assert.doesNotMatch(screenHtml, /type="submit"/);
+  assert.doesNotMatch(screenJs, /stateSelect/);
+  for (const g of ['all', 'prep', 'review', 'live', 'skip']) assert.match(screenHtml, new RegExp(`data-group="${g}"`));
+  assert.match(screenHtml, /class="stage-chips"/);
+  assert.match(screenHtml, /<details class="advanced">/);
+  assert.match(screenHtml, /id="missing"/);
+  // チップの文言(日英): All / Preparing / In review / Published / Passed over
+  for (const en of ['All', 'Preparing', 'In review', 'Published', 'Passed over']) assert.match(screenHtml, new RegExp(`data-en="${en}"`));
+  for (const ja of ['すべて', '準備中', '審査中', '掲載済み', '見送り']) assert.match(screenHtml, new RegExp(`data-ja="${ja}"`));
+  // 表は6列(状態/URL/日本語の説明/英語の説明/タグ・カテゴリ/画像)。取得・審査・公開の3列は持たない
+  assert.match(screenHtml, /colspan="6"/);
+  assert.doesNotMatch(screenHtml, /data-ja="取得"|data-ja="審査"|data-ja="公開"/);
+  assert.match(screenHtml, /data-ja="タグ・カテゴリ"/);
+  // 内部状態→チップの対応表と、行バッジの写像(approved は審査中グループ+掲載待ちバッジ)
+  assert.match(screenJs, /prep:\['discovered','queued','fetched','candidate'\]/);
+  assert.match(screenJs, /review:\['reviewing','approved'\]/);
+  assert.match(screenJs, /live:\['published'\]/);
+  assert.match(screenJs, /skip:\['rejected','failed','blocked'\]/);
+  assert.match(screenJs, /groupOfState/);
+  assert.match(screenJs, /'掲載待ち' : 'Publishing soon'/);
+  assert.match(screenJs, /'見送り' : 'Passed over'/);
+  assert.match(screenJs, /badgeOf/);
+  // 初期表示は審査中。URL は group で持ち、従来の ?state= は写像して読む
+  assert.match(screenJs, /group:'review'/);
+  assert.match(screenJs, /p\.get\('group'\)/);
+  assert.match(screenJs, /p\.get\('state'\)/);
+  assert.match(screenJs, /groups\[filters\.group\]\.join\(','\)/);
+  // 絞り込みは即時反映(入力の debounce・セレクトとチップの change/click)
+  assert.match(screenJs, /queryInput\.addEventListener\('input'/);
+  assert.match(screenJs, /sourceSelect\.addEventListener\('change'/);
+  assert.match(screenJs, /missingSelect\.addEventListener\('change'/);
+  assert.match(screenJs, /ch\.addEventListener\('click'/);
+  // 件数表示は選択中の状態名込み。チップ件数は API の counts を合算する
+  assert.match(screenJs, /件のうち .*件を表示/);
+  assert.match(screenJs, /renderCounts\(data\.counts\)/);
+  // 説明は通常色で2行省略、未記入は「これから書きます」、タグ未設定は「これから付けます」
+  assert.match(screenJs, /class="clamp"/);
+  assert.match(screenJs, /これから書きます/);
+  assert.match(screenJs, /これから付けます/);
+  assert.match(screenCss, /\.clamp\{[^}]*-webkit-line-clamp:2/);
+  assert.match(screenCss, /table\{[^}]*table-layout:fixed/);
+  assert.doesNotMatch(screenCss, /min-width:1050px/);
+  // バッジの色クラスとダーク派生
+  for (const b of ['b-review', 'b-soon', 'b-live', 'b-skip', 'b-prep']) assert.match(screenCss, new RegExp(`\\.${b}\\{`));
+  assert.match(screenCss, /html\[data-theme="dark"\] \.b-review\{/);
+  assert.match(screenCss, /html\[data-theme="dark"\] \.stage-chips \.chip\.is-on\{/);
 });
 
 test('GET /api/progress sets the browser API cache policy and database failures are not cached', async () => {
