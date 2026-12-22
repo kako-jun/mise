@@ -116,6 +116,8 @@ JSONL の1行が1候補: `id`, `url`, `title`, `meta_description`, `lang`, `body
 
 判定基準（指示文に入っている。正本は [listing-criteria.md](../concept/listing-criteria.md)）: `reject` は広告中心・量産（アフィリエイト目的等）・パーキング/売却・スパムだけ。個人/事業者/企業/大手/団体/学校/SNS本体/成人向けは理由にしない。`site_kind`（individual / business / organization / company / unknown）、`adult`、`site_scope` は属性として記録するだけ。`suspect` は `reject` の種別の具体的な兆候があるときだけで、本文が薄い・テンプレート・広告がある・日本語でない・公的機関・共有サービス上のページ・更新が古いことは理由にしない（#306）。共有サービス配下の個別ユーザーのページ（`user_page`）も他と同じように判定し、`deferred` は使わない（オンラインの出力の選択肢から外してある）。既知のポータル/SNS の店舗・ユーザーのページ（`platform_page`）は LLM に渡す前に決定論で除外される（[listing-criteria.md](../concept/listing-criteria.md#優先して充実させる181)。サービス自身のパスも落ちる既知の穴あり。#181 の調査では、`site_kind` と `site_scope` で足りるため、指示文・出力項目は変えていない。）。成人向けの紹介文は中立・婉曲で、本文を再現しない。所在（国・区画）は本文に明記され、逐語引用がある場合だけ。不確かなら `null`。
 
+**既知の制限（#414・#427）**: 掲載基準には権利侵害サイトの除外（権利者の許諾なく著作物を配信・配布していると判断できるもの）があるが、一次判定の `reject` には含まれておらず、自動承認（`approve_policy.py`）でも止めないため、無許諾配信サイトが本文だけで `pass` になれば自動承認されうる。権利の兆候がある行を保留して人・合議へ回す施行は #427 で扱う。
+
 ## カテゴリの木と指示文
 
 - **選択肢の取得元は `data/categories.csv`**（旧: `migrations/0001_initial.sql` を正規表現で読んでいた）。`judge.load_categories()` が木の順・深さ付きで返し、`assign=rule` の行（`government` 配下の種別 7 葉）は**LLM に渡さない**（官公庁は台帳の種別から決定論で振る。台帳に無い公的機関だけ `government`（トップ）か主題を選ぶ）。構造化出力の `enum` と、結果の検証（カテゴリ id が木にあること）も同じ一覧を使う。
