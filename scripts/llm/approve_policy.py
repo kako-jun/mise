@@ -6,7 +6,7 @@
 
 decide(row) -> "approve" | "hold" | "reject_stale"  (explain(row) also returns the reason).
 
-Within this auto-approval policy, only spam / parking / an empty page / an unreachable site / noindex / a removal request keep a site out (the full criteria are in docs/concept/listing-criteria.md; the rights-infringement exclusion added by #414 is not enforced on this path yet — see #427).
+Within this auto-approval policy, only spam / parking / an empty page / an unreachable site / noindex / a removal request keep a site out, apart from the one deterministic exception below (reject_stale). The full criteria are in docs/concept/listing-criteria.md; the rights-infringement exclusion added by #414 is not enforced on this path yet — see #427.
 Everything that is not a reason to stop is approved here (#306): low confidence, a public body, a site on a shared service, a site whose
 freshness is unknown or doubtful, a suspect of kind advertising / affiliate / mass_produced / other / insufficient_input.
 
