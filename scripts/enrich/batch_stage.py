@@ -51,6 +51,8 @@ import judge  # noqa: E402
 BATCH_PENDING = "batch:pending"          # problem marker: submitted (or still running); not a failure, no attempt is counted
 BATCH_EXPIRED = "batch:expired"          # internal marker: the request may be submitted again (reservation already released)
 MAX_OPEN_BATCHES = 20                    # distinct unfinished batch ids in D1, across runs (bounds API queue + reserved money)
+DELIBERATE_RESERVED_BATCHES = 8          # of those 20, slots only the deliberation (3 cats) may use: triage / describe stop at 20 - 8 (#428)
+DELIBERATE_STAGE_PREFIX = "deliberate:"  # llm_batches.stage of a cat's request ("deliberate:shiro" ...)
 MAX_SUBMITS_PER_RUN = 100                # new batches ONE STAGE RUN may submit in total (counted in D1 by llm_batches.run, see _submit)
 EXPIRY_HOURS = 25                        # API batches end within 24h; +1h grace before a stuck row is treated as expired
 RETENTION_DAYS = 29                      # the API keeps results this long: after that an unreachable batch is given up
@@ -114,9 +116,25 @@ def open_keys(client):
     return {k for r in rows for k in BatchSession._row_keys(r)}
 
 
-def open_batch_count(client):
-    rows = client.query("SELECT COUNT(DISTINCT batch_id) AS n FROM llm_batches WHERE status IN ('submitted','submit_unknown')")
+def open_batch_count(client, *, without_deliberate=False):
+    sql = "SELECT COUNT(DISTINCT batch_id) AS n FROM llm_batches WHERE status IN ('submitted','submit_unknown')"
+    if without_deliberate:
+        sql += " AND stage NOT LIKE 'deliberate:%'"
+    rows = client.query(sql)
     return int(rows[0]["n"]) if rows else 0
+
+
+def open_limit_reached(client, stage):
+    """True when a new request of `stage` may not be submitted now (#428). The total is capped at MAX_OPEN_BATCHES for every stage;
+    in addition the judge-side stages (triage / describe / ...) may hold at most MAX_OPEN_BATCHES - DELIBERATE_RESERVED_BATCHES of them,
+    so a backlog of judge batches can never take every slot and starve the deliberation (their batches stay open ~30 min, until the
+    judge's claim is old enough to be collected, so without the reservation they filled all 20 slots for hours)."""
+    if open_batch_count(client) >= MAX_OPEN_BATCHES:
+        return True
+    if stage.startswith(DELIBERATE_STAGE_PREFIX):
+        return False
+    reserved = min(DELIBERATE_RESERVED_BATCHES, MAX_OPEN_BATCHES // 2)   # never more than half, so a small cap (tests) still lets the judge side submit
+    return open_batch_count(client, without_deliberate=True) >= MAX_OPEN_BATCHES - reserved
 
 
 # ------------------------------------------------------------------ session (one stage run's submit / collect)
@@ -303,8 +321,8 @@ class BatchSession:
     def _submit(self, stage, identity_keys, params, model, worst_usd, note, ih):
         if self.submits >= MAX_SUBMITS_PER_RUN or self._run_submit_count() >= MAX_SUBMITS_PER_RUN:
             return None, BATCH_PENDING
-        if open_batch_count(self.client) >= MAX_OPEN_BATCHES:
-            self.log(f"batch: {MAX_OPEN_BATCHES} batches already open; submitting nothing more this run")
+        if open_limit_reached(self.client, stage):
+            self.log(f"batch: open batches at the cap for {stage} (total {MAX_OPEN_BATCHES}, {DELIBERATE_RESERVED_BATCHES} reserved for deliberate); submitting nothing more this run")
             return None, BATCH_PENDING
         rid = self.ledger.reserve(worst_usd, model, note, mode="batch")
         custom_id = uuid.uuid4().hex

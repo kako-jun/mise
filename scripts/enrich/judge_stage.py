@@ -1169,7 +1169,7 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
         try:
             if members is None and ctx.batch_session is not None and (
                     ctx.batch_session.submits >= batch_stage.MAX_SUBMITS_PER_RUN or
-                    batch_stage.open_batch_count(client) >= batch_stage.MAX_OPEN_BATCHES):
+                    batch_stage.open_limit_reached(client, 'triage')):
                 with ctx.lock:
                     stats["batch_deferred"] += len(chunk)   # nothing could be sent: do not claim
                 return
