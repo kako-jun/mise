@@ -885,9 +885,9 @@ def requalify_note(gate, row):
 def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_USD, heartbeat=None, llm_enabled=True, batch_api=None):
     """One describe (and a triage when the categories are unusable) per row whose stored result breaks a quality rule, with the violation
     stated; then the publish gate again on the result. A row the judge held (review_reason 'quality:*'), and any row that is still
-    pending (never approved), goes through the approval policy (decide) again on the stored judgement and is promoted only if the
-    policy approves it; a row that was already approved (policy / council / human) and was held only by the publish gate keeps that
-    approval and is approved again.
+    pending, goes through the approval policy (decide) again on the stored judgement and is promoted only if the policy approves
+    it; a row whose review_state is already 'approved' (policy / council / human) and was held only by the publish gate keeps
+    that approval and is approved again.
     The original review_reason of a human / deliberation waiting row is never overwritten (the judge keeps it and only notes the violation).
     Fails -> 'candidate'/'pending' with the new reason; the attempt is counted in the notes PREFIX (requalify_attempts=N; the old notes follow),
     max REQUALIFY_MAX_ATTEMPTS, and the row goes to the back of the queue (url_progress.updated_at). A request without an answer (timeout) is not an

@@ -417,6 +417,14 @@ class Deliberate(unittest.TestCase):
         self.assertIn('untrusted', llm.calls[0]['system'][0]['text'])
         self.assertEqual(self.d1.db.execute("SELECT COUNT(*) FROM url_progress WHERE state='published' AND identity_key LIKE '%example.jp/'").fetchone()[0], 0)
 
+    def test_judge_notes_carry_the_rights_sign(self):
+        # #427: 合議の材料（judge_notes）に一次判定の権利の兆候が入る（白猫が著作権の観点で見るため）
+        _src, msg = ds.render_material({'identity_key': 'k/', 'url': 'https://k/', 'text_head': '手作りの木工品を作っています。',
+                                        'flags': '{}', 'rights': 'suspect'})
+        self.assertIn('"rights": "suspect"', msg)
+        _src, msg = ds.render_material({'identity_key': 'k/', 'url': 'https://k/', 'text_head': '手作りの木工品を作っています。', 'flags': '{}'})
+        self.assertNotIn('"rights"', msg)   # 未判定（NULL）の行には入らない
+
     def test_evidence_quote_must_come_from_the_site_text(self):
         src, _ = ds.render_material({'identity_key': 'k/', 'url': 'https://k/', 'text_head': '手作りの木工品を作っています。', 'flags': '{}'})
         ok, _p = ds.validate({'vote': 'approve', 'reason': 'r', 'evidence_quote': '手作りの木工品'}, src, {})
