@@ -48,6 +48,7 @@ def out_pass(**kw):
         "categories": ["welfare"], "tags": ["organization", "records"],
         "adult": {"value": "no", "evidence_quote": None},
         "site_scope": "standalone", "site_kind": "organization", "site_kind_reason": "Says it is an organization.", "freshness": "active", "exempt": "none",
+        "rights": {"value": "clear", "evidence_quote": None},
         "confidence": "medium",
         "location": {"country_code": "JP", "region_code": "JP-13", "evidence_quote": "東京都に事務所のある"},
         "notes": "",

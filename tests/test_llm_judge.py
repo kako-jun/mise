@@ -30,6 +30,7 @@ def good():
         "categories": ["welfare"], "tags": ["organization"],
         "adult": {"value": "no", "evidence_quote": None},
         "site_scope": "standalone", "site_kind": "organization", "site_kind_reason": "Says it is an organization.", "freshness": "active", "exempt": "none",
+        "rights": {"value": "clear", "evidence_quote": None},
         "confidence": "medium",
         "location": {"country_code": "JP", "region_code": "JP-13", "evidence_quote": "東京都に事務所のある"},
         "notes": "",
@@ -82,6 +83,43 @@ class FreshnessFieldTests(unittest.TestCase):
         self.assertIn("3 years", sysmsg)
         self.assertIn("NEVER base exempt on popularity", sysmsg)
         self.assertIn("individual", sysmsg.split("4d.")[1])
+
+
+class RightsFieldTests(unittest.TestCase):
+    """#427: rights は属性。suspect は逐語引用が必須で、それ以外は引用を持てない。"""
+
+    def test_values_validated(self):
+        self.assertEqual(judge.validate_output(good(), IDS, SOURCE), [])
+        for v in ("clear", "unknown"):
+            o = good(); o["rights"] = {"value": v, "evidence_quote": None}
+            self.assertEqual(judge.validate_output(o, IDS, SOURCE), [])
+        o = good(); o["rights"] = {"value": "suspect", "evidence_quote": "東京都に事務所のある"}
+        self.assertEqual(judge.validate_output(o, IDS, SOURCE), [])
+        o = good(); o["rights"] = {"value": "infringing", "evidence_quote": None}
+        self.assertIn("rights object malformed", judge.validate_output(o, IDS, SOURCE))
+
+    def test_suspect_needs_a_verbatim_quote(self):
+        o = good(); o["rights"] = {"value": "suspect", "evidence_quote": None}
+        self.assertTrue(any("rights=suspect" in e for e in judge.validate_output(o, IDS, SOURCE)))
+        o = good(); o["rights"] = {"value": "suspect", "evidence_quote": "どこにも無い一文"}
+        self.assertTrue(any("rights=suspect" in e for e in judge.validate_output(o, IDS, SOURCE)))
+
+    def test_quote_only_for_suspect(self):
+        for v in ("clear", "unknown"):
+            o = good(); o["rights"] = {"value": v, "evidence_quote": "東京都に事務所のある"}
+            self.assertTrue(any("only allowed when value is suspect" in e for e in judge.validate_output(o, IDS, SOURCE)), v)
+
+    def test_old_result_accepted_only_when_not_required(self):
+        o = good(); del o["rights"]
+        self.assertTrue(any("keys mismatch" in e for e in judge.validate_output(o, IDS, SOURCE)))
+        self.assertEqual(judge.validate_output(o, IDS, SOURCE, require_freshness=False), [])
+
+    def test_schema_and_prompt_carry_the_field(self):
+        props = judge.build_schema(CATS)["properties"]
+        self.assertEqual(props["rights"]["properties"]["value"]["enum"], ["suspect", "clear", "unknown"])
+        sysmsg = judge.build_system(CATS)
+        self.assertIn("4e. rights is an ATTRIBUTE", sysmsg)
+        self.assertIn("never by itself a reason to reject or suspect", sysmsg)
 
 
 class SchemaTests(unittest.TestCase):
@@ -334,7 +372,7 @@ import pipeline  # noqa: E402
 
 
 def tri(**kw):
-    t = {"i": 1, "v": "p", "kd": "-", "sk": "i", "ad": "n", "aq": None, "sc": "s", "fr": "a", "ex": "-", "cf": "m", "cat": ["astronomy"], "r": ""}
+    t = {"i": 1, "v": "p", "kd": "-", "sk": "i", "ad": "n", "aq": None, "sc": "s", "fr": "a", "ex": "-", "rt": "c", "rq": None, "cf": "m", "cat": ["astronomy"], "r": ""}
     t.update(kw)
     return t
 
@@ -358,6 +396,23 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual((full["freshness"], full["exempt"]), ("stale", "rare_genre"))
         self.assertIn("4d", pipeline.split_rules(judge.build_system(CATS)))
         self.assertIn("fr = freshness", self.p.systems["triage"])
+
+    def test_triage_carries_rights_codes(self):
+        full = pipeline.triage_to_full(tri(rt="s", rq="東京都に事務所のある"))
+        self.assertEqual(full["rights"], {"value": "suspect", "evidence_quote": "東京都に事務所のある"})
+        full = pipeline.triage_to_full(tri(rt="u", rq="東京都に事務所のある"))
+        self.assertEqual(full["rights"], {"value": "unknown", "evidence_quote": None})   # 引用は suspect のときだけ残る
+        self.assertIn("4e", pipeline.split_rules(judge.build_system(CATS)))
+        self.assertIn("rt = rights", self.p.systems["triage"])
+        self.assertIn("rule 4e", self.p.systems["triage"])
+
+    def test_triage_rights_quote_rules(self):
+        full, problem = pipeline.check_item("triage", tri(rt="s", rq="東京都に事務所のある小さな団体"), 1, IDS, SOURCE)
+        self.assertIsNone(problem)
+        self.assertEqual(full["rights"]["value"], "suspect")
+        self.assertIsNotNone(pipeline.check_item("triage", tri(rt="s"), 1, IDS, SOURCE)[1])            # suspect に引用なしは不可
+        self.assertIsNotNone(pipeline.check_item("triage", tri(rt="s", rq="どこにも無い一文"), 1, IDS, SOURCE)[1])
+        self.assertIsNotNone(pipeline.check_item("triage", tri(rq="東京都に事務所のある"), 1, IDS, SOURCE)[1])  # rt=c で引用は不可
 
     def test_wrapper_schemas_closed_and_codes_in_enums(self):
         for stage in ("triage", "describe", "full"):

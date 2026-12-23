@@ -910,10 +910,10 @@ class ChunkBatchAPI(FakeBatchAPI):
         for n, u in enumerate(b['urls'], 1):
             if 'spam' in u:
                 items.append({'i': n, 'v': 'r', 'kd': 'spam', 'sk': 'b', 'ad': 'n', 'aq': None, 'sc': 's',
-                              'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': ['libraries'], 'r': 'because'})
+                              'fr': 'a', 'ex': '-', 'rt': 'c', 'rq': None, 'cf': 'h', 'cat': ['libraries'], 'r': 'because'})
             else:
                 items.append({'i': n, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 's',
-                              'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': ['libraries'], 'r': ''})
+                              'fr': 'a', 'ex': '-', 'rt': 'c', 'rq': None, 'cf': 'h', 'cat': ['libraries'], 'r': ''})
         return [succeeded(b['custom_id'], json.dumps({'r': items}))]
 
 
@@ -1021,7 +1021,7 @@ class FreshRetryTests(Base):
 
 
 TRIAGE_OK = json.dumps({'r': [{'i': 1, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 's',
-                                'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': ['libraries'], 'r': ''}]})
+                                'fr': 'a', 'ex': '-', 'rt': 'c', 'rq': None, 'cf': 'h', 'cat': ['libraries'], 'r': ''}]})
 DESCRIBE_OK = json.dumps({'r': [{'i': 1, 'dj': '小さな工房のサイト。', 'de': 'A small workshop site.', 'lj': None,
                                  'le': None, 'ev': [], 'tg': ['工芸|craft'], 'cc': None, 'rc': None, 'q': None}]},
                          ensure_ascii=False)
@@ -1157,7 +1157,7 @@ class StageAPI:
             text = json.dumps({'vote': 'approve', 'reason': '事実に基づく短い理由です。', 'evidence_quote': None}, ensure_ascii=False)
         elif kind == 'triage':
             text = json.dumps({'r': [{'i': 1, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 's',
-                                      'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': ['libraries'], 'r': ''}]})
+                                      'fr': 'a', 'ex': '-', 'rt': 'c', 'rq': None, 'cf': 'h', 'cat': ['libraries'], 'r': ''}]})
         else:
             text = json.dumps({'r': [{'i': 1, 'dj': '小さな工房のサイト。', 'de': 'A small workshop site.', 'lj': None,
                                       'le': None, 'ev': [], 'tg': ['工芸|craft'], 'cc': None, 'rc': None, 'q': None}]},

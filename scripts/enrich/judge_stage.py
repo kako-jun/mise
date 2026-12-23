@@ -512,7 +512,7 @@ def decide(row):
 JUDGE_SQL = ("UPDATE url_candidates SET input_hash=?, origin=?, model=?, judged_at=?, imported_at=?, spam_verdict=?, spam_kind=?, "
              "spam_reason=?, description_ja=?, description_en=?, long_description_ja=?, long_description_en=?, "
              "long_description_evidence=?, categories=?, tags=?, adult=?, site_kind=?, site_kind_reason=?, site_scope=?, "
-             "confidence=?, country_code=?, region_code=?, notes=?, review_state=?, reviewed_at=?, freshness=?, exempt=?, "
+             "confidence=?, country_code=?, region_code=?, notes=?, review_state=?, reviewed_at=?, freshness=?, exempt=?, rights=?, "
              "review_reason=?, site_name=?, updated_at=datetime('now') WHERE identity_key=? AND (review_state IS NULL OR review_state='')")
 # A row is claimed ('fetched' -> 'reviewing', compare-and-set) before any LLM call; every write below is guarded by 'reviewing'.
 PROGRESS_SQL = "UPDATE url_progress SET state=?, updated_at=datetime('now') WHERE identity_key=? AND state='reviewing'"
@@ -541,7 +541,8 @@ def judged_statements(row, cand, out, model, stamp, ctx):
         "key": row["identity_key"], "title": row.get("title"), "spam_verdict": out["spam"]["verdict"],
         "spam_kind": out["spam"]["kind"], "confidence": out["confidence"], "description_ja": out["description_ja"],
         "description_en": out["description_en"], "categories": cats, "site_kind": out["site_kind"],
-        "freshness": out["freshness"], "exempt": out["exempt"], "freshness_signal_at": row.get("freshness_signal_at"),
+        "freshness": out["freshness"], "exempt": out["exempt"], "rights": out["rights"]["value"],
+        "freshness_signal_at": row.get("freshness_signal_at"),
         "freshness_source": row.get("freshness_source")})
     note = out["notes"]
     if hold and rs == "approved":     # a quality violation that survived the retry: a human looks (never auto approved); a rejection stays one
@@ -554,7 +555,7 @@ def judged_statements(row, cand, out, model, stamp, ctx):
               None if hide else json.dumps(out["long_description_evidence"], ensure_ascii=False),
               cats, json.dumps(out["tags"], ensure_ascii=False), out["adult"]["value"], out["site_kind"],
               out["site_kind_reason"], out["site_scope"], out["confidence"], loc["country_code"], loc["region_code"],
-              note, rs, stamp if rs in ("approved", "rejected") else None, out["freshness"], out["exempt"], why,
+              note, rs, stamp if rs in ("approved", "rejected") else None, out["freshness"], out["exempt"], out["rights"]["value"], why,
               out.get("site_name"), row["identity_key"]]
     return [(JUDGE_SQL, params), (PROGRESS_SQL, [ps, row["identity_key"]])], ps
 
@@ -766,7 +767,12 @@ def describe_base(row, categories, ctx):
             "adult": {"value": "unknown" if adult == "yes" else adult, "evidence_quote": None},
             "site_scope": row.get("site_scope") or "standalone", "site_kind": row.get("site_kind") or "unknown",
             "site_kind_reason": row.get("site_kind_reason") or "(stored)", "freshness": row.get("freshness") or "unknown",
-            "exempt": row.get("exempt") or "none", "confidence": row.get("confidence") or "low",
+            "exempt": row.get("exempt") or "none",
+            # rights=suspect needs a verbatim quote that is not stored: validate as 'unknown' (the stored value is untouched;
+            # described_assignments never writes rights, and the policy already held the row on the stored value)
+            "rights": {"value": "unknown" if row.get("rights") == "suspect" else (row.get("rights") or "unknown"),
+                       "evidence_quote": None},
+            "confidence": row.get("confidence") or "low",
             "location": {"country_code": None, "region_code": None, "evidence_quote": None}, "notes": ""}
 
 
@@ -1075,7 +1081,7 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
              "batch_pending": 0, "batch_submits": 0, "batch_unsent": 0, "batch_deferred": 0, "stopped": None, "dry_run": not apply}
     cols = ", ".join(("p." if c in ("identity_key", "url") else "c.") + c for c in SELECT_COLUMNS)
     # review_state/notes and the policy inputs of an already judged row come from the same row
-    cols += ", c.categories, c.spam_verdict, c.spam_kind, c.confidence, c.description_ja, c.description_en, c.site_kind, c.freshness, c.exempt"
+    cols += ", c.categories, c.spam_verdict, c.spam_kind, c.confidence, c.description_ja, c.description_en, c.site_kind, c.freshness, c.exempt, c.rights"
     order, extra = "p.identity_key", ""
     if priority is not None:
         order, extra = priority.order(client, "p.identity_key")

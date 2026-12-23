@@ -27,7 +27,7 @@ class FakeD1:
         self.lock = threading.RLock()
         self.log = []
         self.fail_settle = False
-        for f in ('0036_url_candidates.sql', '0040_url_candidates_site_name.sql', '0038_llm_ledger.sql', '0037_discovery_cursors.sql'):
+        for f in ('0036_url_candidates.sql', '0040_url_candidates_site_name.sql', '0048_url_candidates_rights.sql', '0038_llm_ledger.sql', '0037_discovery_cursors.sql'):
             self.db.executescript((ROOT / 'migrations' / f).read_text(encoding='utf-8'))
         self.db.execute("CREATE TABLE url_progress (identity_key TEXT PRIMARY KEY, url TEXT NOT NULL, state TEXT NOT NULL, "
                         "updated_at TEXT NOT NULL DEFAULT (datetime('now')))")
@@ -78,7 +78,7 @@ class FakeD1:
 
 class FakeLLM:
     """Answers triage / describe requests. 'spam' -> reject, 'thin' -> suspect insufficient_input (low), 'park' -> suspect parking,
-    'bad' -> garbage, 'refuse' -> LLMRefused."""
+    'rights' -> pass with a rights sign (rt=s, the title as the verbatim quote), 'bad' -> garbage, 'refuse' -> LLMRefused."""
 
     def __init__(self, tokens=(1000, 200)):
         self.calls = []
@@ -100,8 +100,9 @@ class FakeLLM:
             if stage == 'triage':
                 v, kd, cf = (('r', 'spam', 'h') if 'spam' in u else ('s', 'park', 'm') if 'park' in u else ('s', 'thin', 'l') if 'thin' in u
                              else ('p', '-', 'h'))
+                rt, rq = ('s', f'{u.split("://", 1)[-1]} の部屋') if 'rights' in u else ('c', None)
                 items.append({'i': n, 'v': v, 'kd': kd, 'sk': 'b', 'ad': 'n', 'aq': None, 'sc': 's', 'fr': 'a', 'ex': '-',
-                              'cf': cf, 'cat': [CAT], 'r': 'because' if v != 'p' else ''})
+                              'rt': rt, 'rq': rq, 'cf': cf, 'cat': [CAT], 'r': 'because' if v != 'p' else ''})
             else:
                 items.append({'i': n, 'dj': '小さな工房のサイト。', 'de': 'A small workshop site.', 'lj': None, 'le': None, 'ev': [],
                               'tg': ['工芸|craft'], 'cc': None, 'rc': None, 'q': None})
@@ -122,7 +123,7 @@ class UserPage(unittest.TestCase):
         props = ctx.schemas['triage']['properties']['r']['items']['properties']
         self.assertEqual(props['v']['enum'], ['p', 's', 'r'])
         self.assertIn('u', props['sc']['enum'])
-        triage = {'i': 1, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 'u', 'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': [CAT], 'r': ''}
+        triage = {'i': 1, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 'u', 'fr': 'a', 'ex': '-', 'rt': 'c', 'rq': None, 'cf': 'h', 'cat': [CAT], 'r': ''}
         self.assertEqual(set(triage), set(props))
         full, problem, _ = js.llm_pipeline.check_item_ex('triage', triage, 1, ctx.valid_ids, js.judge.render_candidate(cand), leaf_ids=ctx.leaf_ids)
         self.assertIsNone(problem)
@@ -185,6 +186,20 @@ class JudgeStageTest(unittest.TestCase):
         self.assertEqual(self.d1.state('done.example'), 'approved')
         self.assertEqual((s['approved'], s['rejected'], s['candidate'], s['retry_later']), (2, 1, 1, 1))
         self.assertEqual(s['moved_without_llm'], 1)
+
+    def test_rights_sign_is_held_not_approved(self):
+        # #427: 権利の兆候がある行は、紹介文とカテゴリがそろっても自動承認されず、人・合議へ（pending / candidate）
+        self.d1.add('rights.example')
+        self.d1.add('good.example')
+        s = self.run_stage()
+        self.assertEqual(self.d1.state('rights.example'), 'candidate')
+        cand = self.d1.cand('rights.example')
+        self.assertEqual((cand['review_state'], cand['review_reason']), ('pending', 'rights_suspect'))
+        self.assertEqual(cand['rights'], 'suspect')                       # 兆候は列に残る（合議・人が見る）
+        self.assertEqual(cand['description_ja'], '小さな工房のサイト。')  # describe は走る（止めるのは承認だけ）
+        self.assertEqual(self.d1.cand('good.example')['rights'], 'clear')  # 兆候なしは従来どおり
+        self.assertEqual(self.d1.state('good.example'), 'approved')
+        self.assertEqual(s['candidate'], 1)
 
     def test_failure_cap_then_failed(self):
         self.d1.add('bad.example')
