@@ -591,6 +591,35 @@ class LimitAndBudgetTests(Base):
         self.assertEqual(self.d1.ledger_rows(), [])                        # nothing reserved either
         self.assertEqual(len(self.d1.batch_rows()), bs.MAX_OPEN_BATCHES)
 
+    def test_judge_side_stops_before_the_slots_reserved_for_deliberate(self):
+        """#428: 12 open triage batches fill the judge side's share; a 13th triage / describe is not sent, a cat's request still is."""
+        judge_cap = bs.MAX_OPEN_BATCHES - bs.DELIBERATE_RESERVED_BATCHES
+        for i in range(judge_cap):
+            self._insert_open(f'other-{i}', f'c{i}')
+        msg, problem = self.call()
+        self.assertEqual((msg, problem), (None, bs.BATCH_PENDING))
+        self.assertEqual(self.api.submits, [])
+        self.assertEqual(self.d1.ledger_rows(), [])
+        msg, problem = self.call(marker='cat', stage='deliberate:shiro', note='deliberate:shiro')
+        self.assertEqual(problem, bs.BATCH_PENDING)                        # submitted, in progress
+        self.assertEqual(len(self.api.submits), 1)
+
+    def test_deliberate_still_obeys_the_total_cap(self):
+        for i in range(bs.MAX_OPEN_BATCHES):
+            self._insert_open(f'other-{i}', f'c{i}')
+        self.call(marker='cat', stage='deliberate:kuro', note='deliberate:kuro')
+        self.assertEqual(self.api.submits, [])
+
+    def test_deliberate_batches_do_not_count_against_the_judge_share(self):
+        for i in range(bs.DELIBERATE_RESERVED_BATCHES):
+            self.d1.query(
+                "INSERT INTO llm_batches (batch_id,custom_id,stage,run,identity_keys,input_hash,model,ledger_id,"
+                "reserved_usd,status,created_at,updated_at) VALUES (?,?, 'deliberate:yomogi','other','[]',?, ?, NULL, 0, 'submitted',"
+                "strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+                [f'd-{i}', f'd{i}', bs.params_hash({'d': i}), MODEL])
+        self.call()                                                        # a triage request is still sent
+        self.assertEqual(len(self.api.submits), 1)
+
     def test_open_batch_limit_counts_distinct_batches(self):
         for i in range(bs.MAX_OPEN_BATCHES):                               # many requests, ONE batch id
             self._insert_open('one-batch', f'c{i}')

@@ -69,6 +69,8 @@ SELECT kind, COUNT(*) AS n, ROUND(SUM(cost_usd),4) AS usd FROM llm_ledger
 -- (7) 異常の兆候: 期限切れのまま残る lease / claim
 SELECT COUNT(*) AS stale_media_leases FROM site_media_jobs WHERE lease_until IS NOT NULL AND lease_until < strftime('%Y-%m-%dT%H:%M:%SZ','now');
 SELECT COUNT(*) AS stale_deliberations FROM deliberations WHERE status='running' AND lease_until IS NOT NULL AND lease_until < strftime('%Y-%m-%dT%H:%M:%SZ','now');
+-- (7a) バッチの未完了件数（上限 20、判定側は 12 まで。合議が進まないときは判定側が枠を占めていないか見る。#428）
+SELECT CASE WHEN stage LIKE 'deliberate:%' THEN 'deliberate' ELSE 'judge' END AS side, COUNT(DISTINCT batch_id) AS open_batches FROM llm_batches WHERE status IN ('submitted','submit_unknown') GROUP BY side;
 -- (7b) 継続収集ランナー（発見・補強）の lease 本体: 値の形は '<owner>|<期限の epoch 秒>'
 SELECT cursor_key, cursor_value FROM discovery_cursors WHERE source='lease';
 ```
