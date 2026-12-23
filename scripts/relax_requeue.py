@@ -31,7 +31,7 @@ LLM が答えられなかった行(judge_refused)も戻さない。ドメイン�
 
 戻さないもの(理由別に数えるだけ): 人の決定(human:*)、合議で白猫が承認しなかった・却下票のある行(新しい指示文の合議 v2 で
 投票し直す)、合議の実行中、掲載段のゲート・品質の保留(gate:* / quality:*。requalify 段の仕事)、新しいポリシーでも保留の行
-(suspect_spam / suspect_parking)、取り下げ申請・blocklist、取得段の却下のうち掲載済みの URL の別表記(重複)、本文・title・meta のどれも無い行(no_material: 内容を推測で作らない)。スパム・駐車の reject、
+(suspect_spam / suspect_parking / rights_suspect(#427: 権利の兆候は人・合議が見る))、取り下げ申請・blocklist、取得段の却下のうち掲載済みの URL の別表記(重複)、本文・title・meta のどれも無い行(no_material: 内容を推測で作らない)。スパム・駐車の reject、
 noindex、empty_content、不達(failed)、ssrf_blocked、platform_page はそもそも選ばない。
 
 LLM が使えない間(#308): `--no-llm` は LLM 無しで終わる approve / progress / listed だけを動かす。報告は「LLM 無しで掲載へ」

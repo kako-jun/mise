@@ -884,8 +884,10 @@ def requalify_note(gate, row):
 
 def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_USD, heartbeat=None, llm_enabled=True, batch_api=None):
     """One describe (and a triage when the categories are unusable) per row whose stored result breaks a quality rule, with the violation
-    stated; then the publish gate again on the result. A row the judge held (review_reason 'quality:*') goes through the approval policy
-    (decide) again and is promoted only if the policy approves it; a row the publish gate held was approved before and is approved again.
+    stated; then the publish gate again on the result. A row the judge held (review_reason 'quality:*'), and any row that is still
+    pending (never approved), goes through the approval policy (decide) again on the stored judgement and is promoted only if the
+    policy approves it; a row that was already approved (policy / council / human) and was held only by the publish gate keeps that
+    approval and is approved again.
     The original review_reason of a human / deliberation waiting row is never overwritten (the judge keeps it and only notes the violation).
     Fails -> 'candidate'/'pending' with the new reason; the attempt is counted in the notes PREFIX (requalify_attempts=N; the old notes follow),
     max REQUALIFY_MAX_ATTEMPTS, and the row goes to the back of the queue (url_progress.updated_at). A request without an answer (timeout) is not an
@@ -954,7 +956,10 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
             stats["stopped"] = "3 consecutive requests without a usable result"
         stamp = now_iso()
         rs, why = "approved", "requalified"
-        if gate2 is None and reason.startswith("quality:"):      # the judge's own hold: the approval policy decides again, never a promotion by itself
+        if gate2 is None and (reason.startswith("quality:") or row.get("review_state") != "approved"):
+            # the judge's own hold, or a still-pending row the publish gate held: the approval policy decides again on the
+            # stored judgement (incl. the rights sign, #427), never a promotion by itself. A row already approved (policy /
+            # council / human) keeps that approval: for those, only the quality fix is re-checked by the gate above.
             rs, why, _ps = decide(dict(row, key=k, **over))
         sets = ", ".join(f"{c}=?" for c in over)
         if gate2 is None and rs == "approved":
