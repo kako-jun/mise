@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS llm_judgement (
   reviewed_at    TEXT,
   freshness      TEXT CHECK (freshness IN ('active','stale','unknown')),      -- #129。既存行は NULL（未判定）
   exempt         TEXT CHECK (exempt IN ('rare_genre','notable','none')),
+  rights         TEXT CHECK (rights IN ('suspect','clear','unknown')),      -- #427。権利侵害の兆候（属性のみ。suspect は自動承認を止めて人・合議へ）。既存行は NULL（未判定）
   review_reason  TEXT                      -- approve_policy.py が自動で更新した理由（rejected: stale_individual / approved: auto_approved）。人の操作（review_state.py）では NULL
 );
 CREATE INDEX IF NOT EXISTS llm_judgement_review ON llm_judgement (review_state, spam_verdict);

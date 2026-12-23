@@ -6,7 +6,7 @@
 
 decide(row) -> "approve" | "hold" | "reject_stale"  (explain(row) also returns the reason).
 
-Within this auto-approval policy, only spam / parking / an empty page / an unreachable site / noindex / a removal request keep a site out, apart from the one deterministic exception below (reject_stale). The full criteria are in docs/concept/listing-criteria.md; the rights-infringement exclusion added by #414 is not enforced on this path yet — see #427.
+Within this auto-approval policy, only spam / parking / an empty page / an unreachable site / noindex / a removal request keep a site out, apart from the one deterministic exception below (reject_stale). The full criteria are in docs/concept/listing-criteria.md; the rights-infringement exclusion added by #414 is enforced here as a hold on rows the judge flagged with a rights sign (rights_suspect, #427).
 Everything that is not a reason to stop is approved here (#306): low confidence, a public body, a site on a shared service, a site whose
 freshness is unknown or doubtful, a suspect of kind advertising / affiliate / mass_produced / other / insufficient_input.
 
@@ -16,7 +16,9 @@ freshness is unknown or doubtful, a suspect of kind advertising / affiliate / ma
   ("unknown", a missing / weak / recent date, medium confidence) is no longer a hold: such a row goes on to the approve rules.
   review_state=rejected, review_reason=stale_individual. Reversible: review_state.py pending HOST.
 - hold (the cats / a human look): a verdict that is not pass / suspect (deferred = old records, re-judged), a suspect of kind spam /
-  parking (suspect_spam / suspect_parking), no description (no_description: described again), no valid category (no_valid_category).
+  parking (suspect_spam / suspect_parking), a rights sign (rights_suspect, #427: the judge flagged possible unlicensed distribution of
+  copyrighted works; never auto-rejected, because whether a license exists cannot be decided mechanically), no description
+  (no_description: described again), no valid category (no_valid_category).
 Only review_state=pending rows are touched; a row a human approved / rejected is never changed. No network.
 """
 import argparse
@@ -103,6 +105,8 @@ def explain(row, today=None):
         return HOLD, "not_pass"          # deferred (old records only) / missing: judged again, never listed as it is
     if v == "suspect" and row.get("spam_kind") in HOLD_KINDS:
         return HOLD, "suspect_" + row["spam_kind"]
+    if row.get("rights") == "suspect":
+        return HOLD, "rights_suspect"   # #427: 権利の兆候がある行は自動承認も自動却下もしない（許諾の有無は機械判定できない。人・合議が見る）
     if stale_evidence(row, today):
         return REJECT_STALE, "stale_individual"
     if not (row.get("description_ja") and row.get("description_en")):

@@ -49,7 +49,7 @@ class FakeLLM:
         items = []
         for n, _u in enumerate(urls, 1):
             if kind == 'triage':
-                items.append({'i': n, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 's', 'fr': 'a', 'ex': '-', 'cf': 'h', 'cat': [LEAF], 'r': ''})
+                items.append({'i': n, 'v': 'p', 'kd': '-', 'sk': 'i', 'ad': 'n', 'aq': None, 'sc': 's', 'fr': 'a', 'ex': '-', 'rt': 'c', 'rq': None, 'cf': 'h', 'cat': [LEAF], 'r': ''})
             else:
                 items.append({'i': n, 'dj': '小さな工房のサイト。', 'de': 'A small workshop site.', 'lj': None, 'le': None, 'ev': [], 'tg': ['工芸|craft'],
                               'cc': None, 'rc': None, 'q': None})

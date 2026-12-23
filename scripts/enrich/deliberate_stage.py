@@ -106,7 +106,7 @@ LABEL_RE = re.compile(r"スパム|詐欺|悪質|危険サイト|違法サイト|
 
 SELECT_COLUMNS = js.SELECT_COLUMNS
 JUDGE_COLUMNS = ("categories", "spam_verdict", "spam_kind", "spam_reason", "confidence", "description_ja", "description_en", "adult",
-                 "site_kind", "site_kind_reason", "freshness", "exempt", "review_reason", "input_hash", "judged_at")
+                 "site_kind", "site_kind_reason", "freshness", "exempt", "rights", "review_reason", "input_hash", "judged_at")
 
 
 def now_iso():

@@ -512,7 +512,7 @@ def decide(row):
 JUDGE_SQL = ("UPDATE url_candidates SET input_hash=?, origin=?, model=?, judged_at=?, imported_at=?, spam_verdict=?, spam_kind=?, "
              "spam_reason=?, description_ja=?, description_en=?, long_description_ja=?, long_description_en=?, "
              "long_description_evidence=?, categories=?, tags=?, adult=?, site_kind=?, site_kind_reason=?, site_scope=?, "
-             "confidence=?, country_code=?, region_code=?, notes=?, review_state=?, reviewed_at=?, freshness=?, exempt=?, "
+             "confidence=?, country_code=?, region_code=?, notes=?, review_state=?, reviewed_at=?, freshness=?, exempt=?, rights=?, "
              "review_reason=?, site_name=?, updated_at=datetime('now') WHERE identity_key=? AND (review_state IS NULL OR review_state='')")
 # A row is claimed ('fetched' -> 'reviewing', compare-and-set) before any LLM call; every write below is guarded by 'reviewing'.
 PROGRESS_SQL = "UPDATE url_progress SET state=?, updated_at=datetime('now') WHERE identity_key=? AND state='reviewing'"
@@ -541,7 +541,8 @@ def judged_statements(row, cand, out, model, stamp, ctx):
         "key": row["identity_key"], "title": row.get("title"), "spam_verdict": out["spam"]["verdict"],
         "spam_kind": out["spam"]["kind"], "confidence": out["confidence"], "description_ja": out["description_ja"],
         "description_en": out["description_en"], "categories": cats, "site_kind": out["site_kind"],
-        "freshness": out["freshness"], "exempt": out["exempt"], "freshness_signal_at": row.get("freshness_signal_at"),
+        "freshness": out["freshness"], "exempt": out["exempt"], "rights": out["rights"]["value"],
+        "freshness_signal_at": row.get("freshness_signal_at"),
         "freshness_source": row.get("freshness_source")})
     note = out["notes"]
     if hold and rs == "approved":     # a quality violation that survived the retry: a human looks (never auto approved); a rejection stays one
@@ -554,7 +555,7 @@ def judged_statements(row, cand, out, model, stamp, ctx):
               None if hide else json.dumps(out["long_description_evidence"], ensure_ascii=False),
               cats, json.dumps(out["tags"], ensure_ascii=False), out["adult"]["value"], out["site_kind"],
               out["site_kind_reason"], out["site_scope"], out["confidence"], loc["country_code"], loc["region_code"],
-              note, rs, stamp if rs in ("approved", "rejected") else None, out["freshness"], out["exempt"], why,
+              note, rs, stamp if rs in ("approved", "rejected") else None, out["freshness"], out["exempt"], out["rights"]["value"], why,
               out.get("site_name"), row["identity_key"]]
     return [(JUDGE_SQL, params), (PROGRESS_SQL, [ps, row["identity_key"]])], ps
 
@@ -766,7 +767,12 @@ def describe_base(row, categories, ctx):
             "adult": {"value": "unknown" if adult == "yes" else adult, "evidence_quote": None},
             "site_scope": row.get("site_scope") or "standalone", "site_kind": row.get("site_kind") or "unknown",
             "site_kind_reason": row.get("site_kind_reason") or "(stored)", "freshness": row.get("freshness") or "unknown",
-            "exempt": row.get("exempt") or "none", "confidence": row.get("confidence") or "low",
+            "exempt": row.get("exempt") or "none",
+            # rights=suspect needs a verbatim quote that is not stored: validate as 'unknown' (the stored value is untouched;
+            # described_assignments never writes rights, and the policy already held the row on the stored value)
+            "rights": {"value": "unknown" if row.get("rights") == "suspect" else (row.get("rights") or "unknown"),
+                       "evidence_quote": None},
+            "confidence": row.get("confidence") or "low",
             "location": {"country_code": None, "region_code": None, "evidence_quote": None}, "notes": ""}
 
 
@@ -878,8 +884,10 @@ def requalify_note(gate, row):
 
 def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_USD, heartbeat=None, llm_enabled=True, batch_api=None):
     """One describe (and a triage when the categories are unusable) per row whose stored result breaks a quality rule, with the violation
-    stated; then the publish gate again on the result. A row the judge held (review_reason 'quality:*') goes through the approval policy
-    (decide) again and is promoted only if the policy approves it; a row the publish gate held was approved before and is approved again.
+    stated; then the publish gate again on the result. A row the judge held (review_reason 'quality:*'), and any row that is still
+    pending, goes through the approval policy (decide) again on the stored judgement and is promoted only if the policy approves
+    it; a row whose review_state is already 'approved' (policy / council / human) and was held only by the publish gate keeps
+    that approval and is approved again.
     The original review_reason of a human / deliberation waiting row is never overwritten (the judge keeps it and only notes the violation).
     Fails -> 'candidate'/'pending' with the new reason; the attempt is counted in the notes PREFIX (requalify_attempts=N; the old notes follow),
     max REQUALIFY_MAX_ATTEMPTS, and the row goes to the back of the queue (url_progress.updated_at). A request without an answer (timeout) is not an
@@ -948,7 +956,10 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
             stats["stopped"] = "3 consecutive requests without a usable result"
         stamp = now_iso()
         rs, why = "approved", "requalified"
-        if gate2 is None and reason.startswith("quality:"):      # the judge's own hold: the approval policy decides again, never a promotion by itself
+        if gate2 is None and (reason.startswith("quality:") or row.get("review_state") != "approved"):
+            # the judge's own hold, or a still-pending row the publish gate held: the approval policy decides again on the
+            # stored judgement (incl. the rights sign, #427), never a promotion by itself. A row already approved (policy /
+            # council / human) keeps that approval: for those, only the quality fix is re-checked by the gate above.
             rs, why, _ps = decide(dict(row, key=k, **over))
         sets = ", ".join(f"{c}=?" for c in over)
         if gate2 is None and rs == "approved":
@@ -1075,7 +1086,7 @@ def run(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY_CAP_U
              "batch_pending": 0, "batch_submits": 0, "batch_unsent": 0, "batch_deferred": 0, "stopped": None, "dry_run": not apply}
     cols = ", ".join(("p." if c in ("identity_key", "url") else "c.") + c for c in SELECT_COLUMNS)
     # review_state/notes and the policy inputs of an already judged row come from the same row
-    cols += ", c.categories, c.spam_verdict, c.spam_kind, c.confidence, c.description_ja, c.description_en, c.site_kind, c.freshness, c.exempt"
+    cols += ", c.categories, c.spam_verdict, c.spam_kind, c.confidence, c.description_ja, c.description_en, c.site_kind, c.freshness, c.exempt, c.rights"
     order, extra = "p.identity_key", ""
     if priority is not None:
         order, extra = priority.order(client, "p.identity_key")

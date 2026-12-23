@@ -140,6 +140,19 @@ class Relax(unittest.TestCase):
         self.assertIn('rejudge=0', text)
         self.assertEqual([tuple(state(self.d1, k)) for k in mine], before)
 
+    def test_rights_sign_rows_are_kept_for_humans(self):
+        # #427: 権利の兆候で保留中の行は、ポリシーが承認する形（説明・カテゴリあり）でも戻さない
+        add_candidate(self.d1, 'rights.example.jp', state='candidate', review_state='pending', review_reason='rights_suspect',
+                      rights='suspect')
+        self.assertEqual(self.run_tool(), 0)
+        self.assertIn('rights_suspect', '\n'.join(self.out))
+        self.assertEqual(state(self.d1, 'rights.example.jp')[3:], ('pending', 'rights_suspect'))   # 動いていない
+        # 兆候が無い行は従来どおり承認へ戻る
+        add_candidate(self.d1, 'clear.example.jp', state='candidate', review_state='pending', review_reason='public_body',
+                      rights='clear', site_kind='organization')
+        self.run_tool('--apply')
+        self.assertEqual(state(self.d1, 'clear.example.jp')[3], 'approved')
+
     def test_marks_hold_the_state_before_the_move(self):
         import json
         self.run_tool('--apply')

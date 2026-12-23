@@ -275,6 +275,23 @@ class Requalify(unittest.TestCase):
         self.assertEqual((s['selected'], s['requalified']), (2, 2))
         self.assertEqual({self.row(k)['st'] for k in ('alpha.example.jp', 'b.example.jp')}, {'approved'})
 
+    def test_a_gate_hold_with_a_rights_sign_is_not_promoted(self):
+        # #427: 掲載段ゲートの保留（pending）でも、保存済みの権利の兆候があればポリシーが再度止める（承認済みの行は対象外）
+        cand(self.d1, tags=json.dumps(['craft']), state='candidate', review_state='pending', review_reason='gate:quality_tags',
+             rights='suspect')
+        s = self.rq()
+        r = self.row('alpha.example.jp')
+        self.assertEqual((s['requalified'], r['st'], r['rs'], r['why']), (1, 'candidate', 'pending', 'rights_suspect'))
+        self.assertEqual(json.loads(r['tags']), ['工芸|craft'])   # 品質の直し自体は入る（止まるのは承認だけ）
+
+    def test_an_approved_row_with_a_rights_sign_keeps_its_approval(self):
+        # #427 の線引きの反対側: 承認済み（合議・人・ポリシー）の行は、権利の兆候が保存されていても requalify が承認を維持する
+        cand(self.d1, tags=json.dumps(['craft']), rights='suspect')
+        s = self.rq()
+        r = self.row('alpha.example.jp')
+        self.assertEqual((s['requalified'], r['st'], r['rs'], r['why']), (1, 'approved', 'approved', 'requalified'))
+        self.assertEqual(json.loads(r['tags']), ['工芸|craft'])
+
     def test_a_judge_hold_is_not_promoted_when_the_policy_says_a_human_looks(self):
         # suspect of kind spam: the approval policy decides again after the fix and keeps the row with the humans / the cats, with ITS reason
         cand(self.d1, description_ja='作品を紹介している。', state='candidate', review_state='pending', review_reason='quality:description',

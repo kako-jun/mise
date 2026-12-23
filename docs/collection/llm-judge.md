@@ -61,6 +61,10 @@ npx wrangler d1 execute mise --local --file var/approved-sites.sql   # ローカ
 
 LLM は `freshness`（`active` / `stale` / `unknown`）と `exempt`（`rare_genre` / `notable` / `none`）を返す（2 段階 pipeline の第 1 段では短いコード `fr`（a/s/u）・`ex`（r/n/-）。理由は既存の `r` / `notes` に 1 行）。`export_candidates.py` が決定論で取れた `freshness_signal_at` / `freshness_source` を `features` に入れて渡す（取れなければキーごと無し）。今日の日付は指示文に入れるが、**キャッシュ鍵（`judge.input_hash`＝`judge.Cache` と `pipeline` の鍵）からは日付行を除く**ので、日をまたいで再開してもキャッシュは外れない（台帳の `import_results.input_hash` は指示文を含まないので元から無関係）。指示文の 4d: 兆候が 3 年以上前または無い個人サイトは `stale` / `unknown`（活動中と推測しない）。`exempt` の根拠は希少性（同じ主題の代替が少ない）か、サイト自体に独立した解説（百科事典等）があることだけで、人気・閲覧数・知名度・古さは根拠にしない。どちらも属性で、これだけでは reject しない。台帳 `llm_judgement.freshness` / `exempt` に保存（既存行は NULL = 未判定）。**入力ハッシュの規則（origin・モデル・候補テキストのみ。指示文を含めない）は変えない**。ただし新しい出力キーは必須なので、#129 より前の結果ファイルは `import_results.py` の検証で拒否される（再判定が要る）。一方 `export_approved_sql.py --update-categories-from` はカテゴリしか使わないので、`freshness` / `exempt` が無い旧結果も受け付ける（`validate_output(require_freshness=False)`。ある場合は値を検証する）。
 
+## 権利侵害の兆候（#427）
+
+LLM は `rights`（`{value, evidence_quote}`、`value` は `suspect` / `clear` / `unknown`）を返す（2 段階 pipeline の第 1 段では短いコード `rt`（s/c/u）・`rq`（`suspect` のときだけ逐語引用、それ以外は null））。指示文の 4e: 本文自体が第三者の著作物らしい作品（アニメ・映画・番組のエピソード、音楽、漫画・書籍のスキャン等）の視聴・ダウンロード・閲覧の提供を示し、ライセンス・公式の配信元・運営者自身の作品である兆候が本文に無いときだけ `suspect` とし、提供を示す一節の逐語引用を必須とする。リンク・紹介・評論・報道は提供ではない。運営者自身の作品の公開やライセンス表示があれば `clear`、提供の有無が本文から分からなければ `unknown`。`freshness` と同じく属性で、これだけでは reject / suspect にしない（一次判定の spam 判定には影響しない）。台帳 `llm_judgement.rights` とオンライン側 `url_candidates.rights`（migration 0048）に値だけを保存し、引用は保存しない（既存行は NULL = 未判定）。`approve_policy.py` は `rights=suspect` の行を hold（`rights_suspect`）にして人・合議へ回す（下記）。自動却下はしない: 許諾の有無は機械判定できないため最終判断は人で、基準の「疑わしいだけで機械的に落とさない」の趣旨に合わせた。新しい出力キーは必須なので、#427 より前の結果ファイルは `import_results.py` の検証で拒否される（再判定が要る）。`export_approved_sql.py --update-categories-from` は `rights` が無い旧結果も受け付ける（`validate_output(require_freshness=False)`。ある場合は値を検証する）。
+
 ### 自動承認ポリシー（`approve_policy.py`）
 
 ```sh
@@ -70,7 +74,7 @@ uv run python3 scripts/llm/approve_policy.py --db var/frontier.sqlite --apply   
 
 - **approve**: `spam_verdict` が `pass`、または種別が `spam` / `parking` でない `suspect`、かつ日英の紹介文あり かつ有効なカテゴリあり。`confidence`・公的機関らしさ・更新の状況は見ない（#306）。`review_reason=auto_approved`。
 - **reject_stale**: `site_kind=individual` かつ `freshness=stale` かつ `exempt=none` かつ confidence high かつ、決定論の日付（`freshness_signal_at`）が存在し 3 年以上前で、出所が © 年だけ（`footer_copyright`）ではないときだけ。`unknown`・日付なし・medium は更新停止の証拠ではないので、approve の条件へ進む。`review_state=rejected`、`review_reason=stale_individual`。`review_state.py pending HOST` で戻せる。
-- **hold**（合議か人が見る）: `pass` / `suspect` 以外の判定（旧い `deferred` は判定し直す）、種別が `spam` / `parking` の `suspect`（`suspect_spam` / `suspect_parking`）、紹介文なし（`no_description`）、有効なカテゴリなし（`no_valid_category`）。
+- **hold**（合議か人が見る）: `pass` / `suspect` 以外の判定（旧い `deferred` は判定し直す）、種別が `spam` / `parking` の `suspect`（`suspect_spam` / `suspect_parking`）、権利の兆候（`rights_suspect`、#427）、紹介文なし（`no_description`）、有効なカテゴリなし（`no_valid_category`）。
 - 「3 年」は `approve_policy.STALE_YEARS` の 1 箇所。ちょうど 3 年前の日付は stale（以上）。人が approved / rejected にした行と、`pending` 以外の行には触らない。`review_state.py` で人が状態を変えると `review_reason` は消える。
 
 ### 既掲載サイトの再点検（`recheck_stale.py`、#129 項目4）
@@ -109,14 +113,14 @@ JSONL の1行が1候補: `id`, `url`, `title`, `meta_description`, `lang`, `body
 
 `pipeline.py` は**2段階**で動く。
 
-1. **第1段（triage、小型モデル）**: 全候補に対し、決まったコードの短い判定を返す。`v` 判定（p pass / s suspect / r reject。`deferred` は要求しない）、`kd` 理由の種別、`sk` サイト種別、`ad` 成人向け（y/n/u）、`sc` 範囲（s standalone / t service_top / u user_page）、`cf` 信頼度、`cat` カテゴリid（最大3）、`r` 理由（pass で信頼度が中以上なら空、そうでなければ短い一文）。
+1. **第1段（triage、小型モデル）**: 全候補に対し、決まったコードの短い判定を返す。`v` 判定（p pass / s suspect / r reject。`deferred` は要求しない）、`kd` 理由の種別、`sk` サイト種別、`ad` 成人向け（y/n/u）、`sc` 範囲（s standalone / t service_top / u user_page）、`fr` 更新（a/s/u）と `ex` 例外（r/n/-）（#129）、`rt` 権利の兆候（s/c/u）と `rq` その逐語引用（#427）、`cf` 信頼度、`cat` カテゴリid（最大3）、`r` 理由（pass で信頼度が中以上なら空、そうでなければ短い一文）。
 2. **第2段（describe）**: 第1段で `pass` になった候補と、種別が `spam` / `parking` でない `suspect`（オンラインの判定段。#306）。`dj`/`de` 短い紹介文、`lj`/`le` 長い紹介文（200〜400字目安）と `ev`（原文からの逐語引用2〜6件）、`tg` タグ、所在（`cc`/`rc`/`q`）。第2段だけ上位モデルにもできる（`--describe-model sonnet`）。本文が短いときは title と meta description が述べることだけで短い 1 文を書き、何も支えなければ null（内容を推測で作らない）。
 
 出力は構造化出力（`output_config.format = json_schema`）で固定し、**件ごとに**検証する（キー、列挙、カテゴリidが木にあること、旧い記録の `deferred` は `user_page` のときだけ受け付ける〔`user_page` は pass / suspect / reject のどれでもよい。#306〕、`verdict` と `kind` の対応（pass/deferred は none、reject は広告・量産・パーキング・スパムの種別、suspect は none 以外）、英語の長文の長さ上限、第1段で `ad` が y でないのに `aq` がある場合の拒否 など）。引用は、入力のうち値の部分（`url:` `title:` などのラベル・`(none)`・`<candidate>` タグ・ページ区切りを除く）に空白を1つへ正規化して照合し、語をつなげて一致させることはしない。不正な件だけを1件ずつ再試行する（打ち切りなら `max_tokens` を増やす）。`judge.py --escalate-model` の上位モデル再判定が失敗しても、最初の有効な結果は残し、失敗は `escalation_failed` に記録する。第1段・第2段の結果は `judge.py` の全項目形に正規化して保存する。`--stages full` は全項目を1回で返させる基準形。
 
 判定基準（指示文に入っている。正本は [listing-criteria.md](../concept/listing-criteria.md)）: `reject` は広告中心・量産（アフィリエイト目的等）・パーキング/売却・スパムだけ。個人/事業者/企業/大手/団体/学校/SNS本体/成人向けは理由にしない。`site_kind`（individual / business / organization / company / unknown）、`adult`、`site_scope` は属性として記録するだけ。`suspect` は `reject` の種別の具体的な兆候があるときだけで、本文が薄い・テンプレート・広告がある・日本語でない・公的機関・共有サービス上のページ・更新が古いことは理由にしない（#306）。共有サービス配下の個別ユーザーのページ（`user_page`）も他と同じように判定し、`deferred` は使わない（オンラインの出力の選択肢から外してある）。既知のポータル/SNS の店舗・ユーザーのページ（`platform_page`）は LLM に渡す前に決定論で除外される（[listing-criteria.md](../concept/listing-criteria.md#優先して充実させる181)。サービス自身のパスも落ちる既知の穴あり。#181 の調査では、`site_kind` と `site_scope` で足りるため、指示文・出力項目は変えていない。）。成人向けの紹介文は中立・婉曲で、本文を再現しない。所在（国・区画）は本文に明記され、逐語引用がある場合だけ。不確かなら `null`。
 
-**既知の制限（#414・#427）**: 掲載基準には権利侵害サイトの除外（権利者の許諾なく著作物を配信・配布していると判断できるもの）があるが、一次判定の `reject` には含まれておらず、自動承認（`approve_policy.py`）でも止めないため、無許諾配信サイトが本文だけで `pass` になり、日英の紹介文と有効なカテゴリがそろえば自動承認されうる。権利の兆候がある行を保留して人・合議へ回す施行は #427 で扱う。
+**権利侵害サイトの除外の施行（#414・#427）**: 掲載基準の除外（権利者の許諾なく著作物を配信・配布していると判断できるもの）は、一次判定の `reject` には含まれない（許諾の有無は機械判定できないため）。代わりに一次判定が権利の兆候（`rights=suspect`、上記「権利侵害の兆候」）を返し、`approve_policy.py` がその行を保留して人・合議へ回すので、無許諾配信サイトが本文だけで `pass` になっても、日英の紹介文と有効なカテゴリがそろっただけでは自動承認されない。残る限界: 兆候の検出は取得できた本文（トップページと About 系ページの抜粋）に限られ、本文に提供の形跡が出ないサイトはすり抜ける。その場合は掲載後の目視・通報で扱う。
 
 ## カテゴリの木と指示文
 

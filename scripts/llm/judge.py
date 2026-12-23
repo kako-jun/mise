@@ -59,6 +59,7 @@ SITE_KINDS = ["individual", "business", "organization", "company", "unknown"]
 CONFIDENCE = ["low", "medium", "high"]
 FRESHNESS = ["active", "stale", "unknown"]
 EXEMPT = ["rare_genre", "notable", "none"]
+RIGHTS_VALUES = ["suspect", "clear", "unknown"]
 REJECT_KINDS = {"advertising", "affiliate", "mass_produced", "parking", "spam"}
 
 
@@ -196,6 +197,7 @@ GROUND RULES
 4a. adult is an ATTRIBUTE: an object with value and evidence_quote. value "yes" only when the candidate text itself shows the site is adult-oriented (age gate, explicit self-description, adult flag in features), with an exact verbatim quote in evidence_quote; "no" when the text shows nothing adult (evidence_quote null); "unknown" when you cannot tell (evidence_quote null). Never reproduce adult content in any output field: descriptions stay neutral, factual and euphemistic (for example "a site of illustrations for adult readers"), with no explicit words.
 4b. site_kind is an ATTRIBUTE of who seems to run the site; it is never a reason to reject. Choose from the text only: "individual" (a person's own site, blog, hobby or personal works), "business" (a shop, studio, clinic, freelancer or other business site), "organization" (association, society, union, NPO, social-welfare body, school, public body, club, community group), "company" (a company's corporate or product site), "unknown" (the text does not show it). Do not judge or mention size or fame. site_kind_reason: one short English sentence pointing at the text.
 4d. freshness and exempt are ATTRIBUTES for a human reviewer (Issue #129); they are never a reason to reject by themselves. features may contain freshness_signal_at (the newest date a deterministic fetcher found: HTTP Last-Modified, a copyright year or "last updated" text in the page, a sitemap lastmod or a feed entry date) and freshness_source (header / footer_updated / footer_copyright / sitemap / feed; footer_copyright is a copyright year only and a weak sign); both are absent when nothing was found. Today is {today}. freshness: "active" when a signal exists and is less than 3 years before today, or when the text itself shows recent activity; "stale" when the newest signal or the text's own dates are 3 years or more before today; "unknown" when there is no signal and the text shows no date. For an individual site (site_kind "individual") whose newest signal is 3 years or more old, or missing, use "stale" or "unknown" accordingly; do not guess that it is active. Put one short English sentence naming the date, or the lack of one, in notes. exempt: "rare_genre" only when few alternatives on the same subject are likely to exist (a niche field, craft, dialect, a rare hobby), judged from the subject in the text; "notable" only when the site itself carries an independent explanatory reference, like an encyclopedia, a database or a long-standing archive that is valuable regardless of new posts; otherwise "none". NEVER base exempt on popularity, page views, followers or fame, and never on how old the site is alone.
+4e. rights is an ATTRIBUTE for a human reviewer (Issue #427), like freshness: it is never by itself a reason to reject or suspect in the spam judgement. It flags a site that may distribute copyrighted works without the rights holder's permission, which mise does not list; whether the distribution is actually unlicensed cannot be decided mechanically, so the final call is a human's and your job is only to flag the sign. rights is an object with value and evidence_quote. value "suspect" ONLY when the candidate text itself shows the site offering works for streaming, download or reading that appear to be third-party copyrighted works (for example anime, film or TV episodes, music tracks or albums, manga or book scans) AND the text gives no sign that the distribution is licensed, official, or the operator's own works; evidence_quote is then an exact verbatim quote of the passage that shows the offering. value "clear" when the text shows no such offering, or the works offered are the operator's own creations, or a license or official source is stated (evidence_quote null). value "unknown" when the text does not show enough to tell whether the site distributes such works (evidence_quote null). Merely linking to, reviewing, reporting on or discussing works is not an offering. Never reproduce lyrics, book text or other copyrighted content itself in any output field.
 5. categories: choose 1 to 3 ids from the allowed list below, most fitting first. Choose by SUBJECT: what the site is about, or what it sells, teaches, reports or provides. Never choose by who runs it: a shop, a company, an association, a school or an individual has no category of its own, so file it under the subject of its products, services or activity (a bakery under food, a clinic under hospitals, a builder under construction). Use only ids from the list, exactly as written. If the text is thin, choose the id that the name, title or description clearly indicates; return an empty array only when nothing in the text indicates the subject. Always prefer the deepest (most specific) id that fits; use a parent id only when none of its children fits. Use at most one id from the same branch unless the site clearly covers two different subjects. `government` is only for public bodies that no subject id describes; municipalities and national agencies are placed by a separate fixed rule and are not in the list.
 6. tags: 0 to 5 short lowercase English keywords taken from the topics the text actually mentions. No category names unless the text mentions them.
 7. location: set country_code (ISO 3166-1 alpha-2, uppercase) and region_code (ISO 3166-2 first level, e.g. JP-13) ONLY when the candidate text explicitly states where the site's operator is located (for example an address, "based in Tokyo", an institution's stated location). Put an exact, verbatim quote of that statement from the candidate text in evidence_quote. The domain suffix, the page language, the currency, the hosting or an assumed nationality are NOT evidence. If the text does not state it, set all three location fields to null. region_code requires country_code with the same two-letter prefix; if only the country is stated, region_code is null.
@@ -252,6 +254,13 @@ def build_schema(cats):
             "site_kind_reason": {"type": "string"},
             "freshness": {"type": "string", "enum": FRESHNESS},
             "exempt": {"type": "string", "enum": EXEMPT},
+            "rights": {
+                "type": "object",
+                "properties": {"value": {"type": "string", "enum": RIGHTS_VALUES},
+                               "evidence_quote": nullable_str},
+                "required": ["value", "evidence_quote"],
+                "additionalProperties": False,
+            },
             "confidence": {"type": "string", "enum": CONFIDENCE},
             "location": {
                 "type": "object",
@@ -267,7 +276,7 @@ def build_schema(cats):
         },
         "required": ["description_ja", "description_en", "long_description_ja",
                      "long_description_en", "long_description_evidence", "spam", "categories", "tags",
-                     "adult", "site_scope", "site_kind", "site_kind_reason", "freshness", "exempt", "confidence", "location", "notes"],
+                     "adult", "site_scope", "site_kind", "site_kind_reason", "freshness", "exempt", "rights", "confidence", "location", "notes"],
         "additionalProperties": False,
     }
 
@@ -362,16 +371,16 @@ def quote_source(text):
 
 def validate_output(obj, valid_ids, source_text, require_freshness=True):
     """Returns a list of problems (empty = valid). require_freshness=False accepts a result made before #129 (no freshness /
-    exempt keys); used only by the category-only path (export_approved_sql.py --update-categories-from)."""
+    exempt keys) or before #427 (no rights key); used only by the category-only path (export_approved_sql.py --update-categories-from)."""
     errs = []
     if not isinstance(obj, dict):
         return ["output is not an object"]
     source_text = quote_source(source_text)
     want = {"description_ja", "description_en", "long_description_ja", "long_description_en",
             "long_description_evidence", "spam", "categories", "tags",
-            "adult", "site_scope", "site_kind", "site_kind_reason", "freshness", "exempt", "confidence", "location", "notes"}
+            "adult", "site_scope", "site_kind", "site_kind_reason", "freshness", "exempt", "rights", "confidence", "location", "notes"}
     if not require_freshness:
-        want = want - ({"freshness", "exempt"} - set(obj))
+        want = want - ({"freshness", "exempt", "rights"} - set(obj))
     if set(obj) != want:
         errs.append(f"keys mismatch: {sorted(set(obj) ^ want)}")
         return errs
@@ -455,6 +464,17 @@ def validate_output(obj, valid_ids, source_text, require_freshness=True):
         errs.append("freshness invalid")
     if "exempt" in obj and obj["exempt"] not in EXEMPT:
         errs.append("exempt invalid")
+    if "rights" in obj:
+        rt = obj["rights"]
+        if not isinstance(rt, dict) or set(rt) != {"value", "evidence_quote"} or rt["value"] not in RIGHTS_VALUES:
+            errs.append("rights object malformed")
+        else:
+            q = rt["evidence_quote"]
+            if rt["value"] == "suspect":
+                if not (isinstance(q, str) and q.strip()) or _norm(q) not in _norm(source_text):
+                    errs.append("rights=suspect needs a verbatim evidence_quote from the candidate text")
+            elif q is not None:
+                errs.append("rights evidence_quote only allowed when value is suspect")
     if obj["confidence"] not in CONFIDENCE:
         errs.append("confidence invalid")
     if not isinstance(obj["notes"], str):

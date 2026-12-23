@@ -76,6 +76,19 @@ class Decide(unittest.TestCase):
         self.assertEqual(self.d(spam_verdict='deferred'), ('hold', 'not_pass'))   # 旧い判定: やり直す
         self.assertEqual(self.d(spam_verdict=None), ('hold', 'not_pass'))
 
+    def test_rights_sign_is_held_never_approved_nor_rejected(self):
+        # #427: 権利の兆候は止めるだけ。紹介文・カテゴリがそろっていても承認せず、自動却下もしない（許諾の有無は人が見る）
+        self.assertEqual(self.d(rights='suspect'), ('hold', 'rights_suspect'))
+        self.assertEqual(ap.decide(row(rights='suspect'), TODAY), 'hold')
+        # stale の証拠がそろっていても、権利の兆候があれば却下でなく保留（人・合議が先に見る）
+        self.assertEqual(self.d(rights='suspect', freshness='stale', freshness_signal_at='2019-01-01'), ('hold', 'rights_suspect'))
+
+    def test_no_rights_sign_approves_as_before(self):
+        # 兆候なし・判定不能・未判定（NULL = #427 より前の判定）は従来どおり
+        for rt in ('clear', 'unknown', None):
+            self.assertEqual(self.d(rights=rt), ('approve', 'ok'), rt)
+        self.assertEqual(ap.explain(row(), TODAY), ('approve', 'ok'))   # rights キー自体が無い行（旧い呼び出し）も同じ
+
     def test_missing_description_or_category(self):
         self.assertEqual(self.d(description_en=None), ('hold', 'no_description'))
         self.assertEqual(self.d(description_ja=''), ('hold', 'no_description'))

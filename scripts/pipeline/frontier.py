@@ -33,6 +33,7 @@ def connect(path=None):
     jcols = [r[1] for r in db.execute('PRAGMA table_info(llm_judgement)')]
     for c, decl in (('freshness', "TEXT CHECK (freshness IN ('active','stale','unknown'))"),
                     ('exempt', "TEXT CHECK (exempt IN ('rare_genre','notable','none'))"),
+                    ('rights', "TEXT CHECK (rights IN ('suspect','clear','unknown'))"),
                     ('review_reason', 'TEXT')):
         if c not in jcols:
             db.execute(f'ALTER TABLE llm_judgement ADD COLUMN {c} {decl}')  # 旧台帳の追従（既存行は NULL）
