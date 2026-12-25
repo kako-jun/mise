@@ -133,7 +133,7 @@ app.get('/api/progress/detail', async c => {
     SELECT p.reason_code AS reason_code, p.reason_text AS reason_text,
       CASE WHEN s.id IS NOT NULL THEN 'published' ELSE p.state END AS state, s.id AS site_id
     FROM url_progress p LEFT JOIN sites s ON s.id=(SELECT s2.id FROM sites s2 WHERE s2.progress_key=p.identity_key ORDER BY s2.registered_at DESC LIMIT 1)
-    WHERE p.url = ?`).bind(url).first();
+    WHERE p.url = ? AND p.identity_key NOT LIKE '#collision#%'`).bind(url).first();
   if (!row) return c.json({ error: 'not found' }, 404);
   let comments = [];
   if (row.site_id) {

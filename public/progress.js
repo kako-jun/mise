@@ -65,6 +65,15 @@
     parking_or_default_page: ['独自の内容がまだ無いページ（初期ページ・駐車ページ）のため、見送りました', 'No original content yet (a default or parked page)'],
     not_html: ['ページが HTML ではなかったため、内容を確認できませんでした', 'The page was not HTML'],
     ssrf_blocked: ['安全確認の都合で、ページを取得できませんでした', 'Fetching was stopped by a safety check'],
+    invalid_host: ['URL のホスト名が正しくなかったため、取得できませんでした', 'The host name of the URL was not valid'],
+    platform_page: ['大手サービスの中のお店・利用者のページのため、見送りました', 'A shop or user page inside a large platform'],
+    redirect_offsite: ['トップページが別のサイトへ転送されるため、見送りました', 'The top page redirects to a different site'],
+    bad_port: ['通常でないポート番号の URL のため、取得できませんでした', 'The URL uses a non-standard port'],
+    bad_url: ['URL の形が正しくなかったため、取得できませんでした', 'The URL was malformed'],
+    not_jp: ['日本のサイトを集める範囲に合わなかったため、見送りました', 'Outside the scope of Japanese sites being collected'],
+    government: ['官公庁のサイトは別の台帳で扱うため、ここには載せません', 'Government sites are kept in a separate roster'],
+    shared_service_user: ['共有サービス上の利用者ページのため、見送りました', 'A user page on a shared service'],
+    spam_like_name: ['量産ドメインの形と判断したため、見送りました', 'The domain name looked mass-produced'],
     empty_content: ['ページの本文が無く、内容を確認できませんでした', 'The page had no readable content'],
     no_description: ['紹介文を作る材料が本文に無かったため、見送りました', 'Not enough material on the page to write a description'],
     not_pass: ['掲載の基準を満たさなかったため、見送りました', 'It did not meet the listing criteria'],
@@ -256,7 +265,13 @@
     const mapped = reasonTextOf(d.reason_code, lang), text = d.reason_text || null;
     if (!groups.skip.includes(d.state) && !mapped && !text) return '';
     const head = lang === 'ja' ? '判定の理由' : 'Why this outcome';
-    if (!mapped && !text) return `<section class="detail-reason"><h3>${head}</h3><p class="reason-none">${lang === 'ja' ? 'この行には理由の記録がありません（理由が記録されるようになる前からの行です）。' : 'No reason was recorded for this row (it predates reason recording).'}</p></section>`;
+    if (!mapped && !text) {
+      // コードはあるのに写像が無い場合は「記録なし」とは言わない(記録自体はある)。
+      const none = d.reason_code
+        ? (lang === 'ja' ? '理由は記録されていますが、この画面では表示できません。' : 'A reason is recorded, but it cannot be shown here.')
+        : (lang === 'ja' ? 'この行には理由の記録がありません（理由が記録されるようになる前からの行です）。' : 'No reason was recorded for this row (it predates reason recording).');
+      return `<section class="detail-reason"><h3>${head}</h3><p class="reason-none">${none}</p></section>`;
+    }
     return `<section class="detail-reason"><h3>${head}</h3>` +
       (mapped ? `<p class="reason-main">${esc(mapped)}</p>` : '') +
       (text ? `<p class="reason-text">${esc(text)}</p>` : '') + `</section>`;

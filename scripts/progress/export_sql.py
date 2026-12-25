@@ -58,9 +58,14 @@ def main():
             q(r['discovered_at']), "datetime('now')")) + ") "
             "ON CONFLICT(identity_key) DO UPDATE SET source=CASE WHEN url_progress.source='request' THEN 'request' ELSE excluded.source END, "
             "state=CASE WHEN url_progress.state='published' THEN 'published' ELSE excluded.state END, "
-            "reason_code=excluded.reason_code, reason_text=excluded.reason_text, updated_at=excluded.updated_at "
+            "reason_code=CASE WHEN url_progress.state='published' THEN url_progress.reason_code ELSE excluded.reason_code END, "
+            "reason_text=CASE WHEN url_progress.state='published' THEN url_progress.reason_text ELSE excluded.reason_text END, "
+            "updated_at=CASE WHEN (url_progress.state!='published' AND url_progress.state != excluded.state) "
+            "OR (url_progress.source='discovered' AND excluded.source='request') THEN excluded.updated_at ELSE url_progress.updated_at END "
             "WHERE (url_progress.state!='published' AND url_progress.state != excluded.state) "
-            "OR (url_progress.source='discovered' AND excluded.source='request');")
+            "OR (url_progress.source='discovered' AND excluded.source='request') "
+            "OR (url_progress.state!='published' AND (url_progress.reason_code IS NOT excluded.reason_code "
+            "OR url_progress.reason_text IS NOT excluded.reason_text));")
     body = '\n'.join(sql) + '\n'
     if len(body.encode('utf-8')) <= MAX_SQL_FILE_BYTES:
         with open(a.out, 'w', encoding='utf-8') as f:

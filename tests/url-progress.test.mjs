@@ -698,6 +698,12 @@ test('GET /api/progress/detail returns the public reason and cat comments (#434)
   assert.equal(r2.reason_code, null);
   assert.equal(r2.comments.length, 2);
   assert.deepEqual(r2.comments.map(c => c.cat).sort(), ['kuro', 'shiro']);
+  // 理由を持った行が掲載されると、理由は消える(0051: sites 挿入トリガが衝突更新で理由を消す)
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,reason_code,updated_at) VALUES('pub3.example/','https://pub3.example/','discovered','rejected','noindex','2026-11-24 00:00:00')").run();
+  site(db, 'pub3', 'https://pub3.example/');
+  const rPub = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fpub3.example%2F')).json();
+  assert.equal(rPub.state, 'published');
+  assert.equal(rPub.reason_code, null);
   // 理由の無い見送り行: code/text ともに null(表示側が「記録なし」を出す)
   db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('old.example','https://old.example/','discovered','blocked','2026-11-24 00:00:00')").run();
   const r3 = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fold.example%2F')).json();
@@ -722,6 +728,11 @@ test('reason codes map to visitor text and never leak raw codes (#434)', () => {
   assert.match(P.reasonTextOf('http_503', 'en'), /HTTP 503/);
   assert.match(P.reasonTextOf('spam:parking', 'ja'), /スパム|広告/);
   assert.match(P.reasonTextOf('deliberation:reject', 'ja'), /合議/);
+  // 取得段の終端コードは全部写像がある(レビュー指摘: 写像漏れは「記録なし」と誤表示される)
+  for (const code of ['invalid_host', 'platform_page', 'redirect_offsite', 'bad_port', 'bad_url', 'not_jp', 'government', 'shared_service_user', 'spam_like_name', 'ssrf_blocked', 'not_html']) {
+    assert.ok(P.reasonTextOf(code, 'ja'), code);
+    assert.ok(P.reasonTextOf(code, 'en'), code);
+  }
   assert.equal(P.reasonTextOf('some_internal_code', 'ja'), null);
   assert.equal(P.reasonTextOf(null, 'ja'), null);
   // 詳細の節が progress.js / css にあること
@@ -735,11 +746,13 @@ test('backfill_reasons.sql fills public reasons from the private table, idempote
   const db = fixture();
   const ins = db.prepare("INSERT INTO url_progress(identity_key,url,source,state,reason_code,updated_at) VALUES(?,?,'discovered',?,?,'2026-11-24 00:00:00')");
   ins.run('b1.example', 'https://b1.example/', 'blocked', null);
+  ins.run('b2.example', 'https://b2.example/', 'blocked', null);   // 取得側の理由と古い判定理由が両方ある: 状態を作った取得側が勝つ
   ins.run('r1.example', 'https://r1.example/', 'rejected', null);
   ins.run('r2.example', 'https://r2.example/', 'rejected', 'http_404');   // 既に理由がある行は触らない
   ins.run('f1.example', 'https://f1.example/', 'failed', null);
   const cand = db.prepare("INSERT INTO url_candidates(identity_key,reject_reason,spam_verdict,spam_kind,spam_reason,review_reason) VALUES(?,?,?,?,?,?)");
   cand.run('b1.example', 'robots', null, null, null, null);
+  cand.run('b2.example', 'robots', null, null, null, 'spam:spam');
   cand.run('r1.example', null, 'reject', 'spam', 'Spammy page.', null);
   cand.run('r2.example', 'dns', null, null, null, null);
   cand.run('f1.example', null, null, null, null, 'judge_failed');
@@ -747,10 +760,11 @@ test('backfill_reasons.sql fills public reasons from the private table, idempote
   db.exec(sql);
   const got = Object.fromEntries(db.prepare('SELECT identity_key, reason_code, reason_text FROM url_progress').all().map(r => [r.identity_key, [r.reason_code, r.reason_text]]));
   assert.deepEqual(got['b1.example'], ['robots', null]);
+  assert.deepEqual(got['b2.example'], ['robots', null]);
   assert.deepEqual(got['r1.example'], ['spam:spam', 'Spammy page.']);
   assert.deepEqual(got['r2.example'], ['http_404', null]);
   assert.deepEqual(got['f1.example'], ['judge_failed', null]);
   db.exec(sql);   // 冪等: 2回目も同じ
   const again = Object.fromEntries(db.prepare('SELECT identity_key, reason_code FROM url_progress').all().map(r => [r.identity_key, r.reason_code]));
-  assert.deepEqual(again, { 'b1.example': 'robots', 'r1.example': 'spam:spam', 'r2.example': 'http_404', 'f1.example': 'judge_failed' });
+  assert.deepEqual(again, { 'b1.example': 'robots', 'b2.example': 'robots', 'r1.example': 'spam:spam', 'r2.example': 'http_404', 'f1.example': 'judge_failed' });
 });

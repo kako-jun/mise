@@ -327,20 +327,20 @@ def move_statements(action, row, stamp):
         return [("UPDATE url_candidates SET state='discovered', reject_reason=NULL, next_fetch_at=NULL, fetch_attempts=0, last_error=NULL, "
                  "updated_at=datetime('now') WHERE identity_key=? AND COALESCE(state,'')=? AND reject_reason=? AND COALESCE(review_state,'')=''",
                  [k, row.get("state") or "", row["reject_reason"]]),
-                ("UPDATE url_progress SET state='discovered', updated_at=datetime('now') WHERE identity_key=? AND state=? AND EXISTS "
+                ("UPDATE url_progress SET state='discovered', reason_code=NULL, reason_text=NULL, updated_at=datetime('now') WHERE identity_key=? AND state=? AND EXISTS "
                  "(SELECT 1 FROM url_candidates WHERE identity_key=? AND state='discovered' AND reject_reason IS NULL)", [k, row["p_state"], k])]
     running = ("NOT EXISTS (SELECT 1 FROM deliberations WHERE identity_key=? AND status='running' AND lease_until >= " + NOW + ")")
     if action == "approve":
         return [("UPDATE url_candidates SET review_state='approved', review_reason=?, reviewed_at=?, updated_at=datetime('now') "
                  "WHERE identity_key=? AND review_state='pending' AND COALESCE(review_reason,'')=? AND " + running,
                  [APPROVE_REASON, stamp, k, row.get("review_reason") or "", k]),
-                ("UPDATE url_progress SET state='approved', updated_at=datetime('now') WHERE identity_key=? AND state='candidate' AND EXISTS "
+                ("UPDATE url_progress SET state='approved', reason_code=NULL, reason_text=NULL, updated_at=datetime('now') WHERE identity_key=? AND state='candidate' AND EXISTS "
                  "(SELECT 1 FROM url_candidates WHERE identity_key=? AND review_state='approved' AND review_reason=?)", [k, k, APPROVE_REASON])]
     if action == "rejudge":
         return [("UPDATE url_candidates SET review_state=NULL, review_reason=NULL, reviewed_at=NULL, updated_at=datetime('now') "
                  "WHERE identity_key=? AND review_state='pending' AND COALESCE(review_reason,'')=? AND COALESCE(spam_verdict,'')=? AND " + running,
                  [k, row.get("review_reason") or "", row.get("spam_verdict") or "", k]),
-                ("UPDATE url_progress SET state='fetched', updated_at=datetime('now') WHERE identity_key=? AND state='candidate' AND EXISTS "
+                ("UPDATE url_progress SET state='fetched', reason_code=NULL, reason_text=NULL, updated_at=datetime('now') WHERE identity_key=? AND state='candidate' AND EXISTS "
                  "(SELECT 1 FROM url_candidates WHERE identity_key=? AND review_state IS NULL)", [k, k])]
     if action == "requalify":
         return [("UPDATE url_candidates SET review_reason=?, updated_at=datetime('now') WHERE identity_key=? AND review_state='pending' "
@@ -352,11 +352,11 @@ def move_statements(action, row, stamp):
             stmts.append(("UPDATE url_candidates SET review_state='approved', review_reason=?, reviewed_at=?, updated_at=datetime('now') "
                           "WHERE identity_key=? AND review_state='pending' AND COALESCE(review_reason,'')=? AND " + running,
                           [LISTED_REASON, stamp, k, row.get("review_reason") or "", k]))
-        stmts.append(("UPDATE url_progress SET state='published', updated_at=datetime('now') WHERE identity_key=? AND state=? AND EXISTS "
+        stmts.append(("UPDATE url_progress SET state='published', reason_code=NULL, reason_text=NULL, updated_at=datetime('now') WHERE identity_key=? AND state=? AND EXISTS "
                       "(SELECT 1 FROM url_candidates WHERE identity_key=? AND review_state='approved')", [k, row["p_state"], k]))
         return stmts
     if action in ("progress", "progress_gate"):
-        return [("UPDATE url_progress SET state='approved', updated_at=datetime('now') WHERE identity_key=? AND state=? AND EXISTS "
+        return [("UPDATE url_progress SET state='approved', reason_code=NULL, reason_text=NULL, updated_at=datetime('now') WHERE identity_key=? AND state=? AND EXISTS "
                  "(SELECT 1 FROM url_candidates WHERE identity_key=? AND review_state='approved')", [k, row["p_state"], k])]
     raise ValueError(action)
 
