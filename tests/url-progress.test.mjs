@@ -680,6 +680,32 @@ test('nightly exporter splits a large frontier into bounded files without droppi
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('nightly exporter refreshes reasons on unchanged rows but never touches published rows (#434)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mise-progress-reason-'));
+  try {
+    const dbPath = join(dir, 'frontier.sqlite'), sqlPath = join(dir, 'out.sql'), db = new DatabaseSync(dbPath);
+    db.exec(readFileSync(new URL('../scripts/pipeline/schema.sql', import.meta.url), 'utf8'));
+    db.exec("INSERT INTO frontier(key,host,url,source,discovered_at,state) VALUES('s','s.example','https://s.example/','commoncrawl-webgraph','2026-11-24T00:00:00Z','rejected')");
+    db.exec("INSERT INTO llm_judgement(key,input_hash,origin,model,judged_at,imported_at,spam_verdict,spam_kind,spam_reason,categories,tags,adult,site_kind,site_kind_reason,site_scope,confidence,description_ja,description_en,review_state) VALUES('s','h','judge','m','now','now','reject','spam','Spammy page.','[]','[]','unknown','unknown','','standalone','high','説明','Description','rejected')");
+    db.exec("INSERT INTO frontier(key,host,url,source,discovered_at,state) VALUES('p','p.example','https://p.example/','commoncrawl-webgraph','2026-11-24T00:00:00Z','rejected')");
+    db.exec("INSERT INTO llm_judgement(key,input_hash,origin,model,judged_at,imported_at,spam_verdict,spam_kind,spam_reason,categories,tags,adult,site_kind,site_kind_reason,site_scope,confidence,description_ja,description_en,review_state) VALUES('p','h','judge','m','now','now','reject','spam','Spammy page.','[]','[]','unknown','unknown','','standalone','high','説明','Description','rejected')");
+    db.close();
+    const run = spawnSync('uv', ['run', 'python3', new URL('../scripts/progress/export_sql.py', import.meta.url).pathname, '--db', dbPath, '--out', sqlPath], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const sql = readFileSync(sqlPath, 'utf8');
+    const d = fixture();
+    // 状態は同じ rejected で理由だけ無い行: 理由が入り、updated_at は進まない
+    d.prepare("INSERT INTO url_progress(identity_key,url,state,updated_at) VALUES('s.example/','https://s.example/','rejected','2026-01-01 00:00:00')").run();
+    // published 行: 理由も状態も exporter に触らせない
+    d.prepare("INSERT INTO url_progress(identity_key,url,state,reason_code,updated_at) VALUES('p.example/','https://p.example/','published','noindex','2026-01-01 00:00:00')").run();
+    d.exec(sql);
+    const sRow = d.prepare("SELECT state, reason_code, reason_text, updated_at FROM url_progress WHERE identity_key='s.example/'").get();
+    assert.deepEqual([sRow.state, sRow.reason_code, sRow.reason_text, sRow.updated_at], ['rejected', 'spam:spam', 'Spammy page.', '2026-01-01 00:00:00']);
+    const pRow = d.prepare("SELECT state, reason_code, updated_at FROM url_progress WHERE identity_key='p.example/'").get();
+    assert.deepEqual([pRow.state, pRow.reason_code, pRow.updated_at], ['published', 'noindex', '2026-01-01 00:00:00']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('GET /api/progress/detail returns the public reason and cat comments (#434)', async () => {
   const db = fixture();
   // 見送り行: 理由コード+記録文が返る。コメントは無い
@@ -704,6 +730,13 @@ test('GET /api/progress/detail returns the public reason and cat comments (#434)
   const rPub = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fpub3.example%2F')).json();
   assert.equal(rPub.state, 'published');
   assert.equal(rPub.reason_code, null);
+  // #collision# の fallback 行は詳細でも拾わない(一覧と同じ除外)
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,reason_code,updated_at) VALUES('#collision#9','https://spam.example/','discovered','blocked','robots','2026-11-24 00:00:00')").run();
+  const rCol = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fspam.example%2F')).json();
+  assert.equal(rCol.state, 'rejected');
+  assert.equal(rCol.reason_code, 'spam:advertising');
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('#collision#10','https://only-collision.example/','discovered','blocked','2026-11-24 00:00:00')").run();
+  assert.equal((await api(db, '/api/progress/detail?url=https%3A%2F%2Fonly-collision.example%2F')).status, 404);
   // 理由の無い見送り行: code/text ともに null(表示側が「記録なし」を出す)
   db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('old.example','https://old.example/','discovered','blocked','2026-11-24 00:00:00')").run();
   const r3 = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fold.example%2F')).json();
@@ -729,7 +762,7 @@ test('reason codes map to visitor text and never leak raw codes (#434)', () => {
   assert.match(P.reasonTextOf('spam:parking', 'ja'), /スパム|広告/);
   assert.match(P.reasonTextOf('deliberation:reject', 'ja'), /合議/);
   // 取得段の終端コードは全部写像がある(レビュー指摘: 写像漏れは「記録なし」と誤表示される)
-  for (const code of ['invalid_host', 'platform_page', 'redirect_offsite', 'bad_port', 'bad_url', 'not_jp', 'government', 'shared_service_user', 'spam_like_name', 'ssrf_blocked', 'not_html']) {
+  for (const code of ['invalid_host', 'platform_page', 'redirect_offsite', 'bad_port', 'bad_url', 'not_jp', 'government', 'shared_service_user', 'spam_like_name', 'ssrf_blocked', 'not_html', 'robots_disallowed', 'protocol']) {
     assert.ok(P.reasonTextOf(code, 'ja'), code);
     assert.ok(P.reasonTextOf(code, 'en'), code);
   }

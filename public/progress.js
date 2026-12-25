@@ -55,10 +55,12 @@
   // 内部コードをそのまま出さない。写像に無いコードは null(表示側は記録文か「記録なし」に倒す)。
   const reasonTexts = {
     robots: ['サイト側の robots 設定で、自動でのアクセスが許可されませんでした', "The site's robots settings do not allow automated access"],
+    robots_disallowed: ['サイト側の robots 設定で、自動でのアクセスが許可されませんでした', "The site's robots settings do not allow automated access"],
     robots_unavailable: ['サイトの robots.txt を取得できず、確認を終えられませんでした', "The site's robots.txt could not be fetched"],
     dns: ['ドメインの名前解決ができず、サイトにたどり着けませんでした', 'The domain name could not be resolved'],
     dns_nxdomain: ['ドメインの名前解決ができず、サイトにたどり着けませんでした', 'The domain name could not be resolved'],
     connect: ['サイトに接続できませんでした', 'The site could not be reached'],
+    protocol: ['サイトとの通信がうまくいかず、ページを取得できませんでした', 'Communication with the site failed'],
     no_response: ['サイトから応答がありませんでした', 'The site did not respond'],
     too_many_redirects: ['リダイレクトが繰り返され、ページにたどり着けませんでした', 'Too many redirects to reach the page'],
     noindex: ['サイト側が掲載を拒否する設定（noindex）のため、見送りました', 'The site opts out of being listed (noindex)'],
