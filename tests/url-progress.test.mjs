@@ -165,6 +165,62 @@ test('GET /api/progress returns per-state counts that ignore the state filter it
   assert.equal(body.counts.approved, 1); assert.equal(body.counts.reviewing, 0);
 });
 
+test('GET /api/progress total is the sum of counts for every state selection (#431)', async () => {
+  const db = fixture();
+  site(db, 'pub', 'https://pub.example/');
+  const ins = db.prepare('INSERT INTO url_progress(identity_key,url,source,state) VALUES(?,?,?,?)');
+  ins.run('rev.example', 'https://rev.example/', 'discovered', 'reviewing');
+  ins.run('app.example', 'https://app.example/', 'request', 'approved');
+  ins.run('can.example', 'https://can.example/', 'discovered', 'candidate');
+  ins.run('rej.example', 'https://rej.example/', 'discovered', 'rejected');
+  ins.run('blk.example', 'https://blk.example/', 'discovered', 'blocked');
+  // どのグループを選んでも、total は counts の該当状態の合算と一致する(重い COUNT を別に実行しない)
+  for (const [qs, states] of [['', null], ['?state=published', ['published']], ['?state=reviewing,approved', ['reviewing', 'approved']], ['?state=discovered,queued,fetched,candidate', ['discovered', 'queued', 'fetched', 'candidate']], ['?state=rejected,failed,blocked', ['rejected', 'failed', 'blocked']]]) {
+    const body = await (await api(db, `/api/progress${qs}`)).json();
+    const sum = states ? states.reduce((n, s) => n + body.counts[s], 0) : Object.values(body.counts).reduce((n, v) => n + v, 0);
+    assert.equal(body.total, sum, qs || '(all)');
+    assert.equal(body.results.length, Math.min(sum, 50), qs || '(all)');
+  }
+});
+
+test('GET /api/progress counts agree between the EXISTS path and the JOIN path (#431)', async () => {
+  const db = fixture();
+  // 同一 identity に sites が2行(正規化で一致する別URL・登録日違い)
+  site(db, 'pub-a', 'https://pub.example/', '説明A');
+  db.prepare('INSERT INTO sites(id,url,name,description_ja,description_en,registered_at,progress_key) VALUES(?,?,?,?,?,?,?)')
+    .run('pub-b', 'https://pub.example', 'サイトB', '説明B', 'Description B', '2026-11-25T00:00:00Z', 'pub.example/');
+  // state='published' だが sites が無い行(CASE は p.state 側に倒れる)
+  const ins = db.prepare('INSERT INTO url_progress(identity_key,url,source,state) VALUES(?,?,?,?)');
+  ins.run('ghost.example', 'https://ghost.example/', 'discovered', 'published');
+  ins.run('rev.example', 'https://rev.example/', 'request', 'reviewing');
+  // 除外される collision 行
+  ins.run('#collision#x', 'https://x.example/', 'discovered', 'candidate');
+  // 既定(検索・画像条件なし=EXISTS 形式)と、URL に必ず当たる検索語つき(結合形式)で counts と total が一致する
+  const plain = await (await api(db, '/api/progress')).json();
+  const joined = await (await api(db, '/api/progress?q=https://')).json();
+  assert.deepEqual(joined.counts, plain.counts);
+  assert.equal(joined.total, plain.total);
+  assert.equal(plain.counts.published, 2); // pub(2行でも1件)+ ghost(p.state='published')
+  assert.equal(plain.counts.reviewing, 1);
+  assert.equal(plain.counts.candidate, 0); // collision 行は数えない
+  // 発見元の絞り込みを併用しても両形式で一致する
+  const plainSrc = await (await api(db, '/api/progress?source=request')).json();
+  const joinedSrc = await (await api(db, '/api/progress?source=request&q=https://')).json();
+  assert.deepEqual(joinedSrc.counts, plainSrc.counts);
+  assert.equal(plainSrc.counts.reviewing, 1);
+});
+
+test('GET /api/progress orders by datetime even when updated_at formats are mixed (#431)', async () => {
+  const db = fixture();
+  const ins = db.prepare('INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES(?,?,?,?,?)');
+  // 文字列の辞書順では T 区切りが空白区切りより後ろに来てしまうが、datetime の意味では同じ日付なら時刻で決まる
+  ins.run('a.example', 'https://a.example/', 'discovered', 'fetched', '2026-11-24T01:00:00.000Z');
+  ins.run('b.example', 'https://b.example/', 'discovered', 'fetched', '2026-11-24 02:00:00');
+  ins.run('c.example', 'https://c.example/', 'discovered', 'fetched', '2026-11-24T03:00:00.000Z');
+  const body = await (await api(db, '/api/progress?state=fetched')).json();
+  assert.deepEqual(body.results.map(r => r.url), ['https://c.example/', 'https://b.example/', 'https://a.example/']);
+});
+
 test('GET /api/progress counts also respect the missing-media filter (#416)', async () => {
   const db = fixture();
   site(db, 'both', 'https://both.example/');
@@ -346,8 +402,8 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /class="note"/);
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
-  assert.match(screenHtml, /progress\.css\?v=10/);
-  assert.match(screenHtml, /progress\.js\?v=13/);
+  assert.match(screenHtml, /progress\.css\?v=11/);
+  assert.match(screenHtml, /progress\.js\?v=14/);
   // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
   assert.doesNotMatch(screenHtml, /右端の公開/);
   assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
@@ -440,7 +496,7 @@ test('progress screen uses visitor chips, badges and a 6-column table (#416)', a
   const screenHtml = readFileSync(new URL('../public/progress.html', import.meta.url), 'utf8');
   const screenJs = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
   const screenCss = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
-  // 段階の10択セレクトと「絞り込む」ボタンは廃止し、状態チップ5つ+検索/発見元の横1行+画像は折りたたみ
+  // 段階の10択セレクトと「絞り込む」ボタンは廃止し、常時表示は状態チップ5つだけ、検索・発見元・画像・クリアは折りたたみ
   assert.doesNotMatch(screenHtml, /id="state"/);
   assert.doesNotMatch(screenHtml, /type="submit"/);
   assert.doesNotMatch(screenJs, /stateSelect/);
@@ -448,6 +504,23 @@ test('progress screen uses visitor chips, badges and a 6-column table (#416)', a
   assert.match(screenHtml, /class="stage-chips"/);
   assert.match(screenHtml, /<details class="advanced">/);
   assert.match(screenHtml, /id="missing"/);
+  // キーワード検索以下は全部「くわしい絞り込み」に畳む(#432): 検索も発見元も画像もクリアも details の中だけにあり、外には無い
+  const advancedBlock = screenHtml.slice(screenHtml.indexOf('<details class="advanced">'), screenHtml.indexOf('</details>'));
+  assert.match(advancedBlock, /id="query"/);
+  assert.match(advancedBlock, /id="source"/);
+  assert.match(advancedBlock, /id="missing"/);
+  assert.match(advancedBlock, /id="clear-filters"/);
+  assert.doesNotMatch(screenHtml.slice(0, screenHtml.indexOf('<details class="advanced">')), /id="source"/);
+  assert.doesNotMatch(screenHtml.slice(0, screenHtml.indexOf('<details class="advanced">')), /id="query"/);
+  assert.doesNotMatch(screenHtml.slice(0, screenHtml.indexOf('<details class="advanced">')), /id="clear-filters"/);
+  // 各 ID は文書全体でちょうど1回だけ(details の後ろに重複を置いても検出できるように)
+  for (const id of ['query', 'source', 'missing', 'clear-filters']) assert.equal(screenHtml.split(`id="${id}"`).length - 1, 1, `id="${id}" は1回だけ`);
+  // 折りたたみ内の絞り込みが効いた状態で開いたら、最初だけ自動で開く(キーワード検索も含む)
+  assert.match(screenJs, /filters\.q !== ''/);
+  assert.match(screenJs, /filters\.source !== 'all'/);
+  assert.match(screenJs, /filters\.missing !== 'all'/);
+  // スマホ幅ではページャーを改行させず1行に収める(#432)
+  assert.match(screenCss, /\.pager\{flex-wrap:nowrap/);
   // チップの文言(日英): All / Preparing / In review / Published / Passed over
   for (const en of ['All', 'Preparing', 'In review', 'Published', 'Passed over']) assert.match(screenHtml, new RegExp(`data-en="${en}"`));
   for (const ja of ['すべて', '準備中', '審査中', '掲載済み', '見送り']) assert.match(screenHtml, new RegExp(`data-ja="${ja}"`));

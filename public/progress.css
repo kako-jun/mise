@@ -74,13 +74,15 @@ td.url{overflow-wrap:anywhere}
 .chip.is-on .d-prep{background:#d7f0f3}
 .chip.is-on .d-live{background:#7bd79b}
 .chip.is-on .d-skip{background:#fff}
-/* 検索と発見元は横1行。画像フィルタは「くわしい絞り込み」に畳む。絞り込みは即時反映でボタンは持たない */
+/* 常時表示は状態チップだけ。キーワード検索・発見元・画像フィルタ・クリアは全部「くわしい絞り込み」に畳む。絞り込みは即時反映でボタンは持たない */
 .filter-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.filter-row .advanced{flex:1 1 100%}
 .filters label,.pager label{display:flex;align-items:center;gap:6px}
 .filters input,.filters select,.pager input,.pager select{padding:6px 8px;border:1px solid #94b5be;border-radius:6px;background:rgba(255,255,255,.94);color:#12272c;font:inherit;box-sizing:border-box}
 .filter-row .search input{width:min(34vw,360px);min-width:220px}
 .advanced summary{cursor:pointer;color:#075364;padding:6px 4px}
 .advanced label{margin-top:6px}
+.advanced .quiet{display:block;margin-top:8px}
 .filter-row .quiet{margin-left:auto}
 .filters .quiet{background:transparent;border-color:transparent;color:inherit}
 .filters .quiet:hover{background:rgba(8,123,144,.14)}
@@ -164,7 +166,21 @@ html[data-theme="dark"] .desc-label{color:#c6cecb}
 .col-media{width:118px}
 }
 
-@media(max-width:700px){main{padding:8px 8px 16px}.filter-row .search{flex:1 1 100%}.filter-row .search input{width:100%;min-width:0}.filter-row .quiet{margin-left:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}.council-cats{grid-template-columns:1fr}
+@media(max-width:700px){main{padding:8px 8px 16px}.filter-row .search{flex:1 1 100%}.filter-row .search input{width:100%;min-width:0}
+/* 折りたたみの中の絞り込みはスマホでは1行に1つ・全幅でそろえる(中途半端な折り返しにしない) */
+.advanced summary{padding:10px 4px}
+.advanced label{width:100%}
+.advanced select{flex:1;min-width:0}
+/* ページャーはスマホでは改行せず1行に収め、横幅いっぱいに広げて使う(#432)。ページ番号欄は桁数に要る分だけに詰める */
+.pager{flex-wrap:nowrap;gap:2px;justify-content:space-between;font-size:.84em}
+.pager label{gap:4px;flex:none}
+.pager button{padding-inline:5px;min-height:38px;min-width:24px;flex:none;white-space:nowrap}
+.pager .page-input{width:3.4em;padding-inline:4px;min-height:38px}
+/* ページ番号欄のスピンボタンは幅を食って桁を隠すので出さない(増減はボタンと直接入力で足りる) */
+.pager .page-input{-moz-appearance:textfield;appearance:textfield}
+.pager .page-input::-webkit-outer-spin-button,.pager .page-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.pager select{min-height:38px;padding-inline:4px}
+.pager .page-size{margin-left:0}.council-cats{grid-template-columns:1fr}
 /* スマホでは横スクロール前提にしない(#53): 表は1行=1カードに積み上げ、列見出しは各セルの data-label で出す。審議の詳細も電話幅に収める */
 .table-wrap{overflow:visible;border:0;border-radius:0}
 table,tbody{display:block;min-width:0;width:auto;table-layout:auto}
@@ -177,5 +193,15 @@ td.url,td.desc{min-width:0;max-width:none}
 .detail-row{margin-bottom:10px}
 .detail-row td{display:block;border:1px solid #d8dcdc;border-radius:8px;padding:10px 12px}
 tbody tr:last-child{margin-bottom:0}}
+/* さらに狭い幅(〜380px)では、ページ総数が4桁でも1行に収まるようページャーを一段詰める:
+   「ページ」「表示件数」の語は視覚だけ落とす(操作子の aria-label は残る) */
+@media(max-width:380px){
+.pager{font-size:.8em;gap:2px}
+.pager span[data-ja="ページ"],.pager .page-size span{display:none}
+.pager button{padding-inline:3px}
+.pager label{gap:2px}
+.pager .page-input{width:3.3em}
+.pager .page-size select{width:4.8em}
+}
 html[data-theme="dark"] .site-row{border-color:#3d6674}
 @media(max-width:700px){html[data-theme="dark"] .site-row td[data-label]::before{color:#c6cecb}html[data-theme="dark"] .detail-row td{border-color:#2a4550}}
