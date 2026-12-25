@@ -31,6 +31,7 @@ class FakeD1:
             self.db.executescript((ROOT / 'migrations' / f).read_text(encoding='utf-8'))
         self.db.execute("CREATE TABLE url_progress (identity_key TEXT PRIMARY KEY, url TEXT NOT NULL, state TEXT NOT NULL, "
                         "updated_at TEXT NOT NULL DEFAULT (datetime('now')))")
+        self.db.executescript((ROOT / 'migrations' / '0050_url_progress_reason.sql').read_text(encoding='utf-8'))   # 公開用理由列(#434)
 
     def _one(self, sql, params):
         assert len(params) <= 100, 'more than 100 bound parameters'
@@ -68,6 +69,10 @@ class FakeD1:
 
     def state(self, key):
         return self.query('SELECT state FROM url_progress WHERE identity_key=?', [key])[0]['state']
+
+    def reason(self, key):
+        r = self.query('SELECT reason_code, reason_text FROM url_progress WHERE identity_key=?', [key])[0]
+        return r['reason_code'], r['reason_text']
 
     def cand(self, key):
         return self.query('SELECT * FROM url_candidates WHERE identity_key=?', [key])[0]
@@ -175,6 +180,11 @@ class JudgeStageTest(unittest.TestCase):
         self.assertEqual(self.d1.cand('good.example')['description_en'], 'A small workshop site.')
         self.assertEqual(self.d1.state('spam.example'), 'rejected')
         self.assertTrue(self.d1.cand('spam.example')['review_reason'].startswith('spam:'))
+        # 公開用理由(#434): spam 却下はコード+事実文が url_progress にも写る。承認行は理由なし
+        code, text = self.d1.reason('spam.example')
+        self.assertEqual(code, self.d1.cand('spam.example')['review_reason'])
+        self.assertEqual(text, self.d1.cand('spam.example')['spam_reason'])
+        self.assertEqual(self.d1.reason('good.example'), (None, None))
         self.assertEqual(self.d1.state('thin.example'), 'approved')           # #306: a thin page is described and approved (low confidence too)
         self.assertEqual(self.d1.cand('thin.example')['description_ja'], '小さな工房のサイト。')
         self.assertEqual(self.d1.state('park.example'), 'candidate')          # a suspect of parking: the cats look (not described)
@@ -208,6 +218,7 @@ class JudgeStageTest(unittest.TestCase):
             self.run_stage()
         self.assertEqual(self.d1.state('bad.example'), 'failed')
         self.assertEqual(self.d1.cand('bad.example')['review_reason'], 'judge_failed')
+        self.assertEqual(self.d1.reason('bad.example'), ('judge_failed', None))   # 公開用理由(#434)
 
     def test_refused_releases_reservation_and_stops_without_counting(self):
         for i in range(7):

@@ -27,13 +27,15 @@ def main():
     con = sqlite3.connect(f'file:{a.db}?mode=ro', uri=True)
     con.row_factory = sqlite3.Row
     try:
-        rows = con.execute("""SELECT f.url, f.source, f.state, f.discovered_at,
-          COALESCE(j.review_state, '') AS review_state
+        rows = con.execute("""SELECT f.url, f.source, f.state, f.discovered_at, f.reject_reason,
+          COALESCE(j.review_state, '') AS review_state, j.spam_verdict, j.spam_kind, j.spam_reason, j.review_reason
           FROM frontier f LEFT JOIN llm_judgement j ON j.key=f.key ORDER BY f.key""").fetchall()
     except sqlite3.OperationalError as e:
         if 'no such table: llm_judgement' not in str(e):
             raise
-        rows = con.execute("SELECT url,source,state,discovered_at,'' AS review_state FROM frontier ORDER BY key").fetchall()
+        rows = con.execute("SELECT url,source,state,discovered_at,reject_reason,'' AS review_state,"
+                            "NULL AS spam_verdict,NULL AS spam_kind,NULL AS spam_reason,NULL AS review_reason "
+                            "FROM frontier ORDER BY key").fetchall()
     con.close()
     stage = {'discovered':'discovered','queued':'queued','fetched':'fetched','candidate':'candidate',
              'failed':'failed','blocked_by_robots':'blocked','rejected':'rejected','deferred':'reviewing'}
@@ -43,10 +45,20 @@ def main():
         if r['review_state'] in ('pending', 'approved', 'rejected'):
             state = 'reviewing' if r['review_state'] == 'pending' else r['review_state']
         source = 'request' if r['source'] == 'request' else 'discovered'
-        sql.append("INSERT INTO url_progress(identity_key,url,source,state,discovered_at,updated_at) VALUES(" + ','.join((
-            q(progress_key(r['url'])), q(r['url']), q(source), q(state), q(r['discovered_at']), "datetime('now')")) + ") "
+        # 公開用理由(#434): 見送り系の終端だけ。spam 却下はコード+事実文、それ以外はコードのみ。
+        reason_code, reason_text = None, None
+        if state in ('rejected', 'blocked', 'failed'):
+            if r['spam_verdict'] == 'reject':
+                reason_code, reason_text = 'spam:' + (r['spam_kind'] or 'other'), r['spam_reason']
+            else:
+                reason_code = r['review_reason'] or r['reject_reason']
+        sql.append("INSERT INTO url_progress(identity_key,url,source,state,reason_code,reason_text,discovered_at,updated_at) VALUES(" + ','.join((
+            q(progress_key(r['url'])), q(r['url']), q(source), q(state),
+            q(reason_code) if reason_code else 'NULL', q(reason_text) if reason_text else 'NULL',
+            q(r['discovered_at']), "datetime('now')")) + ") "
             "ON CONFLICT(identity_key) DO UPDATE SET source=CASE WHEN url_progress.source='request' THEN 'request' ELSE excluded.source END, "
-            "state=CASE WHEN url_progress.state='published' THEN 'published' ELSE excluded.state END, updated_at=excluded.updated_at "
+            "state=CASE WHEN url_progress.state='published' THEN 'published' ELSE excluded.state END, "
+            "reason_code=excluded.reason_code, reason_text=excluded.reason_text, updated_at=excluded.updated_at "
             "WHERE (url_progress.state!='published' AND url_progress.state != excluded.state) "
             "OR (url_progress.source='discovered' AND excluded.source='request');")
     body = '\n'.join(sql) + '\n'

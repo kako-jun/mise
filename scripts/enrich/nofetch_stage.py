@@ -221,7 +221,7 @@ def material_statements(row, mat):
     guard = "WHERE identity_key=? AND EXISTS (SELECT 1 FROM url_progress WHERE identity_key=? AND state='blocked' AND updated_at=?)"
     return [("UPDATE url_candidates SET title=?, description=?, text_head=?, lang=?, material_source=?, reject_reason=NULL, "
              "state='fetched', updated_at=datetime('now') " + guard, [title, description, text_head, lang, source, k, k, at]),
-            ("UPDATE url_progress SET state='fetched', updated_at=datetime('now') WHERE identity_key=? AND state='blocked' AND updated_at=?",
+            ("UPDATE url_progress SET state='fetched', reason_code=NULL, reason_text=NULL, updated_at=datetime('now') WHERE identity_key=? AND state='blocked' AND updated_at=?",
              [k, at])]
 
 

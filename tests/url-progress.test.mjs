@@ -402,8 +402,8 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /class="note"/);
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
-  assert.match(screenHtml, /progress\.css\?v=11/);
-  assert.match(screenHtml, /progress\.js\?v=14/);
+  assert.match(screenHtml, /progress\.css\?v=12/);
+  assert.match(screenHtml, /progress\.js\?v=15/);
   // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
   assert.doesNotMatch(screenHtml, /右端の公開/);
   assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
@@ -678,4 +678,79 @@ test('nightly exporter splits a large frontier into bounded files without droppi
     assert.equal(new Set(seen).size, count);
     assert.deepEqual(new Set(seen), expected);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('GET /api/progress/detail returns the public reason and cat comments (#434)', async () => {
+  const db = fixture();
+  // 見送り行: 理由コード+記録文が返る。コメントは無い
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,reason_code,reason_text,updated_at) VALUES('spam.example','https://spam.example/','discovered','rejected','spam:advertising','Ad-like page.', '2026-11-24 00:00:00')").run();
+  const r1 = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fspam.example%2F')).json();
+  assert.equal(r1.state, 'rejected');
+  assert.equal(r1.reason_code, 'spam:advertising');
+  assert.equal(r1.reason_text, 'Ad-like page.');
+  assert.deepEqual(r1.comments, []);
+  // 掲載済み行: sites と結合して状態は published、猫コメント(公開表)が返る
+  site(db, 'pub2', 'https://pub2.example/');
+  db.prepare("INSERT INTO site_comments(site_id,cat,text_ja,text_en) VALUES('pub2','shiro','白猫の一言','Shiro says')").run();
+  db.prepare("INSERT INTO site_comments(site_id,cat,text_ja,text_en) VALUES('pub2','kuro','黒猫の一言',NULL)").run();
+  const r2 = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fpub2.example%2F')).json();
+  assert.equal(r2.state, 'published');
+  assert.equal(r2.reason_code, null);
+  assert.equal(r2.comments.length, 2);
+  assert.deepEqual(r2.comments.map(c => c.cat).sort(), ['kuro', 'shiro']);
+  // 理由の無い見送り行: code/text ともに null(表示側が「記録なし」を出す)
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('old.example','https://old.example/','discovered','blocked','2026-11-24 00:00:00')").run();
+  const r3 = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fold.example%2F')).json();
+  assert.equal(r3.state, 'blocked');
+  assert.equal(r3.reason_code, null);
+  assert.equal(r3.reason_text, null);
+  // 不正な指定
+  assert.equal((await api(db, '/api/progress/detail')).status, 400);
+  assert.equal((await api(db, '/api/progress/detail?url=https%3A%2F%2Fnone.example%2F')).status, 404);
+});
+
+test('reason codes map to visitor text and never leak raw codes (#434)', () => {
+  const js = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
+  const i0 = js.indexOf('// progress-groups:begin'), i1 = js.indexOf('// progress-groups:end');
+  const ctx = { window: {} }; ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(js.slice(i0, i1), ctx);
+  const P = ctx.__miseProgress;
+  assert.match(P.reasonTextOf('robots', 'ja'), /robots/);
+  assert.match(P.reasonTextOf('robots', 'en'), /robots/);
+  assert.match(P.reasonTextOf('http_404', 'ja'), /HTTP 404/);
+  assert.match(P.reasonTextOf('http_503', 'en'), /HTTP 503/);
+  assert.match(P.reasonTextOf('spam:parking', 'ja'), /スパム|広告/);
+  assert.match(P.reasonTextOf('deliberation:reject', 'ja'), /合議/);
+  assert.equal(P.reasonTextOf('some_internal_code', 'ja'), null);
+  assert.equal(P.reasonTextOf(null, 'ja'), null);
+  // 詳細の節が progress.js / css にあること
+  assert.match(js, /detail-reason/);
+  assert.match(js, /cat-comment/);
+  const css = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
+  assert.match(css, /\.comment-bubble\{/);
+});
+
+test('backfill_reasons.sql fills public reasons from the private table, idempotently (#434)', () => {
+  const db = fixture();
+  const ins = db.prepare("INSERT INTO url_progress(identity_key,url,source,state,reason_code,updated_at) VALUES(?,?,'discovered',?,?,'2026-11-24 00:00:00')");
+  ins.run('b1.example', 'https://b1.example/', 'blocked', null);
+  ins.run('r1.example', 'https://r1.example/', 'rejected', null);
+  ins.run('r2.example', 'https://r2.example/', 'rejected', 'http_404');   // 既に理由がある行は触らない
+  ins.run('f1.example', 'https://f1.example/', 'failed', null);
+  const cand = db.prepare("INSERT INTO url_candidates(identity_key,reject_reason,spam_verdict,spam_kind,spam_reason,review_reason) VALUES(?,?,?,?,?,?)");
+  cand.run('b1.example', 'robots', null, null, null, null);
+  cand.run('r1.example', null, 'reject', 'spam', 'Spammy page.', null);
+  cand.run('r2.example', 'dns', null, null, null, null);
+  cand.run('f1.example', null, null, null, null, 'judge_failed');
+  const sql = readFileSync(new URL('../scripts/progress/backfill_reasons.sql', import.meta.url), 'utf8');
+  db.exec(sql);
+  const got = Object.fromEntries(db.prepare('SELECT identity_key, reason_code, reason_text FROM url_progress').all().map(r => [r.identity_key, [r.reason_code, r.reason_text]]));
+  assert.deepEqual(got['b1.example'], ['robots', null]);
+  assert.deepEqual(got['r1.example'], ['spam:spam', 'Spammy page.']);
+  assert.deepEqual(got['r2.example'], ['http_404', null]);
+  assert.deepEqual(got['f1.example'], ['judge_failed', null]);
+  db.exec(sql);   // 冪等: 2回目も同じ
+  const again = Object.fromEntries(db.prepare('SELECT identity_key, reason_code FROM url_progress').all().map(r => [r.identity_key, r.reason_code]));
+  assert.deepEqual(again, { 'b1.example': 'robots', 'r1.example': 'spam:spam', 'r2.example': 'http_404', 'f1.example': 'judge_failed' });
 });

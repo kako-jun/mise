@@ -516,6 +516,18 @@ JUDGE_SQL = ("UPDATE url_candidates SET input_hash=?, origin=?, model=?, judged_
              "review_reason=?, site_name=?, updated_at=datetime('now') WHERE identity_key=? AND (review_state IS NULL OR review_state='')")
 # A row is claimed ('fetched' -> 'reviewing', compare-and-set) before any LLM call; every write below is guarded by 'reviewing'.
 PROGRESS_SQL = "UPDATE url_progress SET state=?, updated_at=datetime('now') WHERE identity_key=? AND state='reviewing'"
+# 公開用理由つきの遷移(#434)。url_progress.reason_code / reason_text は進捗画面の詳細に出る公開列で、
+# 見送りに決まった瞬間だけ理由を入れ、それ以外の遷移では NULL に戻す(古い理由を残さない)。
+PROGRESS_REASON_SQL = ("UPDATE url_progress SET state=?, reason_code=?, reason_text=?, updated_at=datetime('now') "
+                       "WHERE identity_key=? AND state='reviewing'")
+
+
+def public_reason(review_reason, spam_verdict=None, spam_kind=None, spam_reason=None):
+    """(reason_code, reason_text) for the public progress columns: only a rejection carries a reason.
+    text は spam 却下の事実文(spam_reason)だけ。それ以外はコードのみで、文言は表示側が作る。"""
+    if spam_verdict == "reject":
+        return "spam:" + str(spam_kind or "other"), spam_reason
+    return review_reason, None
 CLAIM_SQL = ("UPDATE url_progress SET state='reviewing', updated_at=datetime('now') WHERE identity_key=? AND "
              "(state='fetched' OR (state='reviewing' AND updated_at < datetime('now','-" + str(CLAIM_MINUTES) + " minutes') "
              "AND NOT EXISTS (SELECT 1 FROM url_candidates c WHERE c.identity_key=url_progress.identity_key AND c.review_state IS NOT NULL "
@@ -557,7 +569,9 @@ def judged_statements(row, cand, out, model, stamp, ctx):
               out["site_kind_reason"], out["site_scope"], out["confidence"], loc["country_code"], loc["region_code"],
               note, rs, stamp if rs in ("approved", "rejected") else None, out["freshness"], out["exempt"], out["rights"]["value"], why,
               out.get("site_name"), row["identity_key"]]
-    return [(JUDGE_SQL, params), (PROGRESS_SQL, [ps, row["identity_key"]])], ps
+    code, text = public_reason(why, out["spam"]["verdict"], out["spam"]["kind"], out["spam"]["reason"]) \
+        if ps == "rejected" else (None, None)
+    return [(JUDGE_SQL, params), (PROGRESS_REASON_SQL, [ps, code, text, row["identity_key"]])], ps
 
 
 def failure_statements(row, problem):
@@ -570,32 +584,38 @@ def failure_statements(row, problem):
     k = row["identity_key"]
     if final and "stop_reason=refusal" in problem:
         return [("UPDATE url_candidates SET notes=?, review_state='pending', review_reason='judge_refused', "
-                 "updated_at=datetime('now') " + guard, [note, k]), (PROGRESS_SQL, ["candidate", k])], "candidate"
+                 "updated_at=datetime('now') " + guard, [note, k]), (PROGRESS_REASON_SQL, ["candidate", None, None, k])], "candidate"
     sql = ("UPDATE url_candidates SET notes=?" + (", review_reason='judge_failed'" if final else "") +
            ", updated_at=datetime('now') " + guard)
-    return [(sql, [note, k]), (PROGRESS_SQL, ["failed" if final else "fetched", k])], ("failed" if final else "retry")
+    return [(sql, [note, k]), (PROGRESS_REASON_SQL, ["failed" if final else "fetched", "judge_failed" if final else None, None, k])], ("failed" if final else "retry")
 
 
 def unclaim_statements(row):
-    return [(PROGRESS_SQL, ["fetched", row["identity_key"]])]
+    return [(PROGRESS_REASON_SQL, ["fetched", None, None, row["identity_key"]])]
 
 
 # A row that already carries a review_state is NOT claimed: its move is deterministic and idempotent, guarded by 'fetched' only,
 # so a run that dies half way leaves it 'fetched' (never a 'reviewing' nobody picks up).
 MOVE_SQL = "UPDATE url_progress SET state=?, updated_at=datetime('now') WHERE identity_key=? AND state='fetched'"
+MOVE_REASON_SQL = ("UPDATE url_progress SET state=?, reason_code=?, reason_text=?, updated_at=datetime('now') "
+                   "WHERE identity_key=? AND state='fetched'")
 
 
 def transition_statements(row):
     """A row that already carries a review_state: no LLM, only the move (pending goes through the policy again)."""
     rs = row["review_state"]
     if rs in ("approved", "rejected"):
-        return [(MOVE_SQL, [rs, row["identity_key"]])]
+        code, text = public_reason(row.get("review_reason"), row.get("spam_verdict"), row.get("spam_kind"),
+                                   row.get("spam_reason")) if rs == "rejected" else (None, None)
+        return [(MOVE_REASON_SQL, [rs, code, text, row["identity_key"]])]
     nrs, why, ps = decide(dict(row, key=row["identity_key"]))
     stmts = []
     if nrs != "pending":
         stmts.append(("UPDATE url_candidates SET review_state=?, reviewed_at=?, review_reason=?, updated_at=datetime('now') "
                       "WHERE identity_key=? AND review_state='pending'", [nrs, now_iso(), why, row["identity_key"]]))
-    stmts.append((MOVE_SQL, [ps, row["identity_key"]]))
+    code, text = public_reason(why, row.get("spam_verdict"), row.get("spam_kind"), row.get("spam_reason")) \
+        if ps == "rejected" else (None, None)
+    stmts.append((MOVE_REASON_SQL, [ps, code, text, row["identity_key"]]))
     return stmts
 
 
@@ -669,7 +689,7 @@ def is_empty_content(row):
 def empty_fetched_statements(row, stamp):
     """A claimed ('reviewing') row that has no review_state yet."""
     k = row["identity_key"]
-    return [(EMPTY_CAND_SQL + "WHERE identity_key=? AND (review_state IS NULL OR review_state='')", [stamp, k]), (PROGRESS_SQL, ["rejected", k])]
+    return [(EMPTY_CAND_SQL + "WHERE identity_key=? AND (review_state IS NULL OR review_state='')", [stamp, k]), (PROGRESS_REASON_SQL, ["rejected", EMPTY_REASON, None, k])]
 
 
 def empty_pending_statements(row, stamp):
@@ -678,7 +698,7 @@ def empty_pending_statements(row, stamp):
     return [(EMPTY_CAND_SQL + "WHERE identity_key=? AND review_state='pending' AND EXISTS (SELECT 1 FROM url_progress WHERE identity_key=? AND state='candidate') "
              "AND NOT EXISTS (SELECT 1 FROM deliberations WHERE identity_key=? AND status='running' AND lease_until >= " + D1_NOW + ")",
              [stamp, k, k, k]),
-            ("UPDATE url_progress SET state='rejected', updated_at=datetime('now') WHERE identity_key=? AND state='candidate' AND EXISTS "
+            ("UPDATE url_progress SET state='rejected', reason_code='" + EMPTY_REASON + "', reason_text=NULL, updated_at=datetime('now') WHERE identity_key=? AND state='candidate' AND EXISTS "
              "(SELECT 1 FROM url_candidates WHERE identity_key=? AND review_state='rejected' AND review_reason='" + EMPTY_REASON + "')", [k, k])]
 
 
@@ -724,7 +744,7 @@ def backfill_empty_content(client, apply, log=print, page=100):
 REOPEN_SQL = [
     # one batch (= one transaction). 1: due rows go back to the fetch queue. 2: the review mark of every empty_content row that is back in
     # the fetch/judge flow is cleared (also rows the fetch stage already claimed, so a re-run picks up what a half done run left).
-    ("UPDATE url_progress SET state='discovered', updated_at=datetime('now') WHERE state='rejected' AND identity_key IN "
+    ("UPDATE url_progress SET state='discovered', reason_code=NULL, reason_text=NULL, updated_at=datetime('now') WHERE state='rejected' AND identity_key IN "
      "(SELECT identity_key FROM url_candidates WHERE review_reason='" + EMPTY_REASON + "' AND review_state='rejected' "
      "AND next_fetch_at<=" + D1_NOW + ")"),
     ("UPDATE url_candidates SET review_state=NULL, review_reason=NULL, reviewed_at=NULL, updated_at=datetime('now') "
@@ -966,19 +986,19 @@ def requalify(client, *, limit, apply, log=print, llm=None, budget_month=MONTHLY
             stmts = [("UPDATE url_candidates SET " + (sets + ", " if sets else "") + "review_state='approved', reviewed_at=?, review_reason='requalified', "
                       "notes=?, updated_at=datetime('now') WHERE identity_key=? AND EXISTS (SELECT 1 FROM url_progress WHERE identity_key=? AND state=?)",
                       list(over.values()) + [stamp, _strip_attempts(row.get("notes")), k, k, pstate]),
-                     ("UPDATE url_progress SET state='approved', updated_at=datetime('now') WHERE identity_key=? AND state=?", [k, pstate])]
+                     ("UPDATE url_progress SET state='approved', reason_code=NULL, reason_text=NULL, updated_at=datetime('now') WHERE identity_key=? AND state=?", [k, pstate])]
             stats["requalified"] += 1
         elif gate2 is None:                                      # fixed, but the policy says a human / the cats look: back to their queue with its own reason
             stmts = [("UPDATE url_candidates SET " + (sets + ", " if sets else "") + "review_state='pending', review_reason=?, notes=?, "
                       "updated_at=datetime('now') WHERE identity_key=? AND EXISTS (SELECT 1 FROM url_progress WHERE identity_key=? AND state=?)",
                       list(over.values()) + [why, _strip_attempts(row.get("notes")), k, k, pstate]),
-                     ("UPDATE url_progress SET state='candidate', updated_at=datetime('now') WHERE identity_key=? AND state=?", [k, pstate])]
+                     ("UPDATE url_progress SET state='candidate', reason_code=NULL, reason_text=NULL, updated_at=datetime('now') WHERE identity_key=? AND state=?", [k, pstate])]
             stats["requalified"] += 1
         else:
             stmts = [("UPDATE url_candidates SET review_state='pending', review_reason=?, notes=?, updated_at=datetime('now') WHERE identity_key=? "
                       "AND EXISTS (SELECT 1 FROM url_progress WHERE identity_key=? AND state=?)",
                       [gate2 or gate_now, f"requalify_attempts={n}; " + _strip_attempts(row.get("notes")), k, k, pstate]),
-                     ("UPDATE url_progress SET state='candidate', updated_at=datetime('now') WHERE identity_key=? AND state=?", [k, pstate])]
+                     ("UPDATE url_progress SET state='candidate', reason_code=NULL, reason_text=NULL, updated_at=datetime('now') WHERE identity_key=? AND state=?", [k, pstate])]
             stats["still_held"] += 1
         write(client, stmts)
         if stats["stopped"]:

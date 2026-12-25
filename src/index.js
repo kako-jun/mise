@@ -123,6 +123,26 @@ app.get('/api/progress', async c => {
     ORDER BY datetime(p.updated_at) DESC, p.identity_key LIMIT ? OFFSET ?`).bind(...values, limit, offset).all();
   return c.json({ results, total, counts, offset, limit });
 });
+// 進捗の行詳細(#434): 公開用理由(url_progress.reason_code / reason_text、0050)と、掲載済みサイトの
+// 猫の感想コメント(公開表 site_comments、0047)を返す。非公開の判定記録はここでも絶対に読まない
+// (読んでよいのは公開表だけ。tests が src/ を検査する)。合議は下の /api/council(公開投影)側が担う。
+app.get('/api/progress/detail', async c => {
+  const url = c.req.query('url') ?? '';
+  if (!url || url.length > 2048) return c.json({ error: 'invalid url' }, 400);
+  const row = await c.env.DB.prepare(`
+    SELECT p.reason_code AS reason_code, p.reason_text AS reason_text,
+      CASE WHEN s.id IS NOT NULL THEN 'published' ELSE p.state END AS state, s.id AS site_id
+    FROM url_progress p LEFT JOIN sites s ON s.id=(SELECT s2.id FROM sites s2 WHERE s2.progress_key=p.identity_key ORDER BY s2.registered_at DESC LIMIT 1)
+    WHERE p.url = ?`).bind(url).first();
+  if (!row) return c.json({ error: 'not found' }, 404);
+  let comments = [];
+  if (row.site_id) {
+    const { results } = await c.env.DB.prepare(
+      'SELECT cat, text_ja AS ja, text_en AS en FROM site_comments WHERE site_id = ?').bind(row.site_id).all();
+    comments = results;
+  }
+  return c.json({ state: row.state, reason_code: row.reason_code, reason_text: row.reason_text, comments });
+});
 // 審議コーナー(#53)の公開投影(council_posts、0046)。合議の内部記録は公開コードから絶対に読まない:
 // ここが読むのは、公開してよい項目だけを合議段の後段(council_stage)が写した表だけ。
 // 載るのは表示名・ホスト名・3 匹の猫の票と理由・決定・成人向け属性のみ(モデル名・申請者情報は投影されない)。

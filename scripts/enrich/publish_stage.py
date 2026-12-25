@@ -363,7 +363,7 @@ def media_and_state(p, new_site=True, found=None):
         # same as the old export: classify a listed site only while its flag is unknown (NULL); a set value is never overwritten.
         # The sites_media_adult_au trigger (0035) keeps the thumbnail job (eligible / excluded) in step.
         out.append((f"UPDATE sites SET adult_content=? WHERE adult_content IS NULL AND {match}", [p["adult"]] + mparams))
-    out.append((f"UPDATE url_progress SET state='published',updated_at=datetime('now') WHERE identity_key=? AND state='approved' "
+    out.append((f"UPDATE url_progress SET state='published',reason_code=NULL,reason_text=NULL,updated_at=datetime('now') WHERE identity_key=? AND state='approved' "
                 f"AND EXISTS (SELECT 1 FROM sites WHERE {match})", [p["identity_key"]] + mparams))
     return out
 
@@ -372,7 +372,7 @@ def hold_statements(identity_key, reason):
     """Back to 'candidate' with a reason; review_state goes to 'pending' so the approve step does not re-approve it unseen."""
     return [("UPDATE url_candidates SET review_reason=?,review_state='pending',updated_at=datetime('now') WHERE identity_key=? "
              "AND EXISTS (SELECT 1 FROM url_progress WHERE identity_key=? AND state='approved')", [reason, identity_key, identity_key]),
-            ("UPDATE url_progress SET state='candidate',updated_at=datetime('now') WHERE identity_key=? AND state='approved'", [identity_key])]
+            ("UPDATE url_progress SET state='candidate',reason_code=NULL,reason_text=NULL,updated_at=datetime('now') WHERE identity_key=? AND state='approved'", [identity_key])]
 
 
 def existing_site(client, p):

@@ -72,6 +72,10 @@ def prog(d1, key):
     return d1.one('SELECT state FROM url_progress WHERE identity_key=?', (key + '/',))[0]
 
 
+def prog_reason(d1, key):
+    return d1.one('SELECT reason_code FROM url_progress WHERE identity_key=?', (key + '/',))[0]
+
+
 def cand(d1, key):
     return d1.db.execute('SELECT review_state, review_reason FROM url_candidates WHERE identity_key=?', (key + '/',)).fetchone()
 
@@ -107,6 +111,7 @@ class Deliberate(unittest.TestCase):
         self.assertEqual(r['rejected'], 1)
         self.assertEqual(prog(self.d1, 'bad.example.jp'), 'rejected')
         self.assertEqual(tuple(cand(self.d1, 'bad.example.jp')), ('rejected', 'deliberation:reject'))
+        self.assertEqual(prog_reason(self.d1, 'bad.example.jp'), 'deliberation:reject')   # 公開用理由(#434)
 
     def test_two_one_approve_needs_shiro_to_approve_too(self):
         add(self.d1, 'x.example.jp')
