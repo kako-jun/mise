@@ -74,13 +74,15 @@ td.url{overflow-wrap:anywhere}
 .chip.is-on .d-prep{background:#d7f0f3}
 .chip.is-on .d-live{background:#7bd79b}
 .chip.is-on .d-skip{background:#fff}
-/* 常時表示は検索だけ。発見元と画像フィルタは「くわしい絞り込み」に畳む(キーワード検索より下は全部畳む)。絞り込みは即時反映でボタンは持たない */
+/* 常時表示は状態チップだけ。キーワード検索・発見元・画像フィルタ・クリアは全部「くわしい絞り込み」に畳む。絞り込みは即時反映でボタンは持たない */
 .filter-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.filter-row .advanced{flex:1 1 100%}
 .filters label,.pager label{display:flex;align-items:center;gap:6px}
 .filters input,.filters select,.pager input,.pager select{padding:6px 8px;border:1px solid #94b5be;border-radius:6px;background:rgba(255,255,255,.94);color:#12272c;font:inherit;box-sizing:border-box}
 .filter-row .search input{width:min(34vw,360px);min-width:220px}
 .advanced summary{cursor:pointer;color:#075364;padding:6px 4px}
 .advanced label{margin-top:6px}
+.advanced .quiet{display:block;margin-top:8px}
 .filter-row .quiet{margin-left:auto}
 .filters .quiet{background:transparent;border-color:transparent;color:inherit}
 .filters .quiet:hover{background:rgba(8,123,144,.14)}
@@ -164,9 +166,8 @@ html[data-theme="dark"] .desc-label{color:#c6cecb}
 .col-media{width:118px}
 }
 
-@media(max-width:700px){main{padding:8px 8px 16px}.filter-row .search{flex:1 1 100%}.filter-row .search input{width:100%;min-width:0}.filter-row .quiet{margin-left:0}
-/* 折りたたみはスマホでは行いっぱいに開き、中の絞り込みは1行に1つ・全幅でそろえる(中途半端な折り返しにしない) */
-.filter-row .advanced{flex:1 1 100%}
+@media(max-width:700px){main{padding:8px 8px 16px}.filter-row .search{flex:1 1 100%}.filter-row .search input{width:100%;min-width:0}
+/* 折りたたみの中の絞り込みはスマホでは1行に1つ・全幅でそろえる(中途半端な折り返しにしない) */
 .advanced summary{padding:10px 4px}
 .advanced label{width:100%}
 .advanced select{flex:1;min-width:0}

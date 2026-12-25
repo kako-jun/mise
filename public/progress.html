@@ -56,12 +56,12 @@ window.__miseLogo = () => { const l = [...document.querySelectorAll('.logo span'
       <button type="button" class="chip" data-group="skip"><span class="dot d-skip" aria-hidden="true"></span><span data-ja="見送り" data-en="Passed over">Passed over</span> <span class="chip-n"></span></button>
     </div>
     <div class="filter-row">
-      <label class="search"><span class="visually-hidden" data-ja="検索" data-en="Search">Search</span><input id="query" type="search" maxlength="100" placeholder="URL, name, or description" data-ja-placeholder="URL・サイト名・説明" data-en-placeholder="URL, name, or description"></label>
       <details class="advanced"><summary data-ja="くわしい絞り込み" data-en="More filters">More filters</summary>
+        <label class="search"><span class="visually-hidden" data-ja="検索" data-en="Search">Search</span><input id="query" type="search" maxlength="100" placeholder="URL, name, or description" data-ja-placeholder="URL・サイト名・説明" data-en-placeholder="URL, name, or description"></label>
         <label><span data-ja="発見元" data-en="Source">Source</span><select id="source"><option value="all" data-ja="すべて" data-en="All">All</option><option value="discovered" data-ja="自動発見" data-en="Discovered">Discovered</option><option value="request" data-ja="ユーザー申請" data-en="User request">User request</option></select></label>
         <label><span data-ja="画像" data-en="Media">Media</span><select id="missing"><option value="all" data-ja="すべて" data-en="All">All</option><option value="favicon" data-ja="ファビコン未収集" data-en="Missing favicon">Missing favicon</option><option value="thumbnail" data-ja="サムネイル未収集" data-en="Missing thumbnail">Missing thumbnail</option><option value="media" data-ja="画像どちらか未収集" data-en="Missing either">Missing either</option></select></label>
+        <button id="clear-filters" type="button" class="quiet" data-ja="クリア" data-en="Clear">Clear</button>
       </details>
-      <button id="clear-filters" type="button" class="quiet" data-ja="クリア" data-en="Clear">Clear</button>
     </div>
   </form>
   <div id="summary" class="summary" aria-live="polite"></div>

@@ -496,7 +496,7 @@ test('progress screen uses visitor chips, badges and a 6-column table (#416)', a
   const screenHtml = readFileSync(new URL('../public/progress.html', import.meta.url), 'utf8');
   const screenJs = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
   const screenCss = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
-  // 段階の10択セレクトと「絞り込む」ボタンは廃止し、状態チップ5つ+検索は常時表示、発見元と画像は折りたたみ
+  // 段階の10択セレクトと「絞り込む」ボタンは廃止し、常時表示は状態チップ5つだけ、検索・発見元・画像・クリアは折りたたみ
   assert.doesNotMatch(screenHtml, /id="state"/);
   assert.doesNotMatch(screenHtml, /type="submit"/);
   assert.doesNotMatch(screenJs, /stateSelect/);
@@ -504,12 +504,19 @@ test('progress screen uses visitor chips, badges and a 6-column table (#416)', a
   assert.match(screenHtml, /class="stage-chips"/);
   assert.match(screenHtml, /<details class="advanced">/);
   assert.match(screenHtml, /id="missing"/);
-  // キーワード検索より下の要素は全部「くわしい絞り込み」に畳む(#432): 発見元も画像も details の中だけにあり、外には無い
+  // キーワード検索以下は全部「くわしい絞り込み」に畳む(#432): 検索も発見元も画像もクリアも details の中だけにあり、外には無い
   const advancedBlock = screenHtml.slice(screenHtml.indexOf('<details class="advanced">'), screenHtml.indexOf('</details>'));
+  assert.match(advancedBlock, /id="query"/);
   assert.match(advancedBlock, /id="source"/);
   assert.match(advancedBlock, /id="missing"/);
+  assert.match(advancedBlock, /id="clear-filters"/);
   assert.doesNotMatch(screenHtml.slice(0, screenHtml.indexOf('<details class="advanced">')), /id="source"/);
-  // 折りたたみ内の絞り込みが効いた状態で開いたら、最初だけ自動で開く
+  assert.doesNotMatch(screenHtml.slice(0, screenHtml.indexOf('<details class="advanced">')), /id="query"/);
+  assert.doesNotMatch(screenHtml.slice(0, screenHtml.indexOf('<details class="advanced">')), /id="clear-filters"/);
+  // 各 ID は文書全体でちょうど1回だけ(details の後ろに重複を置いても検出できるように)
+  for (const id of ['query', 'source', 'missing', 'clear-filters']) assert.equal(screenHtml.split(`id="${id}"`).length - 1, 1, `id="${id}" は1回だけ`);
+  // 折りたたみ内の絞り込みが効いた状態で開いたら、最初だけ自動で開く(キーワード検索も含む)
+  assert.match(screenJs, /filters\.q !== ''/);
   assert.match(screenJs, /filters\.source !== 'all'/);
   assert.match(screenJs, /filters\.missing !== 'all'/);
   // スマホ幅ではページャーを改行させず1行に収める(#432)
