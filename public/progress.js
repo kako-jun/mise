@@ -81,8 +81,8 @@
     pageSize = validLimits.includes(lim) ? lim : 50;
     page = Math.max(1, Math.min(Math.floor(1000000 / pageSize) + 1, Math.trunc(Number(p.get('page')) || 1)));
     syncForm();
-    // 画像フィルタが効いた状態で開いたら、畳んだ中身が見えるよう最初だけ開いておく(以後の開閉は利用者に任せる)。
-    if (advanced && filters.missing !== 'all') advanced.open = true;
+    // 折りたたみ内の絞り込み(発見元・画像)が効いた状態で開いたら、畳んだ中身が見えるよう最初だけ開いておく(以後の開閉は利用者に任せる)。
+    if (advanced && (filters.missing !== 'all' || filters.source !== 'all')) advanced.open = true;
   }
   function syncForm() {
     queryInput.value = filters.q; sourceSelect.value = filters.source; missingSelect.value = filters.missing;

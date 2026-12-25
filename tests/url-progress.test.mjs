@@ -165,6 +165,35 @@ test('GET /api/progress returns per-state counts that ignore the state filter it
   assert.equal(body.counts.approved, 1); assert.equal(body.counts.reviewing, 0);
 });
 
+test('GET /api/progress total is the sum of counts for every state selection (#431)', async () => {
+  const db = fixture();
+  site(db, 'pub', 'https://pub.example/');
+  const ins = db.prepare('INSERT INTO url_progress(identity_key,url,source,state) VALUES(?,?,?,?)');
+  ins.run('rev.example', 'https://rev.example/', 'discovered', 'reviewing');
+  ins.run('app.example', 'https://app.example/', 'request', 'approved');
+  ins.run('can.example', 'https://can.example/', 'discovered', 'candidate');
+  ins.run('rej.example', 'https://rej.example/', 'discovered', 'rejected');
+  ins.run('blk.example', 'https://blk.example/', 'discovered', 'blocked');
+  // どのグループを選んでも、total は counts の該当状態の合算と一致する(重い COUNT を別に実行しない)
+  for (const [qs, states] of [['', null], ['?state=published', ['published']], ['?state=reviewing,approved', ['reviewing', 'approved']], ['?state=discovered,queued,fetched,candidate', ['discovered', 'queued', 'fetched', 'candidate']], ['?state=rejected,failed,blocked', ['rejected', 'failed', 'blocked']]]) {
+    const body = await (await api(db, `/api/progress${qs}`)).json();
+    const sum = states ? states.reduce((n, s) => n + body.counts[s], 0) : Object.values(body.counts).reduce((n, v) => n + v, 0);
+    assert.equal(body.total, sum, qs || '(all)');
+    assert.equal(body.results.length, Math.min(sum, 50), qs || '(all)');
+  }
+});
+
+test('GET /api/progress orders by datetime even when updated_at formats are mixed (#431)', async () => {
+  const db = fixture();
+  const ins = db.prepare('INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES(?,?,?,?,?)');
+  // 文字列の辞書順では T 区切りが空白区切りより後ろに来てしまうが、datetime の意味では同じ日付なら時刻で決まる
+  ins.run('a.example', 'https://a.example/', 'discovered', 'fetched', '2026-11-24T01:00:00.000Z');
+  ins.run('b.example', 'https://b.example/', 'discovered', 'fetched', '2026-11-24 02:00:00');
+  ins.run('c.example', 'https://c.example/', 'discovered', 'fetched', '2026-11-24T03:00:00.000Z');
+  const body = await (await api(db, '/api/progress?state=fetched')).json();
+  assert.deepEqual(body.results.map(r => r.url), ['https://c.example/', 'https://b.example/', 'https://a.example/']);
+});
+
 test('GET /api/progress counts also respect the missing-media filter (#416)', async () => {
   const db = fixture();
   site(db, 'both', 'https://both.example/');
@@ -346,8 +375,8 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /class="note"/);
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
-  assert.match(screenHtml, /progress\.css\?v=10/);
-  assert.match(screenHtml, /progress\.js\?v=13/);
+  assert.match(screenHtml, /progress\.css\?v=11/);
+  assert.match(screenHtml, /progress\.js\?v=14/);
   // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
   assert.doesNotMatch(screenHtml, /右端の公開/);
   assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
@@ -440,7 +469,7 @@ test('progress screen uses visitor chips, badges and a 6-column table (#416)', a
   const screenHtml = readFileSync(new URL('../public/progress.html', import.meta.url), 'utf8');
   const screenJs = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
   const screenCss = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
-  // 段階の10択セレクトと「絞り込む」ボタンは廃止し、状態チップ5つ+検索/発見元の横1行+画像は折りたたみ
+  // 段階の10択セレクトと「絞り込む」ボタンは廃止し、状態チップ5つ+検索は常時表示、発見元と画像は折りたたみ
   assert.doesNotMatch(screenHtml, /id="state"/);
   assert.doesNotMatch(screenHtml, /type="submit"/);
   assert.doesNotMatch(screenJs, /stateSelect/);
@@ -448,6 +477,16 @@ test('progress screen uses visitor chips, badges and a 6-column table (#416)', a
   assert.match(screenHtml, /class="stage-chips"/);
   assert.match(screenHtml, /<details class="advanced">/);
   assert.match(screenHtml, /id="missing"/);
+  // キーワード検索より下の要素は全部「くわしい絞り込み」に畳む(#432): 発見元も画像も details の中だけにあり、外には無い
+  const advancedBlock = screenHtml.slice(screenHtml.indexOf('<details class="advanced">'), screenHtml.indexOf('</details>'));
+  assert.match(advancedBlock, /id="source"/);
+  assert.match(advancedBlock, /id="missing"/);
+  assert.doesNotMatch(screenHtml.slice(0, screenHtml.indexOf('<details class="advanced">')), /id="source"/);
+  // 折りたたみ内の絞り込みが効いた状態で開いたら、最初だけ自動で開く
+  assert.match(screenJs, /filters\.source !== 'all'/);
+  assert.match(screenJs, /filters\.missing !== 'all'/);
+  // スマホ幅ではページャーを改行させず1行に収める(#432)
+  assert.match(screenCss, /\.pager\{flex-wrap:nowrap/);
   // チップの文言(日英): All / Preparing / In review / Published / Passed over
   for (const en of ['All', 'Preparing', 'In review', 'Published', 'Passed over']) assert.match(screenHtml, new RegExp(`data-en="${en}"`));
   for (const ja of ['すべて', '準備中', '審査中', '掲載済み', '見送り']) assert.match(screenHtml, new RegExp(`data-ja="${ja}"`));

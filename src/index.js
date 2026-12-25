@@ -91,6 +91,24 @@ app.get('/api/progress', async c => {
   const where = [...baseWhere], values = [...baseValues];
   if (stateList) { where.push(`(CASE WHEN s.id IS NOT NULL THEN 'published' ELSE p.state END) IN (${stateList.map(() => '?').join(',')})`); values.push(...stateList); }
   const filterSql = ` WHERE ${where.join(' AND ')}`;
+  // 状態別件数(#416): 進捗画面のチップに件数を併記するための、内部状態ごとの件数。
+  // q・発見元・画像の絞り込みは効かせるが、state 絞り込み自体は数え分けの軸なので効かせない。
+  // 検索語も画像の絞り込みも無い通常の表示では、掲載済みかどうかは sites の有無だけで決まるため、
+  // 結合でなく EXISTS で数える(索引探査だけになり、重い結合の走査を避けられる。#431)。
+  const counts = Object.fromEntries(states.map(s => [s, 0]));
+  const { results: countRows } = (!q && missing === 'all')
+    ? await c.env.DB.prepare(`
+      SELECT CASE WHEN EXISTS(SELECT 1 FROM sites s WHERE s.progress_key=p.identity_key) THEN 'published' ELSE p.state END AS state, COUNT(*) AS n
+      FROM url_progress p${baseFilterSql}
+      GROUP BY 1`).bind(...baseValues).all()
+    : await c.env.DB.prepare(`
+      SELECT CASE WHEN s.id IS NOT NULL THEN 'published' ELSE p.state END AS state, COUNT(*) AS n
+      ${from}${baseFilterSql}
+      GROUP BY 1`).bind(...baseValues).all();
+  for (const row of countRows) if (row.state in counts) counts[row.state] = row.n;
+  // 合計は状態別件数の合算と一致する(counts は state を除く同じ条件で数えている)ため、
+  // 結合つきの COUNT を別に実行しない(#431: 1リクエストあたりの重い走査を1回減らす)。
+  const total = stateList ? stateList.reduce((n, s) => n + counts[s], 0) : Object.values(counts).reduce((n, v) => n + v, 0);
   const { results } = await c.env.DB.prepare(`
     SELECT p.url AS url, s.name AS name, s.description_ja AS description_ja, s.description_en AS description_en,
       (SELECT COUNT(*) FROM site_tags t WHERE t.site_id=s.id) AS tags_count,
@@ -103,16 +121,7 @@ app.get('/api/progress', async c => {
       p.source AS source, p.request_type AS request_type, p.request_status AS request_status, p.updated_at AS updated_at
     ${from}${filterSql}
     ORDER BY datetime(p.updated_at) DESC, p.identity_key LIMIT ? OFFSET ?`).bind(...values, limit, offset).all();
-  const total = await c.env.DB.prepare(`SELECT COUNT(*) AS total ${from}${filterSql}`).bind(...values).first();
-  // 状態別件数(#416): 進捗画面のチップに件数を併記するための、内部状態ごとの件数。
-  // q・発見元・画像の絞り込みは効かせるが、state 絞り込み自体は数え分けの軸なので効かせない。
-  const counts = Object.fromEntries(states.map(s => [s, 0]));
-  const { results: countRows } = await c.env.DB.prepare(`
-    SELECT CASE WHEN s.id IS NOT NULL THEN 'published' ELSE p.state END AS state, COUNT(*) AS n
-    ${from}${baseFilterSql}
-    GROUP BY 1`).bind(...baseValues).all();
-  for (const row of countRows) if (row.state in counts) counts[row.state] = row.n;
-  return c.json({ results, total: total.total, counts, offset, limit });
+  return c.json({ results, total, counts, offset, limit });
 });
 // 審議コーナー(#53)の公開投影(council_posts、0046)。合議の内部記録は公開コードから絶対に読まない:
 // ここが読むのは、公開してよい項目だけを合議段の後段(council_stage)が写した表だけ。

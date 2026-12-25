@@ -74,7 +74,7 @@ td.url{overflow-wrap:anywhere}
 .chip.is-on .d-prep{background:#d7f0f3}
 .chip.is-on .d-live{background:#7bd79b}
 .chip.is-on .d-skip{background:#fff}
-/* 検索と発見元は横1行。画像フィルタは「くわしい絞り込み」に畳む。絞り込みは即時反映でボタンは持たない */
+/* 常時表示は検索だけ。発見元と画像フィルタは「くわしい絞り込み」に畳む(キーワード検索より下は全部畳む)。絞り込みは即時反映でボタンは持たない */
 .filter-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
 .filters label,.pager label{display:flex;align-items:center;gap:6px}
 .filters input,.filters select,.pager input,.pager select{padding:6px 8px;border:1px solid #94b5be;border-radius:6px;background:rgba(255,255,255,.94);color:#12272c;font:inherit;box-sizing:border-box}
@@ -164,7 +164,19 @@ html[data-theme="dark"] .desc-label{color:#c6cecb}
 .col-media{width:118px}
 }
 
-@media(max-width:700px){main{padding:8px 8px 16px}.filter-row .search{flex:1 1 100%}.filter-row .search input{width:100%;min-width:0}.filter-row .quiet{margin-left:0}.pager{gap:5px}.pager .page-size{margin-left:0}.pager button{padding-inline:8px}.council-cats{grid-template-columns:1fr}
+@media(max-width:700px){main{padding:8px 8px 16px}.filter-row .search{flex:1 1 100%}.filter-row .search input{width:100%;min-width:0}.filter-row .quiet{margin-left:0}
+/* 折りたたみはスマホでは行いっぱいに開き、中の絞り込みは1行に1つ・全幅でそろえる(中途半端な折り返しにしない) */
+.filter-row .advanced{flex:1 1 100%}
+.advanced summary{padding:10px 4px}
+.advanced label{width:100%}
+.advanced select{flex:1;min-width:0}
+/* ページャーはスマホでは改行せず1行に収め、横幅いっぱいに広げて使う(#432)。ページ番号欄は桁数に要る分だけに詰める */
+.pager{flex-wrap:nowrap;gap:4px;justify-content:space-between;font-size:.86em}
+.pager label{gap:4px;flex:none}
+.pager button{padding-inline:6px;min-height:38px;flex:none;white-space:nowrap}
+.pager .page-input{width:3.2em;min-height:38px}
+.pager select{min-height:38px}
+.pager .page-size{margin-left:0}.council-cats{grid-template-columns:1fr}
 /* スマホでは横スクロール前提にしない(#53): 表は1行=1カードに積み上げ、列見出しは各セルの data-label で出す。審議の詳細も電話幅に収める */
 .table-wrap{overflow:visible;border:0;border-radius:0}
 table,tbody{display:block;min-width:0;width:auto;table-layout:auto}
