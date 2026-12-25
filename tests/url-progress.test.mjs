@@ -183,6 +183,33 @@ test('GET /api/progress total is the sum of counts for every state selection (#4
   }
 });
 
+test('GET /api/progress counts agree between the EXISTS path and the JOIN path (#431)', async () => {
+  const db = fixture();
+  // 同一 identity に sites が2行(正規化で一致する別URL・登録日違い)
+  site(db, 'pub-a', 'https://pub.example/', '説明A');
+  db.prepare('INSERT INTO sites(id,url,name,description_ja,description_en,registered_at,progress_key) VALUES(?,?,?,?,?,?,?)')
+    .run('pub-b', 'https://pub.example', 'サイトB', '説明B', 'Description B', '2026-11-25T00:00:00Z', 'pub.example/');
+  // state='published' だが sites が無い行(CASE は p.state 側に倒れる)
+  const ins = db.prepare('INSERT INTO url_progress(identity_key,url,source,state) VALUES(?,?,?,?)');
+  ins.run('ghost.example', 'https://ghost.example/', 'discovered', 'published');
+  ins.run('rev.example', 'https://rev.example/', 'request', 'reviewing');
+  // 除外される collision 行
+  ins.run('#collision#x', 'https://x.example/', 'discovered', 'candidate');
+  // 既定(検索・画像条件なし=EXISTS 形式)と、URL に必ず当たる検索語つき(結合形式)で counts と total が一致する
+  const plain = await (await api(db, '/api/progress')).json();
+  const joined = await (await api(db, '/api/progress?q=https://')).json();
+  assert.deepEqual(joined.counts, plain.counts);
+  assert.equal(joined.total, plain.total);
+  assert.equal(plain.counts.published, 2); // pub(2行でも1件)+ ghost(p.state='published')
+  assert.equal(plain.counts.reviewing, 1);
+  assert.equal(plain.counts.candidate, 0); // collision 行は数えない
+  // 発見元の絞り込みを併用しても両形式で一致する
+  const plainSrc = await (await api(db, '/api/progress?source=request')).json();
+  const joinedSrc = await (await api(db, '/api/progress?source=request&q=https://')).json();
+  assert.deepEqual(joinedSrc.counts, plainSrc.counts);
+  assert.equal(plainSrc.counts.reviewing, 1);
+});
+
 test('GET /api/progress orders by datetime even when updated_at formats are mixed (#431)', async () => {
   const db = fixture();
   const ins = db.prepare('INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES(?,?,?,?,?)');
