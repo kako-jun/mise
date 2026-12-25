@@ -175,6 +175,9 @@ html[data-theme="dark"] .desc-label{color:#c6cecb}
 .pager label{gap:4px;flex:none}
 .pager button{padding-inline:5px;min-height:38px;min-width:24px;flex:none;white-space:nowrap}
 .pager .page-input{width:3.4em;padding-inline:4px;min-height:38px}
+/* ページ番号欄のスピンボタンは幅を食って桁を隠すので出さない(増減はボタンと直接入力で足りる) */
+.pager .page-input{-moz-appearance:textfield;appearance:textfield}
+.pager .page-input::-webkit-outer-spin-button,.pager .page-input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .pager select{min-height:38px;padding-inline:4px}
 .pager .page-size{margin-left:0}.council-cats{grid-template-columns:1fr}
 /* スマホでは横スクロール前提にしない(#53): 表は1行=1カードに積み上げ、列見出しは各セルの data-label で出す。審議の詳細も電話幅に収める */
@@ -194,8 +197,10 @@ tbody tr:last-child{margin-bottom:0}}
 @media(max-width:380px){
 .pager{font-size:.8em;gap:2px}
 .pager span[data-ja="ページ"],.pager .page-size span{display:none}
+.pager button{padding-inline:3px}
+.pager label{gap:2px}
 .pager .page-input{width:3.3em}
-.pager .page-size select{width:4.4em}
+.pager .page-size select{width:4.8em}
 }
 html[data-theme="dark"] .site-row{border-color:#3d6674}
 @media(max-width:700px){html[data-theme="dark"] .site-row td[data-label]::before{color:#c6cecb}html[data-theme="dark"] .detail-row td{border-color:#2a4550}}
