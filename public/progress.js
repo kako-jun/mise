@@ -97,7 +97,54 @@
     if (code.startsWith('exception:')) return lang === 'ja' ? '処理中にエラーが起きたため、終えられませんでした' : 'Processing ended with an error';
     return null;
   };
-  window.__miseProgress = { validStates, groups, validGroups, groupOfState, badgeOf, resolveGroup, summarizeCounts, descFullHtml, reasonTextOf };
+  // 一覧の行に最初から出す分(#434): 合議の票と理由・猫の感想コメント・見送りの理由を、詳細を
+  // 開かなくても行の中で見せる。データが無い行には何も出さない(「記録なし」等の文言は詳細側だけ)。
+  // 詳細側(合議カード・吹き出し)とは別物の、地の文の小さな表示にする。理由・コメントは詳細と
+  // 同じく最大2行で省略し、全文は詳細で出す。
+  const catHeads = [
+    { key:'shiro', ja:'白猫', en:'White cat' },
+    { key:'kuro', ja:'黒猫', en:'Black cat' },
+    { key:'yomogi', ja:'よもぎ猫', en:'Yomogi cat' },
+  ];
+  const voteLabels = { approve:['承認','Approve'], hold:['保留','Hold'], reject:['却下','Reject'] };
+  const catIconTag = key => `<img src="/cat-icon-${key}.png" alt="" width="18" height="18">`;
+  // 合議の一覧表示: 猫ごとに アイコン+票+理由(2行まで)。決定・会議中は見出しで一言だけ添える。
+  const inlineCouncilHtml = (post, lang) => {
+    if (!post) return '';
+    const i = lang === 'ja' ? 0 : 1;
+    const cats = catHeads.map(cat => {
+      const vote = post[`${cat.key}_vote`], reason = post[`${cat.key}_reason`];
+      if (!vote && !reason) return '';
+      return `<div class="inline-cat"><span class="inline-cat-head">${catIconTag(cat.key)}<span class="inline-vote ${vote ? `vote-${esc(vote)}` : ''}">${vote ? esc((voteLabels[vote] || [])[i] || vote) : '—'}</span></span>` +
+        (reason ? `<span class="inline-text clamp">${esc(reason)}</span>` : '') + `</div>`;
+    }).join('');
+    if (!cats) return '';
+    const head = post.status === 'meeting' ? (lang === 'ja' ? '合議（会議中）' : 'Council (in deliberation)')
+      : post.decision === 'approve' ? (lang === 'ja' ? '合議（承認）' : 'Council (approved)')
+      : post.decision === 'reject' ? (lang === 'ja' ? '合議（却下）' : 'Council (rejected)')
+      : (lang === 'ja' ? '合議' : 'Council');
+    return `<div class="row-council"><span class="row-note-head">${head}</span>${cats}</div>`;
+  };
+  // 猫の感想コメントの一覧表示: 詳細の吹き出しとは別物として、地の文で猫名+本文(2行まで)。
+  const inlineCommentsHtml = (comments, lang) => {
+    const byCat = new Map((comments || []).map(cm => [cm.cat, cm]));
+    const items = catHeads.filter(cat => byCat.has(cat.key)).map(cat => {
+      const cm = byCat.get(cat.key);
+      const text = lang === 'en' ? (cm.en || cm.ja) : cm.ja;
+      return text ? `<p class="inline-comment">${catIconTag(cat.key)}<span class="inline-text"><b>${esc(cat[lang === 'ja' ? 'ja' : 'en'])}</b> <span class="clamp">${esc(text)}</span></span></p>` : '';
+    }).join('');
+    return items ? `<div class="row-comments">${items}</div>` : '';
+  };
+  // 見送りの理由の一覧表示: 詳細と同じ写像(reasonTextOf)と記録文を使う。理由が無い行には出さない。
+  const inlineReasonHtml = (x, lang) => {
+    if (!x || !groups.skip.includes(x.state)) return '';
+    const mapped = reasonTextOf(x.reason_code, lang), text = x.reason_text || null;
+    if (!mapped && !text) return '';
+    return `<div class="row-reason"><span class="row-note-head">${lang === 'ja' ? '判定の理由' : 'Why this outcome'}</span>` +
+      (mapped ? `<span class="inline-text">${esc(mapped)}</span>` : '') +
+      (text ? `<span class="inline-text clamp">${esc(text)}</span>` : '') + `</div>`;
+  };
+  window.__miseProgress = { validStates, groups, validGroups, groupOfState, badgeOf, resolveGroup, summarizeCounts, descFullHtml, reasonTextOf, inlineCouncilHtml, inlineCommentsHtml, inlineReasonHtml };
 // progress-groups:end
   const groupLabels = lang === 'ja' ? {all:'すべて', prep:'準備中', review:'審査中', live:'掲載済み', skip:'見送り'} : {all:'All', prep:'Preparing', review:'In review', live:'Published', skip:'Passed over'};
   let total = 0, page = 1, pageSize = 50, loadSeq = 0;
@@ -197,8 +244,10 @@
           ? [x.tags_count > 0 ? `${lang === 'ja' ? 'タグ' : 'Tags'} ${x.tags_count}${lang === 'ja' ? '件' : ''}` : '', x.categories_count > 0 ? `${lang === 'ja' ? 'カテゴリ' : 'Categories'} ${x.categories_count}${lang === 'ja' ? '件' : ''}` : ''].filter(Boolean).join('<br>')
           : `<span class="wait">${lang === 'ja' ? 'これから付けます' : 'Not added yet'}</span>`;
         const request = x.request_type ? `<span class="src-sub">${esc(kinds[x.request_type] || '')}${lang === 'ja' ? '申請・' : ' request · '}${esc(statuses[x.request_status] || '')}</span>` : '';
+        // 合議・猫コメント・見送り理由は一覧の行に最初から出す(#434)。データが無い行には何も足さない。
+        const notes = inlineCouncilHtml(x.council, lang) + inlineCommentsHtml(x.comments, lang) + inlineReasonHtml(x, lang);
         return `<tr class="site-row" data-url="${esc(x.url)}" tabindex="0" role="button" aria-expanded="false" aria-controls="progress-detail-${i}" aria-label="${lang === 'ja' ? `${esc(x.url)} の審議の詳細` : `Deliberation details for ${esc(x.url)}`}"><td data-label="${esc(L(0))}"><span class="badge b-${badgeClass}">${badgeLabel}</span></td>`+
-          `<td class="url"><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a><span class="src-sub">${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</span>${request}</td>`+
+          `<td class="url"><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a><span class="src-sub">${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</span>${request}${notes}</td>`+
           `<td data-label="${esc(L(2))}" class="desc">${desc(x.description_ja)}</td><td data-label="${esc(L(3))}" class="desc">${desc(x.description_en)}</td>`+
           `<td data-label="${esc(L(4))}">${tagsCell}</td>`+
           `<td data-label="${esc(L(5))}">${media}</td></tr>`;

@@ -118,9 +118,44 @@ app.get('/api/progress', async c => {
       (SELECT state FROM site_media_jobs mj WHERE mj.site_id=s.id AND mj.kind='favicon') AS favicon_state,
       (SELECT state FROM site_media_jobs mj WHERE mj.site_id=s.id AND mj.kind='thumbnail') AS thumbnail_state,
       CASE WHEN s.id IS NOT NULL THEN 'published' ELSE p.state END AS state,
-      p.source AS source, p.request_type AS request_type, p.request_status AS request_status, p.updated_at AS updated_at
+      p.source AS source, p.request_type AS request_type, p.request_status AS request_status, p.updated_at AS updated_at,
+      p.identity_key AS identity_key, s.id AS site_id,
+      p.reason_code AS reason_code, p.reason_text AS reason_text
     ${from}${filterSql}
     ORDER BY datetime(p.updated_at) DESC, p.identity_key LIMIT ? OFFSET ?`).bind(...values, limit, offset).all();
+  // 一覧の行に最初から出す分(#434): 合議(council_posts)・猫の感想コメント(site_comments)・判定の理由
+  // (url_progress の理由列。上の SELECT で同行から取る)は、このページの行分だけを主キーの IN で引く。
+  // 行ごとの個別取得(N+1)はしない。どちらも公開表だけを読む(詳細 API と同じ境界)。
+  // 合議は主キー identity_key、コメントは主キー (site_id, cat) の前方一致で引けるため、読む行数は
+  // ページ行数 (+コメントは最大3倍) で収まる。
+  const keys = results.map(r => r.identity_key);
+  const councilByKey = new Map();
+  if (keys.length) {
+    const { results: posts } = await c.env.DB.prepare(`
+      SELECT identity_key, status, decision,
+        shiro_vote, shiro_reason, kuro_vote, kuro_reason, yomogi_vote, yomogi_reason,
+        adult, decided_at
+      FROM council_posts WHERE identity_key IN (${keys.map(() => '?').join(',')})`).bind(...keys).all();
+    // identity_key は行との対応付け専用で、応答の合議オブジェクトには含めない。
+    for (const post of posts) { const k = post.identity_key; delete post.identity_key; councilByKey.set(k, post); }
+  }
+  const siteIds = [...new Set(results.map(r => r.site_id).filter(Boolean))];
+  const commentsBySite = new Map();
+  if (siteIds.length) {
+    const { results: comments } = await c.env.DB.prepare(`
+      SELECT site_id, cat, text_ja AS ja, text_en AS en
+      FROM site_comments WHERE site_id IN (${siteIds.map(() => '?').join(',')})`).bind(...siteIds).all();
+    for (const cm of comments) {
+      if (!commentsBySite.has(cm.site_id)) commentsBySite.set(cm.site_id, []);
+      commentsBySite.get(cm.site_id).push({ cat: cm.cat, ja: cm.ja, en: cm.en });
+    }
+  }
+  for (const r of results) {
+    r.council = councilByKey.get(r.identity_key) ?? null;
+    r.comments = r.site_id ? (commentsBySite.get(r.site_id) ?? []) : [];
+    delete r.identity_key;
+    delete r.site_id;
+  }
   return c.json({ results, total, counts, offset, limit });
 });
 // 進捗の行詳細(#434): 公開用理由(url_progress.reason_code / reason_text、0050)と、掲載済みサイトの

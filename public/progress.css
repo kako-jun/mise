@@ -140,6 +140,19 @@ td.url{overflow-wrap:anywhere}
 .comment-cat{font-weight:700;margin-right:.5em}
 html[data-theme="dark"] .comment-bubble{background:#0d2a38}
 html[data-theme="dark"] .reason-text,html[data-theme="dark"] .reason-none{color:#c6cecb}
+/* 一覧の行に最初から出す合議・コメント・理由(#434): 詳細のカード・吹き出しとは別物の、
+   URL 欄の中の小さな地の文にする。データが無い行には何も出ない(文言も足さない) */
+.row-council,.row-comments,.row-reason{margin-top:7px;padding-top:6px;border-top:1px dashed #b9c0c2;font-size:.9em}
+.row-note-head{display:block;font-weight:700;font-size:.88em;color:#555;margin-bottom:3px}
+.inline-cat{display:flex;gap:6px;align-items:flex-start;margin:3px 0}
+.inline-cat-head{display:flex;gap:4px;align-items:center;flex:none}
+.inline-cat-head img,.inline-comment img{flex:none;display:block}
+.inline-vote{display:inline-block;padding:0 8px;border:1px solid #b9c0c2;border-radius:999px;font-size:.88em;white-space:nowrap}
+.inline-text{min-width:0}
+.inline-comment{display:flex;gap:6px;align-items:flex-start;margin:3px 0}
+html[data-theme="dark"] .row-council,html[data-theme="dark"] .row-comments,html[data-theme="dark"] .row-reason{border-top-color:#2a4550}
+html[data-theme="dark"] .row-note-head{color:#c6cecb}
+html[data-theme="dark"] .inline-vote{border-color:#3d6674}
 
 html[data-theme="dark"] .table-wrap{border-color:#3d6674}
 html[data-theme="dark"] th,html[data-theme="dark"] td{border-bottom-color:#2a4550}
