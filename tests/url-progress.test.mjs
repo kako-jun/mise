@@ -402,8 +402,8 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /class="note"/);
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
-  assert.match(screenHtml, /progress\.css\?v=13/);
-  assert.match(screenHtml, /progress\.js\?v=16/);
+  assert.match(screenHtml, /progress\.css\?v=14/);
+  assert.match(screenHtml, /progress\.js\?v=17/);
   // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
   assert.doesNotMatch(screenHtml, /右端の公開/);
   assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
@@ -852,6 +852,10 @@ test('inline list notes render council, comments and skip reasons only when data
   assert.match(council, /row-council/);
   assert.match(council, /合議（却下）/);
   assert.match(council, /理由&lt;&gt;&amp;/);
+  // 猫名もテキストで出す(アイコンだけに依存しない)
+  assert.match(council, /白猫/);
+  assert.match(council, /黒猫/);
+  assert.match(council, /inline-text clamp/);
   assert.equal(P.inlineCouncilHtml(null, 'ja'), '');
   assert.equal(P.inlineCouncilHtml({ status: 'decided', decision: null }, 'ja'), '');
   const comments = P.inlineCommentsHtml([{ cat: 'kuro', ja: '黒の一言', en: null }], 'ja');
@@ -859,6 +863,10 @@ test('inline list notes render council, comments and skip reasons only when data
   assert.match(comments, /黒猫/);
   assert.match(comments, /黒の一言/);
   assert.match(P.inlineCommentsHtml([{ cat: 'shiro', ja: '白', en: 'White' }], 'en'), /White/);
+  // JA が無く EN だけあるコメントは EN に倒して出す(一覧から消さない)
+  assert.match(P.inlineCommentsHtml([{ cat: 'shiro', ja: null, en: 'Only English' }], 'ja'), /Only English/);
+  // コメント本文の特殊文字はエスケープする
+  assert.match(P.inlineCommentsHtml([{ cat: 'shiro', ja: '<b>太字</b>', en: null }], 'ja'), /&lt;b&gt;太字&lt;\/b&gt;/);
   assert.equal(P.inlineCommentsHtml([], 'ja'), '');
   assert.equal(P.inlineCommentsHtml(null, 'ja'), '');
   // 見送りの理由は、見送り状態で理由があるときだけ出す(詳細と違い「記録なし」は一覧に出さない)
@@ -867,11 +875,34 @@ test('inline list notes render council, comments and skip reasons only when data
   assert.match(reason, /判定の理由/);
   assert.match(reason, /noindex/);
   assert.match(P.inlineReasonHtml({ state: 'failed', reason_code: null, reason_text: '事実文' }, 'ja'), /事実文/);
+  // 記録文の特殊文字はエスケープする
+  assert.match(P.inlineReasonHtml({ state: 'failed', reason_code: null, reason_text: '<script>' }, 'ja'), /&lt;script&gt;/);
   assert.equal(P.inlineReasonHtml({ state: 'rejected', reason_code: null, reason_text: null }, 'ja'), '');
   assert.equal(P.inlineReasonHtml({ state: 'blocked', reason_code: 'unknown_code', reason_text: null }, 'ja'), '');
   assert.equal(P.inlineReasonHtml({ state: 'reviewing', reason_code: 'noindex', reason_text: null }, 'ja'), '');
-  // 一覧表示のスタイルが css にあること
+  // 一覧表示のスタイルが css にあること(ダーク側の上書きも含む)
   const css = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
   assert.match(css, /\.row-council,/);
   assert.match(css, /\.inline-vote\{/);
+  assert.match(css, /html\[data-theme="dark"\] \.row-council/);
+});
+
+test('GET /api/progress inline data stays on its own page rows and empty pages are safe (#434)', async () => {
+  const db = fixture();
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('council.example','https://council.example/','discovered','reviewing','2026-11-24 05:00:00')").run();
+  db.prepare(`INSERT INTO council_posts(identity_key,url,host,name,status,decision,shiro_vote,shiro_reason,kuro_vote,kuro_reason,yomogi_vote,yomogi_reason,adult,decided_at,source_hash,updated_at)
+    VALUES('council.example','https://council.example/','council.example',NULL,'meeting',NULL,'hold','様子見',NULL,NULL,NULL,NULL,'no',NULL,'hash','2026-11-24 05:00:00')`).run();
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('plain.example','https://plain.example/','discovered','fetched','2026-11-24 03:00:00')").run();
+  // 1ページ目(新しい順で合議の行)には合議が付き、2ページ目の行には混入しない
+  const page1 = await (await api(db, '/api/progress?limit=1&offset=0')).json();
+  assert.equal(page1.results[0].url, 'https://council.example/');
+  assert.equal(page1.results[0].council.shiro_vote, 'hold');
+  const page2 = await (await api(db, '/api/progress?limit=1&offset=1')).json();
+  assert.equal(page2.results[0].url, 'https://plain.example/');
+  assert.equal(page2.results[0].council, null);
+  assert.deepEqual(page2.results[0].comments, []);
+  // 範囲外のページは 200 で空
+  const res = await api(db, '/api/progress?limit=50&offset=1000');
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).results, []);
 });

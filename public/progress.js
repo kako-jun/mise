@@ -99,8 +99,8 @@
   };
   // 一覧の行に最初から出す分(#434): 合議の票と理由・猫の感想コメント・見送りの理由を、詳細を
   // 開かなくても行の中で見せる。データが無い行には何も出さない(「記録なし」等の文言は詳細側だけ)。
-  // 詳細側(合議カード・吹き出し)とは別物の、地の文の小さな表示にする。理由・コメントは詳細と
-  // 同じく最大2行で省略し、全文は詳細で出す。
+  // 詳細側(合議カード・吹き出し)とは別物の、地の文の小さな表示にする。合議の理由・コメント・
+  // 理由の記録文は最大2行で省略して全文は詳細で出す(理由の写像文は短い固定文なのでそのまま出す)。
   const catHeads = [
     { key:'shiro', ja:'白猫', en:'White cat' },
     { key:'kuro', ja:'黒猫', en:'Black cat' },
@@ -115,7 +115,7 @@
     const cats = catHeads.map(cat => {
       const vote = post[`${cat.key}_vote`], reason = post[`${cat.key}_reason`];
       if (!vote && !reason) return '';
-      return `<div class="inline-cat"><span class="inline-cat-head">${catIconTag(cat.key)}<span class="inline-vote ${vote ? `vote-${esc(vote)}` : ''}">${vote ? esc((voteLabels[vote] || [])[i] || vote) : '—'}</span></span>` +
+      return `<div class="inline-cat"><span class="inline-cat-head">${catIconTag(cat.key)}<b>${esc(cat[lang === 'ja' ? 'ja' : 'en'])}</b><span class="inline-vote ${vote ? `vote-${esc(vote)}` : ''}">${vote ? esc((voteLabels[vote] || [])[i] || vote) : '—'}</span></span>` +
         (reason ? `<span class="inline-text clamp">${esc(reason)}</span>` : '') + `</div>`;
     }).join('');
     if (!cats) return '';
@@ -130,7 +130,7 @@
     const byCat = new Map((comments || []).map(cm => [cm.cat, cm]));
     const items = catHeads.filter(cat => byCat.has(cat.key)).map(cat => {
       const cm = byCat.get(cat.key);
-      const text = lang === 'en' ? (cm.en || cm.ja) : cm.ja;
+      const text = lang === 'en' ? (cm.en || cm.ja) : (cm.ja || cm.en);
       return text ? `<p class="inline-comment">${catIconTag(cat.key)}<span class="inline-text"><b>${esc(cat[lang === 'ja' ? 'ja' : 'en'])}</b> <span class="clamp">${esc(text)}</span></span></p>` : '';
     }).join('');
     return items ? `<div class="row-comments">${items}</div>` : '';

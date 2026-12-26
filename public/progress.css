@@ -120,6 +120,8 @@ td.url{overflow-wrap:anywhere}
 .council-icon img{display:block;width:100%;height:100%}
 .council-view{margin-left:.5em;color:#555;font-size:.85em;font-weight:400}
 .council-vote{display:inline-block;margin:0;padding:1px 10px;border:1px solid #b9c0c2;border-radius:999px}
+/* 一覧側の票ピル(#434): .vote-* の票色(この後ろに並ぶ)が枠色にも効くよう、票色クラスより前に置く */
+.inline-vote{display:inline-block;padding:0 8px;border:1px solid #b9c0c2;border-radius:999px;font-size:.88em;white-space:nowrap}
 .vote-approve{color:#177245;border-color:#177245}
 .vote-hold{color:#9a6a00;border-color:#9a6a00}
 .vote-reject{color:#b3261e;border-color:#b3261e}
@@ -147,7 +149,6 @@ html[data-theme="dark"] .reason-text,html[data-theme="dark"] .reason-none{color:
 .inline-cat{display:flex;gap:6px;align-items:flex-start;margin:3px 0}
 .inline-cat-head{display:flex;gap:4px;align-items:center;flex:none}
 .inline-cat-head img,.inline-comment img{flex:none;display:block}
-.inline-vote{display:inline-block;padding:0 8px;border:1px solid #b9c0c2;border-radius:999px;font-size:.88em;white-space:nowrap}
 .inline-text{min-width:0}
 .inline-comment{display:flex;gap:6px;align-items:flex-start;margin:3px 0}
 html[data-theme="dark"] .row-council,html[data-theme="dark"] .row-comments,html[data-theme="dark"] .row-reason{border-top-color:#2a4550}
