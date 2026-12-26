@@ -885,6 +885,12 @@ test('inline list notes render council, comments and skip reasons only when data
   assert.match(css, /\.row-council,/);
   assert.match(css, /\.inline-vote\{/);
   assert.match(css, /html\[data-theme="dark"\] \.row-council/);
+  // 票ピルの枠色は、同特異度で後置の .vote-* に決まる並びが要る(ライト・ダークとも)。
+  // .inline-vote を .vote-* の後ろへ戻す回帰をここで落とす。
+  const iv = css.indexOf('.inline-vote{'), va = css.indexOf('.vote-approve{');
+  assert.ok(iv !== -1 && va !== -1 && iv < va, 'inline-vote must come before vote colors');
+  const div = css.indexOf('html[data-theme="dark"] .inline-vote{'), dva = css.indexOf('html[data-theme="dark"] .vote-approve{');
+  assert.ok(div !== -1 && dva !== -1 && div < dva, 'dark vote colors must come after the dark inline-vote override');
 });
 
 test('GET /api/progress inline data stays on its own page rows and empty pages are safe (#434)', async () => {
