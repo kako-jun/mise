@@ -5,7 +5,7 @@
 対象は **2026-11-24 確定の現行方式**（正本は本番 D1/R2 のみ、ローカル台帳方式は停止、D1 駆動の継続収集）:
 
 - 発見は `scripts/discover_online.py` が本番 D1 の `url_progress` へ直接入れる（[nightly.md の「URL 発見ランナー」](nightly.md#url-発見ランナー本番-d1-へ直接)）。
-- 取得・取得しない段（#305）・判定・合議・再資格化・掲載は `scripts/enrich_online.py` の段（fetch / nofetch / judge / deliberate / requalify / publish）が本番 D1 だけを正本として進める（[enrich.md](enrich.md)）。
+- 取得・取得しない段（#305）・判定・合議・再資格化・掲載・審議の公開投影は `scripts/enrich_online.py` の段（fetch / nofetch / judge / deliberate / requalify / publish / council）が本番 D1 だけを正本として進める（[enrich.md](enrich.md)）。council は最後の段で、合議の決着を公開表 `council_posts` へ写す（LLM 不要・冪等）。**`--stages` を明示して起動するときは council を必ず含める**（既定は全段。落とすと収集は進むのに公開投影だけが止まり、審議コーナーと進捗詳細の合議表示が古いままになる。2026-12-26 に実際に `council_posts` が 0 件のまま止まっていた）。
 - 画像は D1 の `site_media_jobs` キュー + R2（[nightly.md の「画像キュー（D1/R2）」](nightly.md#画像キューd1r2)）。
 - 旧方式の文書の位置づけ: [nightly.md](nightly.md) の前半（`scripts/nightly.py` / `scripts/continuous.py`、`var/` のローカル台帳・frontier・`var/nightly/<date>/` の成果物・朝の確認手順・cron 登録）は**旧方式の記録**で、現行運用の手順としては使わない。同じファイル内の「画像キュー（D1/R2）」「URL 発見ランナー」の節だけが現行でも有効。[jobs.md](jobs.md) は鍵・LLM 予算・巡回作法の正本、[usage-guard.md](usage-guard.md) は使用量ガードの正本、[deploy.md](deploy.md) はデプロイ・migration・個別データ投入の戻し方の正本で、この文書と重複させない。
 
@@ -113,6 +113,7 @@ SELECT COALESCE(CASE WHEN json_valid(c.categories) AND json_type(c.categories)='
 |---|---|
 | `failed` / `blocked` の急増 | (2) の理由別と `url_candidates.last_error` の分布 |
 | `discovered` が減らない | 段が回っているか（(1) の `last_updated`）と `enrich_online.py` の停止条件（予算・異常ガード） |
+| 審議コーナー（`/api/council`）が 0 件・古いまま | council 段が回っているか（起動の `--stages` に council が入っているか。既定は全段） |
 | lease が残り続ける | (7) の件数・(7b) の lease 行（期限と owner）と、対象 worker / ランナーの生存（[nightly.md の画像キュー](nightly.md#画像キューd1r2)） |
 | 費用が上限に近い | (6) の `reserve` 残（未精算は障害の兆候）と tune の月の上限 |
 | 整合チェック error | `scripts/llm/integrity.py` の検査定義。放置したまま apply しない |
