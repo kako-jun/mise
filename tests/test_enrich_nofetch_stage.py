@@ -86,6 +86,7 @@ class FakeD1:
         self.db = sqlite3.connect(':memory:')
         self.db.row_factory = sqlite3.Row
         self.db.execute(PROGRESS_DDL)
+        self.db.executescript((ROOT / 'migrations' / '0050_url_progress_reason.sql').read_text(encoding='utf-8'))   # 公開用理由列(#434)
         self.db.executescript(CAND_DDL)
         self.db.executescript(SITE_NAME_SQL)
         self.db.executescript(MATERIAL_SQL)

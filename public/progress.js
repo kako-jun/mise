@@ -51,7 +51,100 @@
     const pairs = item ? [[labels[0], item.description_ja], [labels[1], item.description_en]].filter(([, t]) => t) : [];
     return pairs.length ? `<div class="desc-full">${pairs.map(([label, text]) => `<p class="desc-line"><span class="desc-label">${esc(label)}</span>${esc(text)}</p>`).join('')}</div>` : '';
   };
-  window.__miseProgress = { validStates, groups, validGroups, groupOfState, badgeOf, resolveGroup, summarizeCounts, descFullHtml };
+  // 判定理由コード → 来訪者向け文言(#434)。url_progress.reason_code(短コード)を変換する。
+  // 内部コードをそのまま出さない。写像に無いコードは null(表示側は記録文か「記録なし」に倒す)。
+  const reasonTexts = {
+    robots: ['サイト側の robots 設定で、自動でのアクセスが許可されませんでした', "The site's robots settings do not allow automated access"],
+    robots_disallowed: ['サイト側の robots 設定で、自動でのアクセスが許可されませんでした', "The site's robots settings do not allow automated access"],
+    robots_unavailable: ['サイトの robots.txt を取得できず、確認を終えられませんでした', "The site's robots.txt could not be fetched"],
+    dns: ['ドメインの名前解決ができず、サイトにたどり着けませんでした', 'The domain name could not be resolved'],
+    dns_nxdomain: ['ドメインの名前解決ができず、サイトにたどり着けませんでした', 'The domain name could not be resolved'],
+    connect: ['サイトに接続できませんでした', 'The site could not be reached'],
+    protocol: ['サイトとの通信がうまくいかず、ページを取得できませんでした', 'Communication with the site failed'],
+    no_response: ['サイトから応答がありませんでした', 'The site did not respond'],
+    too_many_redirects: ['リダイレクトが繰り返され、ページにたどり着けませんでした', 'Too many redirects to reach the page'],
+    noindex: ['サイト側が掲載を拒否する設定（noindex）のため、見送りました', 'The site opts out of being listed (noindex)'],
+    parking_or_default_page: ['独自の内容がまだ無いページ（初期ページ・駐車ページ）のため、見送りました', 'No original content yet (a default or parked page)'],
+    not_html: ['ページが HTML ではなかったため、内容を確認できませんでした', 'The page was not HTML'],
+    ssrf_blocked: ['安全確認の都合で、ページを取得できませんでした', 'Fetching was stopped by a safety check'],
+    invalid_host: ['URL のホスト名が正しくなかったため、取得できませんでした', 'The host name of the URL was not valid'],
+    platform_page: ['大手サービスの中のお店・利用者のページのため、見送りました', 'A shop or user page inside a large platform'],
+    redirect_offsite: ['トップページが別のサイトへ転送されるため、見送りました', 'The top page redirects to a different site'],
+    bad_port: ['通常でないポート番号の URL のため、取得できませんでした', 'The URL uses a non-standard port'],
+    bad_url: ['URL の形が正しくなかったため、取得できませんでした', 'The URL was malformed'],
+    not_jp: ['日本のサイトを集める範囲に合わなかったため、見送りました', 'Outside the scope of Japanese sites being collected'],
+    government: ['官公庁のサイトは別の台帳で扱うため、ここには載せません', 'Government sites are kept in a separate roster'],
+    shared_service_user: ['共有サービス上の利用者ページのため、見送りました', 'A user page on a shared service'],
+    spam_like_name: ['量産ドメインの形と判断したため、見送りました', 'The domain name looked mass-produced'],
+    empty_content: ['ページの本文が無く、内容を確認できませんでした', 'The page had no readable content'],
+    no_description: ['紹介文を作る材料が本文に無かったため、見送りました', 'Not enough material on the page to write a description'],
+    not_pass: ['掲載の基準を満たさなかったため、見送りました', 'It did not meet the listing criteria'],
+    judge_failed: ['自動判定が繰り返し失敗したため、処理を終えられませんでした', 'Automated review failed repeatedly'],
+    judge_refused: ['自動判定が回答できなかったため、人の確認待ちになりました', 'Automated review could not answer; waiting for a human'],
+    suspect_spam: ['スパムの疑いが残ったため、見送りました', 'It remained suspected of being spam'],
+    stale_individual: ['個人サイトの更新が長く止まっていると判断したため、見送りました', 'A personal site judged long inactive'],
+    'deliberation:reject': ['3匹の猫の合議の結果、見送りになりました', 'The council of the three cats decided not to list it'],
+  };
+  const reasonTextOf = (code, lang) => {
+    if (!code) return null;
+    const i = lang === 'ja' ? 0 : 1;
+    if (reasonTexts[code]) return reasonTexts[code][i];
+    const http = /^http_(\d{3})$/.exec(code);
+    if (http) return lang === 'ja' ? `サイトがエラーを返しました（HTTP ${http[1]}）` : `The site returned an error (HTTP ${http[1]})`;
+    if (code.startsWith('spam:')) return lang === 'ja' ? '広告やスパムと判断されたため、見送りました' : 'Judged to be advertising or spam';
+    if (code.startsWith('gate:') || code.startsWith('quality:')) return lang === 'ja' ? '掲載前の品質確認で基準に届かなかったため、見送りました' : 'It fell short in the pre-listing quality check';
+    if (code.startsWith('deliberation:')) return lang === 'ja' ? '3匹の猫の合議の結果です' : 'Decided by the council of the three cats';
+    if (code.startsWith('exception:')) return lang === 'ja' ? '処理中にエラーが起きたため、終えられませんでした' : 'Processing ended with an error';
+    return null;
+  };
+  // 一覧の行に最初から出す分(#434): 合議の票と理由・猫の感想コメント・見送りの理由を、詳細を
+  // 開かなくても行の中で見せる。データが無い行には何も出さない(「記録なし」等の文言は詳細側だけ)。
+  // 詳細側(合議カード・吹き出し)とは別物の、地の文の小さな表示にする。合議の理由・コメント・
+  // 理由の記録文は最大2行で省略して全文は詳細で出す(理由の写像文は短い固定文なのでそのまま出す)。
+  const catHeads = [
+    { key:'shiro', ja:'白猫', en:'White cat' },
+    { key:'kuro', ja:'黒猫', en:'Black cat' },
+    { key:'yomogi', ja:'よもぎ猫', en:'Yomogi cat' },
+  ];
+  const voteLabels = { approve:['承認','Approve'], hold:['保留','Hold'], reject:['却下','Reject'] };
+  const catIconTag = key => `<img src="/cat-icon-${key}.png" alt="" width="18" height="18">`;
+  // 合議の一覧表示: 猫ごとに アイコン+票+理由(2行まで)。決定・会議中は見出しで一言だけ添える。
+  const inlineCouncilHtml = (post, lang) => {
+    if (!post) return '';
+    const i = lang === 'ja' ? 0 : 1;
+    const cats = catHeads.map(cat => {
+      const vote = post[`${cat.key}_vote`], reason = post[`${cat.key}_reason`];
+      if (!vote && !reason) return '';
+      return `<div class="inline-cat"><span class="inline-cat-head">${catIconTag(cat.key)}<b>${esc(cat[lang === 'ja' ? 'ja' : 'en'])}</b><span class="inline-vote ${vote ? `vote-${esc(vote)}` : ''}">${vote ? esc((voteLabels[vote] || [])[i] || vote) : '—'}</span></span>` +
+        (reason ? `<span class="inline-text clamp">${esc(reason)}</span>` : '') + `</div>`;
+    }).join('');
+    if (!cats) return '';
+    const head = post.status === 'meeting' ? (lang === 'ja' ? '合議（会議中）' : 'Council (in deliberation)')
+      : post.decision === 'approve' ? (lang === 'ja' ? '合議（承認）' : 'Council (approved)')
+      : post.decision === 'reject' ? (lang === 'ja' ? '合議（却下）' : 'Council (rejected)')
+      : (lang === 'ja' ? '合議' : 'Council');
+    return `<div class="row-council"><span class="row-note-head">${head}</span>${cats}</div>`;
+  };
+  // 猫の感想コメントの一覧表示: 詳細の吹き出しとは別物として、地の文で猫名+本文(2行まで)。
+  const inlineCommentsHtml = (comments, lang) => {
+    const byCat = new Map((comments || []).map(cm => [cm.cat, cm]));
+    const items = catHeads.filter(cat => byCat.has(cat.key)).map(cat => {
+      const cm = byCat.get(cat.key);
+      const text = lang === 'en' ? (cm.en || cm.ja) : (cm.ja || cm.en);
+      return text ? `<p class="inline-comment">${catIconTag(cat.key)}<span class="inline-text"><b>${esc(cat[lang === 'ja' ? 'ja' : 'en'])}</b> <span class="clamp">${esc(text)}</span></span></p>` : '';
+    }).join('');
+    return items ? `<div class="row-comments">${items}</div>` : '';
+  };
+  // 見送りの理由の一覧表示: 詳細と同じ写像(reasonTextOf)と記録文を使う。理由が無い行には出さない。
+  const inlineReasonHtml = (x, lang) => {
+    if (!x || !groups.skip.includes(x.state)) return '';
+    const mapped = reasonTextOf(x.reason_code, lang), text = x.reason_text || null;
+    if (!mapped && !text) return '';
+    return `<div class="row-reason"><span class="row-note-head">${lang === 'ja' ? '判定の理由' : 'Why this outcome'}</span>` +
+      (mapped ? `<span class="inline-text">${esc(mapped)}</span>` : '') +
+      (text ? `<span class="inline-text clamp">${esc(text)}</span>` : '') + `</div>`;
+  };
+  window.__miseProgress = { validStates, groups, validGroups, groupOfState, badgeOf, resolveGroup, summarizeCounts, descFullHtml, reasonTextOf, inlineCouncilHtml, inlineCommentsHtml, inlineReasonHtml };
 // progress-groups:end
   const groupLabels = lang === 'ja' ? {all:'すべて', prep:'準備中', review:'審査中', live:'掲載済み', skip:'見送り'} : {all:'All', prep:'Preparing', review:'In review', live:'Published', skip:'Passed over'};
   let total = 0, page = 1, pageSize = 50, loadSeq = 0;
@@ -151,8 +244,10 @@
           ? [x.tags_count > 0 ? `${lang === 'ja' ? 'タグ' : 'Tags'} ${x.tags_count}${lang === 'ja' ? '件' : ''}` : '', x.categories_count > 0 ? `${lang === 'ja' ? 'カテゴリ' : 'Categories'} ${x.categories_count}${lang === 'ja' ? '件' : ''}` : ''].filter(Boolean).join('<br>')
           : `<span class="wait">${lang === 'ja' ? 'これから付けます' : 'Not added yet'}</span>`;
         const request = x.request_type ? `<span class="src-sub">${esc(kinds[x.request_type] || '')}${lang === 'ja' ? '申請・' : ' request · '}${esc(statuses[x.request_status] || '')}</span>` : '';
+        // 合議・猫コメント・見送り理由は一覧の行に最初から出す(#434)。データが無い行には何も足さない。
+        const notes = inlineCouncilHtml(x.council, lang) + inlineCommentsHtml(x.comments, lang) + inlineReasonHtml(x, lang);
         return `<tr class="site-row" data-url="${esc(x.url)}" tabindex="0" role="button" aria-expanded="false" aria-controls="progress-detail-${i}" aria-label="${lang === 'ja' ? `${esc(x.url)} の審議の詳細` : `Deliberation details for ${esc(x.url)}`}"><td data-label="${esc(L(0))}"><span class="badge b-${badgeClass}">${badgeLabel}</span></td>`+
-          `<td class="url"><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a><span class="src-sub">${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</span>${request}</td>`+
+          `<td class="url"><a href="${esc(x.url)}" rel="nofollow noopener" target="_blank">${esc(x.url)}</a><span class="src-sub">${x.source === 'request' ? (lang === 'ja' ? 'ユーザー申請' : 'User request') : (lang === 'ja' ? '自動発見' : 'Discovered')}</span>${request}${notes}</td>`+
           `<td data-label="${esc(L(2))}" class="desc">${desc(x.description_ja)}</td><td data-label="${esc(L(3))}" class="desc">${desc(x.description_en)}</td>`+
           `<td data-label="${esc(L(4))}">${tagsCell}</td>`+
           `<td data-label="${esc(L(5))}">${media}</td></tr>`;
@@ -203,6 +298,45 @@
     }
     return councilCache.get(url);
   }
+  // 行詳細(#434): 判定理由と猫の感想コメントは /api/progress/detail(公開表だけ)から取る。結果は URL ごとに覚える。
+  const detailCache = new Map();
+  async function fetchDetail(url) {
+    if (!detailCache.has(url)) {
+      detailCache.set(url, (async () => {
+        const r = await fetch(`/api/progress/detail?url=${encodeURIComponent(url)}`);
+        if (!r.ok) throw new Error();
+        return r.json();
+      })());
+    }
+    return detailCache.get(url);
+  }
+  // 判定理由の節: 見送り(却下・失敗・ブロック)では必ず出し、理由が無ければ「記録なし」と正直に出す。
+  // それ以外の状態では、理由がある行だけ出す。記録文(reason_text)は判定時の事実文をそのまま添える。
+  function reasonHtml(d) {
+    const mapped = reasonTextOf(d.reason_code, lang), text = d.reason_text || null;
+    if (!groups.skip.includes(d.state) && !mapped && !text) return '';
+    const head = lang === 'ja' ? '判定の理由' : 'Why this outcome';
+    if (!mapped && !text) {
+      // コードはあるのに写像が無い場合は「記録なし」とは言わない(記録自体はある)。
+      const none = d.reason_code
+        ? (lang === 'ja' ? '理由は記録されていますが、この画面では表示できません。' : 'A reason is recorded, but it cannot be shown here.')
+        : (lang === 'ja' ? 'この行には理由の記録がありません（理由が記録されるようになる前からの行です）。' : 'No reason was recorded for this row (it predates reason recording).');
+      return `<section class="detail-reason"><h3>${head}</h3><p class="reason-none">${none}</p></section>`;
+    }
+    return `<section class="detail-reason"><h3>${head}</h3>` +
+      (mapped ? `<p class="reason-main">${esc(mapped)}</p>` : '') +
+      (text ? `<p class="reason-text">${esc(text)}</p>` : '') + `</section>`;
+  }
+  // 猫の感想コメント(#307)の節: 合議(票と理由)とは別物なので、吹き出しの見た目で区別する。
+  function commentsHtml(d) {
+    const byCat = new Map((d.comments || []).map(cm => [cm.cat, cm]));
+    const items = councilCats.filter(cat => byCat.has(cat.key)).map(cat => {
+      const cm = byCat.get(cat.key);
+      const text = lang === 'en' ? (cm.en || cm.ja) : cm.ja;
+      return `<div class="cat-comment"><span class="council-icon">${catIconImg(cat.key)}</span><p class="comment-bubble"><span class="comment-cat">${esc(cat.name)}</span>${esc(text)}</p></div>`;
+    }).join('');
+    return items ? `<section class="detail-comments"><h3>${lang === 'ja' ? '3匹の猫のコメント' : 'Comments from the three cats'}</h3>${items}</section>` : '';
+  }
   async function toggleDetail(row) {
     const next = row.nextElementSibling;
     if (next && next.classList.contains('detail-row')) { next.remove(); row.setAttribute('aria-expanded', 'false'); return; }
@@ -212,11 +346,14 @@
     if (controls) detail.id = controls;
     // 説明は一覧では最大2行に省略するので、全文はここで出す(#416)。
     const descHtml = descFullHtml(rowsByUrl.get(row.dataset.url), [L(2), L(3)]);
-    detail.innerHTML = `<td colspan="6">${descHtml}<div class="council-box">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</div></td>`;
+    detail.innerHTML = `<td colspan="6">${descHtml}<div class="detail-extra"></div><div class="council-box">${lang === 'ja' ? '審議を読み込み中…' : 'Loading the deliberation…'}</div></td>`;
     row.after(detail);
     row.setAttribute('aria-expanded', 'true');
     const url = row.dataset.url;
     const box = detail.querySelector('.council-box');
+    const extra = detail.querySelector('.detail-extra');
+    fetchDetail(url).then(d => { if (detail.isConnected) extra.innerHTML = reasonHtml(d) + commentsHtml(d); })
+      .catch(() => { detailCache.delete(url); });
     try {
       const post = await fetchCouncil(url);
       if (detail.isConnected) box.innerHTML = councilHtml(post);

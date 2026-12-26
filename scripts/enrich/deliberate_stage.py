@@ -384,8 +384,10 @@ def result_statements(row, lease, votes, decision, meeting_reason=None, approve_
         stmts.append(("UPDATE url_candidates SET review_state=?, reviewed_at=?, review_reason=?, updated_at=datetime('now') "
                       f"WHERE identity_key=? AND review_state='pending' AND {HELD}",
                       [rs, stamp, approve_reason or "deliberation:" + decision, k] + held))
-        stmts.append(("UPDATE url_progress SET state=?, updated_at=datetime('now') "
-                      f"WHERE identity_key=? AND state='candidate' AND {HELD}", [rs, k] + held))
+        # 公開用理由(#434): 合議却下はコードだけ置く(猫ごとの理由は合議表示=council_posts 側)。承認は理由を消す。
+        stmts.append(("UPDATE url_progress SET state=?, reason_code=?, reason_text=NULL, updated_at=datetime('now') "
+                      f"WHERE identity_key=? AND state='candidate' AND {HELD}",
+                      [rs, "deliberation:reject" if decision == "reject" else None, k] + held))
     elif meeting_reason:
         stmts.append(("UPDATE url_candidates SET review_reason=?, updated_at=datetime('now') "
                       f"WHERE identity_key=? AND review_state='pending' AND {HELD}", [meeting_reason, k] + held))

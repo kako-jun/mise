@@ -100,7 +100,7 @@ D1 の現行スキーマ（実装済み）と、将来案（未実装）を分�
 ### 制約と注意
 
 - カテゴリ未所属のサイトも `GET /api/sites`（`category` 指定なし）と検索には出る（`category_ids` が空配列。画面では「未分類」）。カテゴリ別の一覧には出ない。
-- 官公庁の台帳（`data/public-bodies/`）が正本で、D1 へは `scripts/public_bodies_sql.py` が生成する migration（`0015`）で入れる（[public-bodies.md](../collection/public-bodies.md)）。自動発見・ユーザー申請・掲載サイトは D1 の `url_progress` で URL ごとに一行へまとめる（0032、`/api/progress`、[進捗画面](/progress/)）。`identity_key` はスキーム・`www`・末尾スラッシュを畳んだ URL キーで、`source` は発見元、`state` は処理段階。申請の種別と審査状態は理由・連絡先を含めず記録する。ユーザー申請は `requests` の trigger から同期し、夜間処理は発見・取得・判定・公開・画像段階の区切りで frontier の状態を同期する。`sites` と結合して説明・タグ・カテゴリ・画像の登録状況を出し、公開済みは公開の段階を完了にする。frontier は夜間処理の実行・再開用キューであり、URL の公開進捗を別一覧に分けない。
+- 官公庁の台帳（`data/public-bodies/`）が正本で、D1 へは `scripts/public_bodies_sql.py` が生成する migration（`0015`）で入れる（[public-bodies.md](../collection/public-bodies.md)）。自動発見・ユーザー申請・掲載サイトは D1 の `url_progress` で URL ごとに一行へまとめる（0032、`/api/progress`、[進捗画面](/progress/)）。`identity_key` はスキーム・`www`・末尾スラッシュを畳んだ URL キーで、`source` は発見元、`state` は処理段階。申請の種別と審査状態は理由・連絡先を含めず記録する。判定の理由は、公開してよい形に整えたものだけを `reason_code`（短コード）/ `reason_text`（事実文。判定段の spam 理由だけ）に持ち（0050、#434）、状態遷移を起こした段（取得・判定・合議・掲載・取得しない段と、夜間の `scripts/progress/export_sql.py`）が遷移の瞬間に書く。見送り以外の遷移では NULL に戻す（`sites` 挿入で published にするトリガも 0051 で理由を消す。夜間 exporter は published 行の理由に触れず、状態が変わらない行の理由だけは更新できる）。既存行の埋め戻しは `scripts/progress/backfill_reasons.sql`（非公開表を読んでよい ops 側でのみ実行。優先順位は状態を作った段の理由を先にする）。理由の正本は従来どおり非公開側（`url_candidates` / frontier / llm_judgement）で、公開側は写しだけを持つ。ユーザー申請は `requests` の trigger から同期し、夜間処理は発見・取得・判定・公開・画像段階の区切りで frontier の状態を同期する。`sites` と結合して説明・タグ・カテゴリ・画像の登録状況を出し、公開済みは公開の段階を完了にする。frontier は夜間処理の実行・再開用キューであり、URL の公開進捗を別一覧に分けない。
 
 ## 将来案（未実装）
 

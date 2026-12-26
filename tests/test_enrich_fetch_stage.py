@@ -24,6 +24,7 @@ class FakeD1:
         self.db = sqlite3.connect(':memory:')
         self.db.row_factory = sqlite3.Row
         self.db.execute(PROGRESS_DDL)
+        self.db.executescript((ROOT / 'migrations' / '0050_url_progress_reason.sql').read_text(encoding='utf-8'))   # 公開用理由列(#434)
         self.db.executescript(CAND_DDL)
         self.max_params = 0
         self.writes = 0
@@ -52,6 +53,9 @@ class FakeD1:
 
     def state(self, k):
         return self.db.execute('SELECT state FROM url_progress WHERE identity_key=?', (k,)).fetchone()[0]
+
+    def reason(self, k):
+        return self.db.execute('SELECT reason_code FROM url_progress WHERE identity_key=?', (k,)).fetchone()[0]
 
     def cand(self, k):
         r = self.db.execute('SELECT * FROM url_candidates WHERE identity_key=?', (k,)).fetchone()
@@ -90,6 +94,7 @@ class FetchStage(unittest.TestCase):
         s = go(d, {'https://taro-home.jp/': ok()})
         self.assertEqual(s['fetched'], 1); self.assertEqual(s.get('verify_failed', 0), 0)
         self.assertEqual(d.state(k), 'fetched')
+        self.assertIsNone(d.reason(k))   # 途中状態に公開用理由は付かない(#434)
         c = d.cand(k)
         self.assertEqual((c['title'], c['state'], c['fetch_attempts'], c['last_http_status'], c['frontier_key'], c['host']), ('たろうの部屋', 'fetched', 1, 200, 'taro-home.jp', 'taro-home.jp'))
         self.assertEqual(len(c['text_head']), fs.TEXT_HEAD_MAX); self.assertEqual(c['fetch_adult'], 'unknown')
@@ -115,6 +120,7 @@ class FetchStage(unittest.TestCase):
         for u, (_, st, reason) in cases.items():
             self.assertEqual(d.state(keys[u]), st, u)
             self.assertEqual(d.cand(keys[u])['reject_reason'], reason, u)
+            self.assertEqual(d.reason(keys[u]), reason, u)   # 公開用理由(#434)にも同じコードが写る
 
     def test_adult_flagged_not_rejected(self):
         d = FakeD1(); k = d.add('https://adult-ex.jp/')

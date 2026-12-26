@@ -120,12 +120,40 @@ td.url{overflow-wrap:anywhere}
 .council-icon img{display:block;width:100%;height:100%}
 .council-view{margin-left:.5em;color:#555;font-size:.85em;font-weight:400}
 .council-vote{display:inline-block;margin:0;padding:1px 10px;border:1px solid #b9c0c2;border-radius:999px}
+/* 一覧側の票ピル(#434): .vote-* の票色(この後ろに並ぶ)が枠色にも効くよう、票色クラスより前に置く */
+.inline-vote{display:inline-block;padding:0 8px;border:1px solid #b9c0c2;border-radius:999px;font-size:.88em;white-space:nowrap}
 .vote-approve{color:#177245;border-color:#177245}
 .vote-hold{color:#9a6a00;border-color:#9a6a00}
 .vote-reject{color:#b3261e;border-color:#b3261e}
 .council-reason{margin:.5rem 0 0}
 .council-adult{margin:.8rem 0 0;color:#9a6a00}
 .council-none{margin:.2rem 0;color:#555}
+/* 詳細の判定理由と猫コメント(#434): 幅の制限は審議と同じ。理由は合議カードと違い地の文で、
+   コメントは吹き出しで、合議(票+理由)と見分けがつく見せ方にする */
+.detail-extra{position:sticky;left:12px;width:min(100%,calc(100cqw - 24px))}
+.detail-reason,.detail-comments{margin-bottom:12px}
+.detail-reason h3,.detail-comments h3{margin:0 0 6px;font-size:1rem}
+.reason-main{margin:.2rem 0}
+.reason-text{margin:.2rem 0;color:#555}
+.reason-none{margin:.2rem 0;color:#555}
+.cat-comment{display:flex;align-items:flex-start;margin:.4rem 0}
+.cat-comment .council-icon{flex:none;margin-top:2px}
+.comment-bubble{background:#eef7f8;border-radius:10px;padding:7px 11px;margin:0}
+.comment-cat{font-weight:700;margin-right:.5em}
+html[data-theme="dark"] .comment-bubble{background:#0d2a38}
+html[data-theme="dark"] .reason-text,html[data-theme="dark"] .reason-none{color:#c6cecb}
+/* 一覧の行に最初から出す合議・コメント・理由(#434): 詳細のカード・吹き出しとは別物の、
+   URL 欄の中の小さな地の文にする。データが無い行には何も出ない(文言も足さない) */
+.row-council,.row-comments,.row-reason{margin-top:7px;padding-top:6px;border-top:1px dashed #b9c0c2;font-size:.9em}
+.row-note-head{display:block;font-weight:700;font-size:.88em;color:#555;margin-bottom:3px}
+.inline-cat{display:flex;gap:6px;align-items:flex-start;margin:3px 0}
+.inline-cat-head{display:flex;gap:4px;align-items:center;flex:none}
+.inline-cat-head img,.inline-comment img{flex:none;display:block}
+.inline-text{min-width:0}
+.inline-comment{display:flex;gap:6px;align-items:flex-start;margin:3px 0}
+html[data-theme="dark"] .row-council,html[data-theme="dark"] .row-comments,html[data-theme="dark"] .row-reason{border-top-color:#2a4550}
+html[data-theme="dark"] .row-note-head{color:#c6cecb}
+html[data-theme="dark"] .inline-vote{border-color:#3d6674}
 
 html[data-theme="dark"] .table-wrap{border-color:#3d6674}
 html[data-theme="dark"] th,html[data-theme="dark"] td{border-bottom-color:#2a4550}

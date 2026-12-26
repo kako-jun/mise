@@ -255,8 +255,11 @@ def write_results(client, results, stamp, stats, log):
                 next_at = None if st == 'failed' else (stamp + datetime.timedelta(hours=BACKOFF_HOURS * 2 ** (attempts - 1))).strftime(FMT)
                 vals = candidate_params(r, host, out, st, reason, attempts, next_at, stamp.strftime(FMT))
             stmts.append(upsert_sql(vals, r, r['claimed_at']))
-            stmts.append(("UPDATE url_progress SET state=?, updated_at=? WHERE identity_key=? AND state='queued' AND updated_at=?",
-                          [st, stamp.strftime(FMT), r['identity_key'], r['claimed_at']]))
+            # 公開用理由(#434): 終端(見送り系)に進むときだけ classify の短コードを url_progress.reason_code へ。
+            # 表示側が来訪者向け文言に変換する。途中状態では NULL に戻す(古い理由を残さない)。
+            stmts.append(("UPDATE url_progress SET state=?, reason_code=?, reason_text=NULL, updated_at=? WHERE identity_key=? AND state='queued' AND updated_at=?",
+                          [st, reason if st in ('rejected', 'failed', 'blocked') else None,
+                           stamp.strftime(FMT), r['identity_key'], r['claimed_at']]))
             expect[r['identity_key']] = (st, None if out.get('pre') else attempts)
             stats[st if st != 'discovered' else 'retry'] += 1
         assert len(stmts) <= BATCH_STATEMENTS

@@ -62,7 +62,10 @@ class Relax(unittest.TestCase):
         self.assertNotIn('dns.example', text)
 
     def test_no_llm_moves_only_publishable_rows_and_is_idempotent(self):
+        # #434: 見送り以外の遷移では公開用理由を消す(approve 経路)
+        self.d1.db.execute("UPDATE url_progress SET reason_code='public_body' WHERE identity_key='pub.example.jp/'")
         self.assertEqual(self.run_tool('--apply', '--no-llm'), 0)
+        self.assertIsNone(self.d1.one("SELECT reason_code FROM url_progress WHERE identity_key='pub.example.jp/'")[0])
         self.assertEqual(state(self.d1, 'pub.example.jp')[0::3], ('approved', 'approved'))
         self.assertEqual(state(self.d1, 'pub.example.jp')[4], rq.APPROVE_REASON)
         self.assertEqual(state(self.d1, 'lost.example.jp')[0], 'approved')
@@ -75,7 +78,10 @@ class Relax(unittest.TestCase):
         self.assertIn("moved={}", '\n'.join(self.out))
 
     def test_apply_all_kinds_keeps_both_tables_in_step(self):
+        # #434: refetch で準備中に戻る行は、見送り理由を残さない
+        self.d1.db.execute("UPDATE url_progress SET reason_code='robots' WHERE identity_key='rob.example.jp/'")
         self.assertEqual(self.run_tool('--apply'), 0)
+        self.assertIsNone(self.d1.one("SELECT reason_code FROM url_progress WHERE identity_key='rob.example.jp/'")[0])
         self.assertEqual(tuple(state(self.d1, 'thin.example.jp')), ('discovered', 'discovered', None, None, None))
         self.assertEqual(tuple(state(self.d1, 'city.example.lg.jp'))[:3], ('discovered', 'discovered', None))
         self.assertEqual(tuple(state(self.d1, 'rob.example.jp'))[:3], ('discovered', 'discovered', None))

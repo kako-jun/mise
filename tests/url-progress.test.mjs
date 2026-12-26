@@ -402,8 +402,8 @@ test('progress screen follows the top page design and opens the council delibera
   assert.doesNotMatch(screenHtml, /class="note"/);
   assert.doesNotMatch(screenHtml, /<footer>/);
   assert.doesNotMatch(screenHtml, /MISE に戻る|Back to MISE/);
-  assert.match(screenHtml, /progress\.css\?v=11/);
-  assert.match(screenHtml, /progress\.js\?v=14/);
+  assert.match(screenHtml, /progress\.css\?v=14/);
+  assert.match(screenHtml, /progress\.js\?v=17/);
   // 段階の説明は表示位置に依存しない言い方にする(「右端の公開」のような言い方は置かない)
   assert.doesNotMatch(screenHtml, /右端の公開/);
   assert.doesNotMatch(readFileSync(new URL('../docs/design/data-model.md', import.meta.url), 'utf8'), /右端を完了/);
@@ -678,4 +678,237 @@ test('nightly exporter splits a large frontier into bounded files without droppi
     assert.equal(new Set(seen).size, count);
     assert.deepEqual(new Set(seen), expected);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('nightly exporter refreshes reasons on unchanged rows but never touches published rows (#434)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mise-progress-reason-'));
+  try {
+    const dbPath = join(dir, 'frontier.sqlite'), sqlPath = join(dir, 'out.sql'), db = new DatabaseSync(dbPath);
+    db.exec(readFileSync(new URL('../scripts/pipeline/schema.sql', import.meta.url), 'utf8'));
+    db.exec("INSERT INTO frontier(key,host,url,source,discovered_at,state) VALUES('s','s.example','https://s.example/','commoncrawl-webgraph','2026-11-24T00:00:00Z','rejected')");
+    db.exec("INSERT INTO llm_judgement(key,input_hash,origin,model,judged_at,imported_at,spam_verdict,spam_kind,spam_reason,categories,tags,adult,site_kind,site_kind_reason,site_scope,confidence,description_ja,description_en,review_state) VALUES('s','h','judge','m','now','now','reject','spam','Spammy page.','[]','[]','unknown','unknown','','standalone','high','説明','Description','rejected')");
+    db.exec("INSERT INTO frontier(key,host,url,source,discovered_at,state) VALUES('p','p.example','https://p.example/','commoncrawl-webgraph','2026-11-24T00:00:00Z','rejected')");
+    db.exec("INSERT INTO llm_judgement(key,input_hash,origin,model,judged_at,imported_at,spam_verdict,spam_kind,spam_reason,categories,tags,adult,site_kind,site_kind_reason,site_scope,confidence,description_ja,description_en,review_state) VALUES('p','h','judge','m','now','now','reject','spam','Spammy page.','[]','[]','unknown','unknown','','standalone','high','説明','Description','rejected')");
+    db.close();
+    const run = spawnSync('uv', ['run', 'python3', new URL('../scripts/progress/export_sql.py', import.meta.url).pathname, '--db', dbPath, '--out', sqlPath], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const sql = readFileSync(sqlPath, 'utf8');
+    const d = fixture();
+    // 状態は同じ rejected で理由だけ無い行: 理由が入り、updated_at は進まない
+    d.prepare("INSERT INTO url_progress(identity_key,url,state,updated_at) VALUES('s.example/','https://s.example/','rejected','2026-01-01 00:00:00')").run();
+    // published 行: 理由も状態も exporter に触らせない
+    d.prepare("INSERT INTO url_progress(identity_key,url,state,reason_code,updated_at) VALUES('p.example/','https://p.example/','published','noindex','2026-01-01 00:00:00')").run();
+    d.exec(sql);
+    const sRow = d.prepare("SELECT state, reason_code, reason_text, updated_at FROM url_progress WHERE identity_key='s.example/'").get();
+    assert.deepEqual([sRow.state, sRow.reason_code, sRow.reason_text, sRow.updated_at], ['rejected', 'spam:spam', 'Spammy page.', '2026-01-01 00:00:00']);
+    const pRow = d.prepare("SELECT state, reason_code, updated_at FROM url_progress WHERE identity_key='p.example/'").get();
+    assert.deepEqual([pRow.state, pRow.reason_code, pRow.updated_at], ['published', 'noindex', '2026-01-01 00:00:00']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('GET /api/progress/detail returns the public reason and cat comments (#434)', async () => {
+  const db = fixture();
+  // 見送り行: 理由コード+記録文が返る。コメントは無い
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,reason_code,reason_text,updated_at) VALUES('spam.example','https://spam.example/','discovered','rejected','spam:advertising','Ad-like page.', '2026-11-24 00:00:00')").run();
+  const r1 = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fspam.example%2F')).json();
+  assert.equal(r1.state, 'rejected');
+  assert.equal(r1.reason_code, 'spam:advertising');
+  assert.equal(r1.reason_text, 'Ad-like page.');
+  assert.deepEqual(r1.comments, []);
+  // 掲載済み行: sites と結合して状態は published、猫コメント(公開表)が返る
+  site(db, 'pub2', 'https://pub2.example/');
+  db.prepare("INSERT INTO site_comments(site_id,cat,text_ja,text_en) VALUES('pub2','shiro','白猫の一言','Shiro says')").run();
+  db.prepare("INSERT INTO site_comments(site_id,cat,text_ja,text_en) VALUES('pub2','kuro','黒猫の一言',NULL)").run();
+  const r2 = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fpub2.example%2F')).json();
+  assert.equal(r2.state, 'published');
+  assert.equal(r2.reason_code, null);
+  assert.equal(r2.comments.length, 2);
+  assert.deepEqual(r2.comments.map(c => c.cat).sort(), ['kuro', 'shiro']);
+  // 理由を持った行が掲載されると、理由は消える(0051: sites 挿入トリガが衝突更新で理由を消す)
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,reason_code,updated_at) VALUES('pub3.example/','https://pub3.example/','discovered','rejected','noindex','2026-11-24 00:00:00')").run();
+  site(db, 'pub3', 'https://pub3.example/');
+  const rPub = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fpub3.example%2F')).json();
+  assert.equal(rPub.state, 'published');
+  assert.equal(rPub.reason_code, null);
+  // #collision# の fallback 行は詳細でも拾わない(一覧と同じ除外)
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,reason_code,updated_at) VALUES('#collision#9','https://spam.example/','discovered','blocked','robots','2026-11-24 00:00:00')").run();
+  const rCol = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fspam.example%2F')).json();
+  assert.equal(rCol.state, 'rejected');
+  assert.equal(rCol.reason_code, 'spam:advertising');
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('#collision#10','https://only-collision.example/','discovered','blocked','2026-11-24 00:00:00')").run();
+  assert.equal((await api(db, '/api/progress/detail?url=https%3A%2F%2Fonly-collision.example%2F')).status, 404);
+  // 理由の無い見送り行: code/text ともに null(表示側が「記録なし」を出す)
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('old.example','https://old.example/','discovered','blocked','2026-11-24 00:00:00')").run();
+  const r3 = await (await api(db, '/api/progress/detail?url=https%3A%2F%2Fold.example%2F')).json();
+  assert.equal(r3.state, 'blocked');
+  assert.equal(r3.reason_code, null);
+  assert.equal(r3.reason_text, null);
+  // 不正な指定
+  assert.equal((await api(db, '/api/progress/detail')).status, 400);
+  assert.equal((await api(db, '/api/progress/detail?url=https%3A%2F%2Fnone.example%2F')).status, 404);
+});
+
+test('reason codes map to visitor text and never leak raw codes (#434)', () => {
+  const js = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
+  const i0 = js.indexOf('// progress-groups:begin'), i1 = js.indexOf('// progress-groups:end');
+  const ctx = { window: {} }; ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(js.slice(i0, i1), ctx);
+  const P = ctx.__miseProgress;
+  assert.match(P.reasonTextOf('robots', 'ja'), /robots/);
+  assert.match(P.reasonTextOf('robots', 'en'), /robots/);
+  assert.match(P.reasonTextOf('http_404', 'ja'), /HTTP 404/);
+  assert.match(P.reasonTextOf('http_503', 'en'), /HTTP 503/);
+  assert.match(P.reasonTextOf('spam:parking', 'ja'), /スパム|広告/);
+  assert.match(P.reasonTextOf('deliberation:reject', 'ja'), /合議/);
+  // 取得段の終端コードは全部写像がある(レビュー指摘: 写像漏れは「記録なし」と誤表示される)
+  for (const code of ['invalid_host', 'platform_page', 'redirect_offsite', 'bad_port', 'bad_url', 'not_jp', 'government', 'shared_service_user', 'spam_like_name', 'ssrf_blocked', 'not_html', 'robots_disallowed', 'protocol']) {
+    assert.ok(P.reasonTextOf(code, 'ja'), code);
+    assert.ok(P.reasonTextOf(code, 'en'), code);
+  }
+  assert.equal(P.reasonTextOf('some_internal_code', 'ja'), null);
+  assert.equal(P.reasonTextOf(null, 'ja'), null);
+  // 詳細の節が progress.js / css にあること
+  assert.match(js, /detail-reason/);
+  assert.match(js, /cat-comment/);
+  const css = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
+  assert.match(css, /\.comment-bubble\{/);
+});
+
+test('backfill_reasons.sql fills public reasons from the private table, idempotently (#434)', () => {
+  const db = fixture();
+  const ins = db.prepare("INSERT INTO url_progress(identity_key,url,source,state,reason_code,updated_at) VALUES(?,?,'discovered',?,?,'2026-11-24 00:00:00')");
+  ins.run('b1.example', 'https://b1.example/', 'blocked', null);
+  ins.run('b2.example', 'https://b2.example/', 'blocked', null);   // 取得側の理由と古い判定理由が両方ある: 状態を作った取得側が勝つ
+  ins.run('r1.example', 'https://r1.example/', 'rejected', null);
+  ins.run('r2.example', 'https://r2.example/', 'rejected', 'http_404');   // 既に理由がある行は触らない
+  ins.run('f1.example', 'https://f1.example/', 'failed', null);
+  const cand = db.prepare("INSERT INTO url_candidates(identity_key,reject_reason,spam_verdict,spam_kind,spam_reason,review_reason) VALUES(?,?,?,?,?,?)");
+  cand.run('b1.example', 'robots', null, null, null, null);
+  cand.run('b2.example', 'robots', null, null, null, 'spam:spam');
+  cand.run('r1.example', null, 'reject', 'spam', 'Spammy page.', null);
+  cand.run('r2.example', 'dns', null, null, null, null);
+  cand.run('f1.example', null, null, null, null, 'judge_failed');
+  const sql = readFileSync(new URL('../scripts/progress/backfill_reasons.sql', import.meta.url), 'utf8');
+  db.exec(sql);
+  const got = Object.fromEntries(db.prepare('SELECT identity_key, reason_code, reason_text FROM url_progress').all().map(r => [r.identity_key, [r.reason_code, r.reason_text]]));
+  assert.deepEqual(got['b1.example'], ['robots', null]);
+  assert.deepEqual(got['b2.example'], ['robots', null]);
+  assert.deepEqual(got['r1.example'], ['spam:spam', 'Spammy page.']);
+  assert.deepEqual(got['r2.example'], ['http_404', null]);
+  assert.deepEqual(got['f1.example'], ['judge_failed', null]);
+  db.exec(sql);   // 冪等: 2回目も同じ
+  const again = Object.fromEntries(db.prepare('SELECT identity_key, reason_code FROM url_progress').all().map(r => [r.identity_key, r.reason_code]));
+  assert.deepEqual(again, { 'b1.example': 'robots', 'b2.example': 'robots', 'r1.example': 'spam:spam', 'r2.example': 'http_404', 'f1.example': 'judge_failed' });
+});
+
+test('GET /api/progress includes council, cat comments and reasons for the page rows (#434)', async () => {
+  const db = fixture();
+  // 掲載済み+猫コメント付き
+  site(db, 'pub', 'https://pub.example/');
+  db.prepare("INSERT INTO site_comments(site_id,cat,text_ja,text_en) VALUES('pub','shiro','白猫の一言','Shiro says')").run();
+  db.prepare("INSERT INTO site_comments(site_id,cat,text_ja,text_en) VALUES('pub','kuro','黒猫の一言',NULL)").run();
+  // 合議のある行(未掲載・審査中)
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('council.example','https://council.example/','discovered','reviewing','2026-11-24 05:00:00')").run();
+  db.prepare(`INSERT INTO council_posts(identity_key,url,host,name,status,decision,shiro_vote,shiro_reason,kuro_vote,kuro_reason,yomogi_vote,yomogi_reason,adult,decided_at,source_hash,updated_at)
+    VALUES('council.example','https://council.example/','council.example','名前','decided','approve','approve','問題なし','hold','保留の理由',NULL,NULL,'no','2026-11-24','hash','2026-11-24 05:00:00')`).run();
+  // 見送り+理由
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,reason_code,reason_text,updated_at) VALUES('skip.example','https://skip.example/','discovered','rejected','spam:spam','Spammy page.','2026-11-24 04:00:00')").run();
+  // 何も無い行
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('plain.example','https://plain.example/','discovered','fetched','2026-11-24 03:00:00')").run();
+
+  const body = await (await api(db, '/api/progress?limit=100')).json();
+  const byUrl = new Map(body.results.map(r => [r.url, r]));
+  const pub = byUrl.get('https://pub.example/');
+  assert.equal(pub.comments.length, 2);
+  assert.deepEqual(pub.comments.find(c => c.cat === 'shiro'), { cat: 'shiro', ja: '白猫の一言', en: 'Shiro says' });
+  assert.equal(pub.council, null);
+  const council = byUrl.get('https://council.example/');
+  assert.equal(council.council.decision, 'approve');
+  assert.equal(council.council.shiro_vote, 'approve');
+  assert.equal(council.council.kuro_reason, '保留の理由');
+  assert.equal(council.council.identity_key, undefined);
+  assert.deepEqual(council.comments, []);
+  const skip = byUrl.get('https://skip.example/');
+  assert.equal(skip.reason_code, 'spam:spam');
+  assert.equal(skip.reason_text, 'Spammy page.');
+  const plain = byUrl.get('https://plain.example/');
+  assert.equal(plain.council, null);
+  assert.deepEqual(plain.comments, []);
+  assert.equal(plain.reason_code, null);
+  // 対応付け専用の内部キーは応答に出さない
+  for (const r of body.results) { assert.equal('identity_key' in r, false); assert.equal('site_id' in r, false); }
+});
+
+test('inline list notes render council, comments and skip reasons only when data exists (#434)', () => {
+  const js = readFileSync(new URL('../public/progress.js', import.meta.url), 'utf8');
+  const i0 = js.indexOf('// progress-groups:begin'), i1 = js.indexOf('// progress-groups:end');
+  const ctx = { window: {} }; ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(js.slice(i0, i1), ctx);
+  const P = ctx.__miseProgress;
+  const post = { status: 'decided', decision: 'reject', shiro_vote: 'reject', shiro_reason: '理由<>&', kuro_vote: 'approve', kuro_reason: '良い', yomogi_vote: null, yomogi_reason: null };
+  const council = P.inlineCouncilHtml(post, 'ja');
+  assert.match(council, /row-council/);
+  assert.match(council, /合議（却下）/);
+  assert.match(council, /理由&lt;&gt;&amp;/);
+  // 猫名もテキストで出す(アイコンだけに依存しない)
+  assert.match(council, /白猫/);
+  assert.match(council, /黒猫/);
+  assert.match(council, /inline-text clamp/);
+  assert.equal(P.inlineCouncilHtml(null, 'ja'), '');
+  assert.equal(P.inlineCouncilHtml({ status: 'decided', decision: null }, 'ja'), '');
+  const comments = P.inlineCommentsHtml([{ cat: 'kuro', ja: '黒の一言', en: null }], 'ja');
+  assert.match(comments, /row-comments/);
+  assert.match(comments, /黒猫/);
+  assert.match(comments, /黒の一言/);
+  assert.match(P.inlineCommentsHtml([{ cat: 'shiro', ja: '白', en: 'White' }], 'en'), /White/);
+  // JA が無く EN だけあるコメントは EN に倒して出す(一覧から消さない)
+  assert.match(P.inlineCommentsHtml([{ cat: 'shiro', ja: null, en: 'Only English' }], 'ja'), /Only English/);
+  // コメント本文の特殊文字はエスケープする
+  assert.match(P.inlineCommentsHtml([{ cat: 'shiro', ja: '<b>太字</b>', en: null }], 'ja'), /&lt;b&gt;太字&lt;\/b&gt;/);
+  assert.equal(P.inlineCommentsHtml([], 'ja'), '');
+  assert.equal(P.inlineCommentsHtml(null, 'ja'), '');
+  // 見送りの理由は、見送り状態で理由があるときだけ出す(詳細と違い「記録なし」は一覧に出さない)
+  const reason = P.inlineReasonHtml({ state: 'rejected', reason_code: 'noindex', reason_text: null }, 'ja');
+  assert.match(reason, /row-reason/);
+  assert.match(reason, /判定の理由/);
+  assert.match(reason, /noindex/);
+  assert.match(P.inlineReasonHtml({ state: 'failed', reason_code: null, reason_text: '事実文' }, 'ja'), /事実文/);
+  // 記録文の特殊文字はエスケープする
+  assert.match(P.inlineReasonHtml({ state: 'failed', reason_code: null, reason_text: '<script>' }, 'ja'), /&lt;script&gt;/);
+  assert.equal(P.inlineReasonHtml({ state: 'rejected', reason_code: null, reason_text: null }, 'ja'), '');
+  assert.equal(P.inlineReasonHtml({ state: 'blocked', reason_code: 'unknown_code', reason_text: null }, 'ja'), '');
+  assert.equal(P.inlineReasonHtml({ state: 'reviewing', reason_code: 'noindex', reason_text: null }, 'ja'), '');
+  // 一覧表示のスタイルが css にあること(ダーク側の上書きも含む)
+  const css = readFileSync(new URL('../public/progress.css', import.meta.url), 'utf8');
+  assert.match(css, /\.row-council,/);
+  assert.match(css, /\.inline-vote\{/);
+  assert.match(css, /html\[data-theme="dark"\] \.row-council/);
+  // 票ピルの枠色は、同特異度で後置の .vote-* に決まる並びが要る(ライト・ダークとも)。
+  // .inline-vote を .vote-* の後ろへ戻す回帰をここで落とす。
+  const iv = css.indexOf('.inline-vote{'), va = css.indexOf('.vote-approve{');
+  assert.ok(iv !== -1 && va !== -1 && iv < va, 'inline-vote must come before vote colors');
+  const div = css.indexOf('html[data-theme="dark"] .inline-vote{'), dva = css.indexOf('html[data-theme="dark"] .vote-approve{');
+  assert.ok(div !== -1 && dva !== -1 && div < dva, 'dark vote colors must come after the dark inline-vote override');
+});
+
+test('GET /api/progress inline data stays on its own page rows and empty pages are safe (#434)', async () => {
+  const db = fixture();
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('council.example','https://council.example/','discovered','reviewing','2026-11-24 05:00:00')").run();
+  db.prepare(`INSERT INTO council_posts(identity_key,url,host,name,status,decision,shiro_vote,shiro_reason,kuro_vote,kuro_reason,yomogi_vote,yomogi_reason,adult,decided_at,source_hash,updated_at)
+    VALUES('council.example','https://council.example/','council.example',NULL,'meeting',NULL,'hold','様子見',NULL,NULL,NULL,NULL,'no',NULL,'hash','2026-11-24 05:00:00')`).run();
+  db.prepare("INSERT INTO url_progress(identity_key,url,source,state,updated_at) VALUES('plain.example','https://plain.example/','discovered','fetched','2026-11-24 03:00:00')").run();
+  // 1ページ目(新しい順で合議の行)には合議が付き、2ページ目の行には混入しない
+  const page1 = await (await api(db, '/api/progress?limit=1&offset=0')).json();
+  assert.equal(page1.results[0].url, 'https://council.example/');
+  assert.equal(page1.results[0].council.shiro_vote, 'hold');
+  const page2 = await (await api(db, '/api/progress?limit=1&offset=1')).json();
+  assert.equal(page2.results[0].url, 'https://plain.example/');
+  assert.equal(page2.results[0].council, null);
+  assert.deepEqual(page2.results[0].comments, []);
+  // 範囲外のページは 200 で空
+  const res = await api(db, '/api/progress?limit=50&offset=1000');
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).results, []);
 });
